@@ -172,4 +172,9 @@ def decode(
         ref=refs.get("ref_msg_idx", ""),
         ambient=not addressed,
         files=files,
+        names=tuple(
+            name
+            for item in _items(data.get("attachments"), 6)
+            if (name := _string(item.get("filename"), 100))
+        ),
     )

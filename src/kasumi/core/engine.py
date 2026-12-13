@@ -176,6 +176,8 @@ class Engine:
             if not self.groups.is_reply(message):
                 if self.store.accept(peer.key, message.id, message.index):
                     self.groups.add(message)
+                    if self.admin:
+                        self.admin.observe(message, False)
                 return
         if not self.store.accept(peer.key, message.id, message.index):
             return
@@ -328,6 +330,18 @@ class Engine:
         peer = message.peer
         key = peer.key
         match name:
+            case "read" | "history":
+                if not self.admin:
+                    reply = "请在 QQ 内使用历史归档功能。"
+                else:
+                    try:
+                        archive = self.admin.archive
+                        if name == "read":
+                            self._dispatch(archive.reopen(message, arg))
+                            return
+                        reply = archive.search(peer, arg)
+                    except ValueError as exc:
+                        reply = str(exc)
             case "qq" | "request":
                 if self.admin:
                     self._spawn(self.admin.handle(message, name, arg))
@@ -605,6 +619,10 @@ class Engine:
             )
             for i, part in enumerate(parts):
                 idx = indices[i] if indices and i < len(indices) else ""
+                if self.admin:
+                    self.admin.archive.record(
+                        message, reply=part if isinstance(part, str) else "[表情]"
+                    )
                 self.groups.add(
                     message, reply=part if isinstance(part, str) else "[表情]", index=idx
                 )

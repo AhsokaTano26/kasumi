@@ -141,6 +141,20 @@ executable = "/usr/local/bin/bili"
 
 `requests = true` 允许访客在已准入的私聊或纳管群发送 `/a request 内容`，把文字和当前聊天标识提交给主人。最长 240 字，24 小时内最多 3 条，相同文字去重。事件和请求默认保留 30 天，关系状态会保留用于判断拒收。QQ 管理接口还受 [官方平台权限和频控](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 约束。
 
+#### 可选的本地历史搜索
+
+归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 允许各自检索本人的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许成员在群中检索本群记录，结果所有群成员可见。收录未 @ 的普通发言还需开启全量接收和群上下文。
+
+| 命令 | 功能 |
+| --- | --- |
+| `/a history status` | 查看归档数量、保留天数和检索方式 |
+| `/a history 排练 from=用户OpenID after=2026-12-01 before=2027-01-01 page=2` | 按关键词、发言人和服务端本地日期检索，条件可省略。起始日包含在内，截止日不包含。机器人发言用 `from=bot` |
+| `/a history show 编号`、`/a history around 编号` | 查看该条记录，或再带上前后各两条 |
+| `/a history files 文件名`、`/a read 编号 问题` | 检索收到的附件标记，或在临时链接仍可用时再次提问。重新读取会检查当前权限并调用模型 |
+| `/a history clear confirm` | 清除当前聊天中自己的归档和相应回答。主人可用 `/a qq history 群ID clear confirm` 清除整群归档 |
+
+仅归档实际收到的非命令正文、附件名称和成功发出的模型回答，不补拉之前的历史或平台群文件目录。正文截取前 900 字并替换链接。每个范围默认最多 5000 条，按 `keep_days` 清理。链接缓存在内存中，最多 256 条、10 分钟，重启即失效。有 SQLite FTS5 trigram 时使用全文索引，短词或不支持时使用字面匹配。
+
 #### 入群申请
 
 需机器人在目标群担任管理员，且应用具备 [入群申请事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_join_request.html) 和 [审批接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_approval_join_request_member_openid.post.html) 权限。在已有 `[management]` 段配置 `enabled = true`，将同一群 OpenID 放入 `groups` 和 `review_groups`，重启后才会额外订阅 `GROUP_MEMBER_EVENT`。未配置规则时全部留给人工处理。

@@ -69,6 +69,7 @@ class Message:
     position: int = 0
     reference: str | None = None
     files: tuple[Attachment, ...] = ()
+    names: tuple[str, ...] = ()
 
     @property
     def has_media(self) -> bool:

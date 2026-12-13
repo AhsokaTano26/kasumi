@@ -10,6 +10,7 @@ from kasumi.channels.qq import QQClient, QQError
 from kasumi.config import Settings
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.sessions import Store
+from kasumi.management.archive import Archive
 from kasumi.management.records import Records, short, valid
 from kasumi.management.reviews import Reviews
 
@@ -21,6 +22,7 @@ user 用户ID、group 群ID、bot 群ID
 members 群ID [页码] [段号]、member 群ID 成员ID
 send user或group 目标ID 内容、recall 消息ID
 requests [页码]、resolve 请求ID
+history 群ID 关键词
 pending 群ID [页码]、sync 群ID、review 申请编号
 hold、approve、decline 后接申请编号，拒绝时可附理由"""
 
@@ -47,6 +49,7 @@ class Console:
         self.cfg, self.api, self.opts = cfg, api, cfg.management
         self.bot = cfg.qq.app_id
         self.records = Records(store.db, self.bot)
+        self.archive = Archive(self.opts, store.db, self.bot)
         self.tasks: set[asyncio.Task] = set()
         self.cursors: dict[tuple[str, int], str] = {}
         self.next_cleanup = 0
@@ -65,6 +68,7 @@ class Console:
     def cleanup(self):
         if time.monotonic() >= self.next_cleanup:
             self.records.purge(self.opts.keep_days)
+            self.archive.purge()
             self.reviews.purge()
             self.next_cleanup = time.monotonic() + 3600
 
@@ -111,6 +115,8 @@ class Console:
         if peer.group and not self.managed(peer.group):
             return
         first = self.records.first(peer)
+        if not is_command:
+            self.archive.record(msg)
         if first and self.opts.first_contact and not peer.group and not peer.owner(self.cfg.access):
             body = f"首次私聊 · {peer.user}"
             self.records.event(f"first:{peer.key}:{msg.id}", body)
@@ -175,6 +181,8 @@ class Console:
             )
         if key in {"groups", "contacts", "events", "sent"}:
             return self.records.recent(key, number(params))
+        if key == "history" and self.managed(first):
+            return self.archive.search(Peer(self.bot, "bot", first), rest, admin=True)
         if key == "requests":
             return self.records.tickets(number(params))
         if key == "resolve":
@@ -256,6 +264,7 @@ class Console:
 
     def clear(self, peer: Peer):
         self.records.clear(peer)
+        self.archive.clear(peer)
 
     async def drain(self):
         if self.tasks:

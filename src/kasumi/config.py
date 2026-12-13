@@ -218,6 +218,10 @@ class Management(Options):
     owner_alerts: list[OpenID] = []
     send_groups: list[OpenID] = []
     review_groups: list[OpenID] = []
+    archive_groups: list[OpenID] = []
+    member_history_groups: list[OpenID] = []
+    archive_private: bool = False
+    archive_limit: int = Field(5000, ge=10, le=100000)
     sync_seconds: int = Field(300, ge=0, le=86400)
     join_rules: list[JoinRule] = []
     send_users: list[OpenID] = []
@@ -228,6 +232,10 @@ class Management(Options):
 
     @model_validator(mode="after")
     def check_scope(self) -> Self:
+        if set(self.archive_groups) - set(self.groups) or set(self.member_history_groups) - set(
+            self.archive_groups
+        ):
+            raise ValueError("历史群需先纳管，群内搜索需先启用对应群归档")
         if set(self.review_groups) - set(self.groups):
             raise ValueError("审核群必须包含在 management.groups 中")
         if any(rule.group not in self.review_groups for rule in self.join_rules):

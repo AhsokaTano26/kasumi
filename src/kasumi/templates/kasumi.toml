@@ -65,6 +65,10 @@ first_contact = false
 preview_chars = 0 # 首次私聊通知携带的正文长度，默认不带
 requests = false # 是否允许访客用 /a request 登记请求
 keep_days = 30
+archive_private = false # 各自私聊搜索
+archive_groups = [] # 纳管群中额外启用本地归档的群
+member_history_groups = [] # 上述群中允许所有成员在群内检索的群
+archive_limit = 5000 # 每个归档最多保留的消息条数
 review_groups = [] # 需管理员权限并获准订阅 GROUP_MEMBER_EVENT
 sync_seconds = 300 # 设为 0 关闭定时补查，审批前仍会核实状态
 # 不配置规则时仅供人工处理。多条规则按顺序首次命中生效。
