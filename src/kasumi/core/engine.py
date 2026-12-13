@@ -658,7 +658,7 @@ class Engine:
         job.enter("发送回复" if deliver else "保存回答")
         answer = clean_reply(answer)
         reference = None
-        if "[noquote]" in answer:
+        if message.reference == "" or "[noquote]" in answer:
             reference = ""
         elif "[reply:original]" in answer:
             reference = message.ref or message.index
@@ -821,7 +821,11 @@ class Engine:
                 )
             )
             instructions = context.instructions
-            if message.index or message.ref:
+            if message.ambient and message.reference == "":
+                instructions += (
+                    "\n群里已经连续引用多轮，请简短收尾，不反问、不点名、不继续引用，必要时可静默。"
+                )
+            elif message.index or message.ref:
                 instructions += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
             if self._style(peer) == "short":
                 instructions += "\n对方喜欢短句。每句话只讲一件事，尽量用简短的口语回答。"

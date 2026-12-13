@@ -70,25 +70,29 @@ class GroupContext:
             lines.popleft()
         return lines
 
+    @staticmethod
+    def _streak(msg: Message, lines: deque[Line]) -> int:
+        """Count only this member's consecutive replies to known bot messages."""
+        own = {line.index for line in lines if line.bot and line.index}
+        if msg.ref not in own:
+            return -1
+        cutoff = time.monotonic() - 60
+        count = 0
+        for entry in reversed(lines):
+            if entry.at < cutoff:
+                break
+            if entry.bot:
+                continue
+            if entry.user != msg.peer.user or not entry.ambient or entry.ref not in own:
+                break
+            count += 1
+        return count
+
     def is_reply(self, msg: Message) -> bool:
         if not msg.ref or not self.chat.reply_to_bot:
             return False
         lines = self._room(msg.peer)
-        if not lines or not any(line.bot and line.index == msg.ref for line in lines):
-            return False
-        # Bound rapid quote-only conversations independently of normal @ mentions.
-        cutoff = time.monotonic() - 60
-        return (
-            sum(
-                entry.ambient
-                and entry.ref != ""
-                and entry.user == msg.peer.user
-                and entry.at >= cutoff
-                and not entry.bot
-                for entry in lines
-            )
-            < 4
-        )
+        return bool(lines and 0 <= self._streak(msg, lines) < 4)
 
     def add(self, msg: Message, *, reply: str = "", index: str = "") -> Message:
         lines = self._room(msg.peer)
@@ -123,6 +127,8 @@ class GroupContext:
             ):
                 self.direct.popitem(last=False)
         else:
+            if not reply and msg.ambient and msg.ref and self._streak(msg, lines) >= 2:
+                msg = replace(msg, reference="")
             lines.append(line)
         return replace(msg, position=self.serial)
 

@@ -180,3 +180,46 @@ async def test_private_reference_indices_are_private_and_idempotent(tmp_path):
         app.submit(Message(ALICE, "four", "为什么", ref="idx"))
         await app.drain()
         assert "先学吉他" not in str(model.prompts[-1])
+
+
+async def test_rapid_reply_chain_winds_down_then_yields_and_resets_on_another_speaker(tmp_path):
+    cfg = Settings(home=tmp_path, chat=Chat(debounce_ms=0, group_context={"room": 10}))
+    cfg.qq.quote_replies = True
+    with closing(Store(cfg.database, 16, 18000)) as store:
+        model, channel = ControlledModel(), LocalChat()
+        outgoing = []
+
+        async def send(msg, parts):
+            outgoing.append(msg)
+            return ["own" + msg.id]
+
+        channel.send = send
+        app = Engine(cfg, store, model, channel)
+        try:
+            app.submit(Message(A, "0", "早上好", index="root"))
+            await app.drain()
+            for i in range(1, 6):
+                app.submit(
+                    Message(A, str(i), f"追问{i}", ambient=True, index=f"u{i}", ref=f"own{i - 1}")
+                )
+                await app.drain()
+            assert len(model.prompts) == 5 and len(outgoing) == 5
+            assert outgoing[1].reference is None
+            assert outgoing[3].reference == "" and "收尾" in model.prompts[3].instructions
+            app.submit(Message(B, "new", "下午见", ambient=True))
+            app.submit(Message(A, "6", "好", ambient=True, index="u6", ref="own4"))
+            await app.drain()
+            assert outgoing[-1].id == "6" and outgoing[-1].reference is None
+            assert "收尾" not in model.prompts[-1].instructions
+        finally:
+            await app.close()
+
+
+def test_unrelated_quoted_messages_do_not_use_up_bot_reply_allowance():
+    from kasumi.core.groups import GroupContext
+
+    context = GroupContext(Chat(group_context={"room": 10}))
+    context.add(Message(A, "begin", "开场"), reply="好", index="botreply")
+    for i in range(6):
+        context.add(Message(A, str(i), "回复其他人", ambient=True, ref=f"somebody{i}"))
+    assert context.is_reply(Message(A, "ok", "继续", ambient=True, ref="botreply"))
