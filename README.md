@@ -247,6 +247,8 @@ groups = false
 
 ## Docker Compose
 
+详细步骤见[运行、离线镜像自测与 macOS 版本切换](docs/operations.md)。本机也可使用 `scripts/release.py` 独立构建、检查、激活和回滚用户服务。
+
 准备好启动目录的 `.env` 后执行下列命令。服务以非 root 用户运行，不映射端口，私有目录保存在 `kasumi-data` 命名卷中。
 
 ```bash

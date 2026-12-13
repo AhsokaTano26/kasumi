@@ -1,0 +1,153 @@
+import importlib.util
+import plistlib
+from pathlib import Path
+
+import pytest
+
+spec = importlib.util.spec_from_file_location(
+    "release", Path(__file__).resolve().parents[1] / "scripts/release.py"
+)
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+
+class TestHost:
+    __test__ = False
+
+    def __init__(self):
+        self.actions = []
+        self.broken = set()
+        self.busy = False
+        self.active = ""
+
+    def check(self, version):
+        self.actions.append(("check", version.name))
+        if version.name == "invalid":
+            raise release.Failure("bad config")
+
+    def wait_idle(self, version, *, allow_offline=False):
+        self.actions.append(("idle", version.name))
+        if version.name in self.broken and not allow_offline:
+            raise release.Failure("offline")
+        if self.busy:
+            raise release.Failure("busy")
+
+    def backup(self, version):
+        self.actions.append(("backup", version.name))
+
+    def stop(self):
+        self.actions.append(("stop", self.active))
+        self.active = ""
+
+    def discard_first_install(self):
+        self.actions.append(("discard", None))
+
+    def start(self, version):
+        self.active = version.name
+        self.actions.append(("start", self.active))
+
+    def wait_online(self, version):
+        self.actions.append(("health", version.name))
+        if version.name in self.broken:
+            raise release.Failure("offline")
+
+
+@pytest.fixture
+def releases(tmp_path):
+    host = TestHost()
+    manager = release.Manager(tmp_path, host)
+    for name in ("one", "two", "invalid"):
+        path = manager.root / "releases" / name / "bin"
+        path.mkdir(parents=True)
+        (path / "kasumi").write_text("fixture")
+        (path / "kasumi").chmod(0o700)
+        (path.parent / ".complete").touch()
+    return manager, host
+
+
+def test_switch_and_rollback_preserves_installations_and_checks_health(releases):
+    manager, host = releases
+    manager.activate("one")
+    manager.activate("two")
+    assert [cmd for cmd, _ in host.actions[-6:]] == [
+        "check",
+        "idle",
+        "backup",
+        "stop",
+        "start",
+        "health",
+    ]
+    assert manager.link("current").name == "two" and manager.link("previous").name == "one"
+    manager.rollback()
+    assert manager.link("current").name == "one" and manager.link("previous").name == "two"
+    assert host.active == "one"
+    assert (manager.root / "releases/two/bin/kasumi").is_file()
+
+
+def test_automatic_rollback_health_check_and_no_switch_on_preflight_failure(releases):
+    manager, host = releases
+    manager.activate("one")
+    host.broken.add("two")
+    with pytest.raises(release.Failure, match="已恢复"):
+        manager.activate("two")
+    assert host.active == "one" and manager.link("current").name == "one"
+    assert ("health", "one") == host.actions[-1]
+    assert manager.link("previous") is None
+    host.actions.clear()
+    with pytest.raises(release.Failure):
+        manager.activate("invalid")
+    assert host.actions == [("check", "invalid")]
+    host.busy = True
+    with pytest.raises(release.Failure):
+        manager.activate("two")
+    assert host.active == "one"
+
+
+def test_first_boot_failure_and_unmanaged_link_never_overwrite_existing_files(releases):
+    manager, host = releases
+    host.broken.add("one")
+    with pytest.raises(release.Failure):
+        manager.activate("one")
+    assert manager.link("current") is None
+    assert ("discard", None) in host.actions
+    (manager.root / "current").write_text("original")
+    with pytest.raises(release.Failure):
+        manager.activate("two")
+    assert (manager.root / "current").read_text() == "original"
+    for invalid in ("../../outside", "../one", ".", "..", "not-built"):
+        with pytest.raises(release.Failure):
+            manager.activate(invalid)
+
+
+def test_plist_is_fixed_to_private_directory_and_carries_no_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "not-in-plist")
+    service = release.LaunchAgent(tmp_path, 90)
+    data = plistlib.loads(service.plist())
+    assert data["WorkingDirectory"] == str(tmp_path)
+    assert data["ProgramArguments"] == [str(tmp_path / "service/current/bin/kasumi"), "run"]
+    assert "not-in-plist" not in str(data)
+
+
+def test_rollback_permitted_when_new_version_has_later_gone_offline(releases):
+    manager, host = releases
+    manager.activate("one")
+    manager.activate("two")
+    host.broken.add("two")
+    manager.rollback()
+    assert host.active == "one"
+
+
+def test_failed_first_install_removes_only_its_own_unmodified_plist(tmp_path):
+    host = release.LaunchAgent(tmp_path, 30)
+    host.plist_file = tmp_path / "sample.plist"
+    host.plist_file.write_bytes(host.plist())
+    host.discard_first_install()
+    assert host.plist_file.exists()
+    host.created = True
+    host.plist_file.write_text("changed outside")
+    with pytest.raises(release.Failure):
+        host.discard_first_install()
+    assert host.plist_file.exists()
+    host.plist_file.write_bytes(host.plist())
+    host.discard_first_install()
+    assert not host.plist_file.exists()
