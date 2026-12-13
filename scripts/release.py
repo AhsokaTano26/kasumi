@@ -69,6 +69,10 @@ class LaunchAgent:
         if self.command(version, "--check"):
             raise Failure("新版本离线配置检查失败。")
 
+    def require_stopped(self, version: Path):
+        if self.command(version, "health", "--stopped"):
+            raise Failure("未能确认本地 QQ 网关已退出，请先检查手动启动的服务。")
+
     def wait_idle(self, version: Path, *, allow_offline: bool = False):
         until = time.monotonic() + self.seconds
         while time.monotonic() < until:
@@ -128,17 +132,18 @@ class LaunchAgent:
             raise Failure("服务描述文件缺失，无法安全停止旧服务。")
         self._owned()
         target = self.domain + "/" + self.label
-        if subprocess.run(
+        if not subprocess.run(
             ["launchctl", "print", target], capture_output=True, timeout=10
         ).returncode:
-            return
-        subprocess.run(["launchctl", "bootout", target], check=True, timeout=max(self.seconds, 105))
+            subprocess.run(
+                ["launchctl", "bootout", target], check=True, timeout=max(self.seconds, 105)
+            )
         # launchctl may return while the former process is still writing its shutdown state.
         old = self.home / "service/current"
         until = time.monotonic() + max(self.seconds, 105)
         while time.monotonic() < until:
             if (
-                self.command(old, "health") != 0
+                self.command(old, "health", "--stopped") == 0
                 and subprocess.run(
                     ["launchctl", "print", target], capture_output=True, timeout=10
                 ).returncode
@@ -155,8 +160,11 @@ class Manager:
 
     @contextmanager
     def locked(self):
+        if self.root.is_symlink():
+            raise Failure("发布路径不能是符号链接。")
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (self.root / "release.lock").open("a") as f:
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self.root / "release.lock", flags, 0o600), "r+b") as f:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -219,6 +227,8 @@ class Manager:
             self.host.wait_idle(old, allow_offline=rollback)
             self.host.backup(new if rollback else old)
             self.host.stop()
+        else:
+            self.host.require_stopped(new)
         try:
             self.switch("current", new)
             self.host.start(new)

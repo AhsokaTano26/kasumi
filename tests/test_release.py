@@ -25,6 +25,10 @@ class TestHost:
         if version.name == "invalid":
             raise release.Failure("bad config")
 
+    def require_stopped(self, version):
+        if self.active:
+            raise release.Failure("already running")
+
     def wait_idle(self, version, *, allow_offline=False):
         self.actions.append(("idle", version.name))
         if version.name in self.broken and not allow_offline:
@@ -103,6 +107,15 @@ def test_automatic_rollback_health_check_and_no_switch_on_preflight_failure(rele
     assert host.active == "one"
 
 
+def test_first_install_cannot_claim_an_existing_unmanaged_gateway(releases):
+    manager, host = releases
+    host.active = "manual"
+    with pytest.raises(release.Failure):
+        manager.activate("one")
+    assert host.active == "manual" and manager.link("current") is None
+    assert host.actions == [("check", "one")]
+
+
 def test_first_boot_failure_and_unmanaged_link_never_overwrite_existing_files(releases):
     manager, host = releases
     host.broken.add("one")
@@ -151,3 +164,44 @@ def test_failed_first_install_removes_only_its_own_unmodified_plist(tmp_path):
     host.plist_file.write_bytes(host.plist())
     host.discard_first_install()
     assert not host.plist_file.exists()
+
+
+def test_release_lock_refuses_linked_service_or_lock(tmp_path):
+    host = TestHost()
+    manager = release.Manager(tmp_path, host)
+    shared = tmp_path / "unmanaged"
+    shared.mkdir()
+    manager.root.symlink_to(shared, target_is_directory=True)
+    with pytest.raises(release.Failure), manager.locked():
+        pytest.fail("followed service symlink")
+    assert not list(shared.iterdir())
+    manager.root.unlink()
+    manager.root.mkdir()
+    (manager.root / "release.lock").symlink_to(shared / "outside")
+    with pytest.raises((OSError, release.Failure)), manager.locked():
+        pytest.fail("followed release lock symlink")
+    assert not list(shared.iterdir())
+
+
+def test_bootout_waits_until_gateway_finishes_draining(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    agent = release.LaunchAgent(tmp_path, 30)
+    agent.plist_file = tmp_path / "test.plist"
+    agent.plist_file.write_bytes(agent.plist())
+    commands = []
+    codes = iter([3, 0])
+
+    def probe(version, *args):
+        commands.append(args)
+        return next(codes)
+
+    def launchctl(command, **kwargs):
+        return SimpleNamespace(returncode=int(command[1] == "print" and bool(commands)))
+
+    monkeypatch.setattr(release.sys, "platform", "darwin")
+    monkeypatch.setattr(release.subprocess, "run", launchctl)
+    monkeypatch.setattr(agent, "command", probe)
+    monkeypatch.setattr(release.time, "sleep", lambda _: None)
+    agent.stop()
+    assert commands == [("health", "--stopped")] * 2

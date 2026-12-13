@@ -99,7 +99,11 @@ def main() -> int:
     save = actions.add_parser("backup", help="在线备份本机 SQLite 数据库，不覆盖旧备份")
     save.add_argument("destination", type=Path)
     health = actions.add_parser("health", help="读取本机 QQ 连接健康状态")
-    health.add_argument("--idle", action="store_true", help="任务仍在运行时返回 3")
+    probe = health.add_mutually_exclusive_group()
+    probe.add_argument("--idle", action="store_true", help="任务仍在运行时返回 3")
+    probe.add_argument(
+        "--stopped", action="store_true", help="确认本机 QQ 服务已退出，运行中返回 3"
+    )
     wake = actions.add_parser("wake", help="向本地队列写入任务，默认绑定终端会话")
     wake.add_argument("--user", default="", help="目标主人私聊的用户 OpenID")
     wake.add_argument("--after", default="", help="延时，例如 15m 或 2h")
@@ -125,7 +129,16 @@ def main() -> int:
             print(f"备份已完成并通过 SQLite 完整性检查 · {args.destination}")
             return 0
         if args.action == "health":
-            status, info = Health(settings).check(args.idle)
+            health = Health(settings)
+            if args.stopped:
+                if not settings.qq.app_id:
+                    raise ConfigError("检查服务是否已退出需要 QQ_BOT_ID。")
+                if health.active_instance() is not None:
+                    print("QQ 服务运行中或正在收尾。")
+                    return 3
+                print("本地 QQ 服务锁已释放。")
+                return 0
+            status, info = health.check(args.idle)
             print(info)
             return status
         if args.action == "wake":

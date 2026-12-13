@@ -5,13 +5,18 @@ import json
 import logging
 import os
 import sqlite3
+import stat
 import tempfile
 import time
-from contextlib import closing
+import uuid
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kasumi.config import Settings
+from kasumi.config import ConfigError, Settings
+
+if os.name == "posix":
+    import fcntl
 
 if TYPE_CHECKING:
     from kasumi.channels.gateway import Gateway
@@ -43,30 +48,88 @@ def backup(settings: Settings, destination: Path):
 class Health:
     def __init__(self, settings: Settings):
         self.path = settings.database.parent / f"qq-{settings.qq.app_id}.json"
+        self.lock = self.path.with_suffix(".lock")
+        self.instance = ""
+
+    @contextmanager
+    def exclusive(self):
+        """Keep one gateway per AppID and state directory, including during shutdown."""
+        if os.name != "posix":
+            yield
+            return
+        self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self.lock, flags, 0o600), "r+b") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ConfigError("QQ 服务锁文件无效。")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ConfigError("该状态目录已有相同 AppID 的 QQ 服务在运行。") from None
+            self.instance = uuid.uuid4().hex
+            f.truncate(0)
+            f.write(self.instance.encode("ascii"))
+            f.flush()
+            yield
+
+    def active_instance(self) -> str | None:
+        """The kernel releases this lock even if the process exits without a final heartbeat."""
+        if os.name != "posix":
+            raise ConfigError("当前平台不支持 QQ 服务锁检查。")
+        try:
+            fd = os.open(self.lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ConfigError("QQ 服务锁文件无效。")
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return f.read(33).decode("ascii", errors="replace")
+            return None
 
     def write(self, status: str, *, foreground: int = 0, background: int = 0):
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         payload = {
+            "instance": self.instance,
             "time": int(time.time()),
             "status": status,
             "foreground": foreground,
             "background": background,
         }
-        with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False) as f:
-            json.dump(payload, f)
-        os.replace(f.name, self.path)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(payload, f)
+            os.replace(tmp, self.path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def write_shutdown(self, status: str):
+        try:
+            self.write(status)
+        except OSError:
+            log.warning("停服时更新健康记录失败")
 
     def check(self, idle: bool = False) -> tuple[int, str]:
         try:
             if self.path.is_symlink() or self.path.stat().st_size > 4096:
                 raise ValueError
             body = json.loads(self.path.read_text(encoding="utf-8"))
+            if type(body["time"]) is not int:
+                raise ValueError
             age = int(time.time()) - body["time"]
             counts = body["foreground"], body["background"]
             if not all(type(v) is int and v >= 0 for v in counts):
                 raise ValueError
             if not 0 <= age <= 35 or body["status"] != "ready":
                 return 1, "QQ 服务尚未就绪、已断开或心跳过期。"
+            if os.name == "posix":
+                instance = self.active_instance()
+                if not instance or instance != body["instance"]:
+                    return 1, "QQ 服务已退出或心跳属于上一实例。"
         except (OSError, TypeError, KeyError, ValueError):
             return 1, "未找到有效的本地健康记录。"
         return (
@@ -100,6 +163,11 @@ class Health:
 
 async def serve(app: "Engine", gateway: "Gateway"):
     health = Health(app.config)
+    with health.exclusive():
+        await _serve(app, gateway, health)
+
+
+async def _serve(app: "Engine", gateway: "Gateway", health: Health):
     health.write("connecting")
     app.start(app.config.qq.app_id)
     watch = asyncio.create_task(health.watch(app, gateway))
@@ -114,11 +182,11 @@ async def serve(app: "Engine", gateway: "Gateway"):
         watch.cancel()
         await asyncio.gather(watch, return_exceptions=True)
         try:
-            health.write("stopping")
+            health.write_shutdown("stopping")
             async with asyncio.timeout(app.config.service.shutdown_seconds):
                 await app.settle()
         except TimeoutError:
             log.warning("收尾等待超时，停止会话任务并归还后台任务")
         finally:
             await app.close()
-            health.write("stopped")
+            health.write_shutdown("stopped")

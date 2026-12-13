@@ -286,11 +286,13 @@ docker compose logs -f kasumi
 docker compose exec kasumi kasumi health
 ```
 
-`kasumi health` 只看本机连接状态和后台服务心跳，更新间隔约 5 秒，超过 35 秒或 WebSocket 未就绪会返回非零。它不验证 OpenAI 额度。`kasumi health --idle` 在有运行中任务时返回 3。收到 SIGTERM 后停止接收消息并等待收尾，默认 `[service].shutdown_seconds = 60`，Compose 预留 90 秒。超过宽限期后前台任务会停止，独立任务归还队列。
+`kasumi health` 检查本机连接状态和后台服务心跳，更新间隔约 5 秒，超过 35 秒或 WebSocket 未就绪会返回非零。它不验证 OpenAI 额度。`kasumi health --idle` 在有运行中任务时返回 3。macOS 和 Linux 还会验证同一状态目录与 AppID 的网关锁。`kasumi health --stopped` 可检查网关是否已完全退出。
+
+收到 SIGTERM 后停止接收消息并等待收尾，默认 `[service].shutdown_seconds = 60`，Compose 预留 90 秒。超过宽限期后前台任务会停止，独立任务归还队列。
 
 `uv run kasumi backup ./backups/kasumi-20261214.sqlite3` 使用 SQLite 在线备份，检查完整性，拒绝覆盖已有文件。备份可能包含聊天、私聊笔记、管理记录和未结束任务，请妥善保护。手写的人格、记忆、表情库和私有配置需另行备份。恢复时请先停服，并核对快照中的未完成任务和待审申请。
 
-如果需要在宿主机编辑配置，可先把 `kasumi.example.toml` 复制成 `kasumi.toml`，然后在本地 `compose.override.yaml` 中追加只读挂载。
+如果需要在宿主机编辑配置，可先把[配置模板](src/kasumi/templates/kasumi.toml)复制成项目根目录的 `kasumi.toml`，然后在本地 `compose.override.yaml` 中追加只读挂载。
 
 ```yaml
 services:
