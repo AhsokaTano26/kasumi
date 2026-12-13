@@ -29,6 +29,9 @@ stream_idle_seconds = 30
 retry_transient = 0 # 请求开始时遇到连接错误或 5xx，可选 1 或 2 次重试
 web_search = false # 仅用于主人私聊，需支持 Responses 的模型
 # router_model = "gpt-5.4-mini" # 忙碌时额外调用一次模型来分类新消息，默认排队
+router_timeout_seconds = 5
+# router_protocol = "chat_completions" # 默认沿用主服务协议
+# 独立服务的地址和密钥在 .env 中成对配置
 # side_model = "gpt-5.4-mini" # 旁支首轮可使用独立模型
 
 [access]
@@ -122,6 +125,8 @@ history_chars = 18000
 input_chars = 8000
 concurrency = 4
 queue_size = 5
+queue_merge_ms = 1500 # 相邻的普通排队消息可以合并，0 禁用
+fast_followup_seconds = 35 # 仅启用分类时，短时间内的明确补充可合并重发，0 禁用
 max_per_minute = 20
 bubble_chars = 900
 max_bubbles = 4

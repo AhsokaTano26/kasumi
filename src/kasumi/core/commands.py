@@ -13,6 +13,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a after 10m 任务  延时后台运行
 /a job 任务组ID [页码|cancel|retry]
 /a stop [问题]  停止当前聊天的任务
+/a stop current  只停本轮，保留队列和旁支
 /a fork 问题  并行回答，不切换主会话
 /a takeover 问题  切到新分支，旧任务静默完成
 /a queue 问题  排在当前任务后

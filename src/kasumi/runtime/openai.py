@@ -96,9 +96,24 @@ class Runtime(AbstractAsyncContextManager):
             max_retries=0,
             http_client=httpx.AsyncClient(transport=transport, timeout=config.timeout_seconds),
         )
+        self.router = self.client
+        if config.router_base_url and config.router_model:
+            self.router = openai.AsyncOpenAI(
+                api_key=config.router_api_key.get_secret_value(),
+                base_url=config.router_base_url,
+                timeout=config.router_timeout_seconds,
+                max_retries=0,
+                http_client=httpx.AsyncClient(
+                    transport=transport, timeout=config.router_timeout_seconds
+                ),
+            )
 
     async def __aexit__(self, *exc):
-        await self.client.close()
+        try:
+            if self.router is not self.client:
+                await self.router.close()
+        finally:
+            await self.client.close()
 
     async def list_models(self) -> list[str]:
         try:
@@ -125,14 +140,16 @@ class Runtime(AbstractAsyncContextManager):
     async def _complete(self, request: Request, limit: int, *, route: bool = False) -> str:
         loop = Calls(request)
         exchange = Exchange(self.config, request, route=route)
-        if self.config.protocol == "responses":
+        client = self.router if route else self.client
+        protocol = (self.config.router_protocol if route else None) or self.config.protocol
+        if protocol == "responses":
             tools = loop.schemas(chat=False)
             if request.web_search and self.config.web_search:
                 tools.append({"type": "web_search"})
             inputs = _response_input(request)
             while True:
                 response = await exchange.run(
-                    self.client.responses,
+                    client.responses,
                     model=request.model,
                     instructions=request.instructions + (GUIDANCE if request.tools else ""),
                     input=inputs,
@@ -160,7 +177,7 @@ class Runtime(AbstractAsyncContextManager):
         tools = loop.schemas(chat=True)
         while True:
             result = await exchange.run(
-                self.client.chat.completions,
+                client.chat.completions,
                 model=request.model,
                 messages=messages,
                 max_completion_tokens=limit,
@@ -219,7 +236,7 @@ class Runtime(AbstractAsyncContextManager):
         )
         prompt = Request(self.config.router_model, ROUTER, [], text)
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(self.config.router_timeout_seconds):
                 action = (await self._complete(prompt, 128, route=True)).strip().lower()
             if action in ("interrupt", "fork_side", "fork_takeover", "steer"):
                 return action

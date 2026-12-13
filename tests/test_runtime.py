@@ -261,3 +261,46 @@ async def test_model_discovery_authorized_endpoint_excludes_malformed_names():
         OpenAI(api_key="local"), transport=httpx.MockTransport(endpoint)
     ) as client:
         assert await client.list_models() == ["b", "new-model"]
+
+
+async def test_router_uses_independent_endpoint_and_credential_and_never_inherits_user_history():
+    calls = []
+
+    async def endpoint(req):
+        calls.append((str(req.url), req.headers["Authorization"], json.loads(req.content)))
+        if req.url.host == "routing.test":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chat_1",
+                    "object": "chat.completion",
+                    "created": 1710000000,
+                    "model": "router",
+                    "choices": [
+                        {
+                            "message": {"role": "assistant", "content": "fork_side"},
+                            "finish_reason": "stop",
+                            "index": 0,
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json=response())
+
+    cfg = OpenAI(
+        api_key="main-key",
+        base_url="https://main.test/v1",
+        router_model="classify",
+        router_api_key="router-key",
+        router_base_url="https://routing.test/api/",
+        router_protocol="chat_completions",
+        web_search=True,
+    )
+    async with ai.Runtime(cfg, transport=httpx.MockTransport(endpoint)) as runtime:
+        assert await runtime.route("一般问题", "顺便问一下") == "fork_side"
+        assert await runtime.generate(request()) == "你好"
+    assert calls[0][:2] == ("https://routing.test/api/chat/completions", "Bearer router-key")
+    assert calls[1][:2] == ("https://main.test/v1/responses", "Bearer main-key")
+    assert calls[0][2]["model"] == "classify"
+    assert "tools" not in calls[0][2] and "上次" not in str(calls[0])
+    assert runtime.router.is_closed() and runtime.client.is_closed()

@@ -640,3 +640,170 @@ async def test_fixed_session_shortcuts_and_owner_model_discovery(tmp_path):
         send("重复")
         await app.drain()
         assert model.prompts[-1].model == "b"
+
+
+async def test_router_cannot_starve_behind_a_single_busy_slot_or_outlive_that_turn(tmp_path):
+    opts = Chat(debounce_ms=0, concurrency=1)
+    async with running(tmp_path, chat=opts, openai=OpenAI(router_model="router")) as ctx:
+        send, app, model, channel, store = ctx
+        classified, cancelled = asyncio.Event(), asyncio.Event()
+        details = []
+
+        async def classify(active, incoming):
+            details.append((active, incoming))
+            classified.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                return "interrupt"  # a late provider must not stop a new turn
+
+        model.route = classify
+        send("slow")
+        await model.started.wait()
+        other = send("later", quote="来源 https://qq.test/private-link")
+        async with asyncio.timeout(1):
+            await classified.wait()
+            model.release.set()
+            await app.drain()
+        assert cancelled.is_set() and not app.routing and not model.cancelled.is_set()
+        assert (
+            channel.answer(other)
+            and "来源" in details[0][1]
+            and "private-link" not in details[0][1]
+        )
+        assert "生成回答" in details[0][0] and "私聊" in details[0][0]
+        assert model.prompts[-1].history == [("slow", "答 slow")]
+
+
+@pytest.mark.parametrize("action", ["fork_side", "fork_takeover"])
+async def test_auto_fork_at_capacity_queues_on_original_session(tmp_path, action):
+    opts = Chat(debounce_ms=0, queue_size=1)
+    async with running(tmp_path, chat=opts, openai=OpenAI(router_model="router")) as ctx:
+        send, app, model, channel, store = ctx
+        model.action = action
+        send("slow")
+        await model.started.wait()
+        send("/a fork slow")
+        sid = store.active(ALICE.key)
+        follow = send("later")
+        await app.routing[ALICE].task
+        assert not channel.answer(follow) and len(app.jobs[sid].queue) == 1
+        model.release.set()
+        await app.drain()
+        assert channel.answer(follow) == ["答 later"] and store.active(ALICE.key) == sid
+
+
+async def test_quick_correction_skips_classifier_until_progress_or_media(tmp_path):
+    async with running(tmp_path, openai=OpenAI(router_model="router")) as ctx:
+        send, app, model, channel, store = ctx
+        routes = []
+
+        async def classify(active, incoming):
+            routes.append(incoming)
+            return "steer"
+
+        model.route = classify
+        first = send("slow")
+        await model.started.wait()
+        new = send("补充一下，用中文")
+        await app.drain()
+        assert not routes and model.cancelled.is_set()
+        assert not channel.answer(first) and channel.answer(new) == ["答 slow\n补充一下，用中文"]
+        model.started.clear()
+        model.cancelled.clear()
+        send("slow")
+        await model.started.wait()
+        model.prompts[-1].progress("读取仓库")
+        send("改成英文")
+        await app.routing[ALICE].task
+        model.release.set()
+        await app.drain()
+        assert len(routes) == 1 and not model.cancelled.is_set()
+        assert model.prompts[-1].text == "改成英文"
+
+
+async def test_only_adjacent_ordinary_queue_entries_merge_and_keep_attachment_and_quoting(tmp_path):
+    opts = Chat(debounce_ms=0, media_debounce_ms=0, queue_merge_ms=5000)
+    async with running(tmp_path, chat=opts) as (send, app, model, channel, store):
+        send("slow")
+        await model.started.wait()
+        send("待处理")
+        send("/a queue 单独")
+        first = send("后续", images=("ok",), quote="引文")
+        last = send("补充")
+        send("/a queue 另一个")
+        model.release.set()
+        await app.drain()
+        assert [x.text.splitlines()[0] for x in model.prompts] == [
+            "slow",
+            "待处理",
+            "单独",
+            "后续",
+            "另一个",
+        ]
+        assert model.prompts[3].images and "后续\n补充" in model.prompts[3].text
+        assert (
+            "引文" in model.prompts[3].text and channel.answer(last) and not channel.answer(first)
+        )
+
+
+async def test_stop_current_retains_queue_and_other_jobs_even_if_backend_ignores_cancel(tmp_path):
+    async with running(tmp_path) as (send, app, model, channel, store):
+        first = send("ignore cancel")
+        await model.started.wait()
+        branch = send("/a fork slow")
+        send("/a queue next")
+        send("/a queue last")
+        notice = send("/a stop current")
+        model.release.set()
+        await app.drain()
+        assert "主线" in channel.answer(notice)[0] and not channel.answer(first)
+        assert channel.answer(branch) == ["答 slow"]
+        assert [q for q, _ in store.history(ALICE.key, store.active(ALICE.key))] == ["next", "last"]
+
+
+async def test_stop_current_does_not_interrupt_delivery_or_retry(tmp_path):
+    async with running(tmp_path) as (send, app, model, channel, store):
+        entered, deliver = asyncio.Event(), asyncio.Event()
+        original = channel.send
+
+        async def slow_send(msg, parts):
+            if msg.text == "one":
+                entered.set()
+                await deliver.wait()
+            await original(msg, parts)
+
+        channel.send = slow_send
+        first = send("one")
+        await entered.wait()
+        stop = send("/a stop current")
+        follow = send("two")
+        deliver.set()
+        await app.drain()
+        assert "发送" in channel.answer(stop)[0]
+        assert channel.answer(first) == ["答 one"] and channel.answer(follow) == ["答 two"]
+        assert [x.text for x in model.prompts] == ["one", "two"]
+        assert len(store.history(ALICE.key, store.active(ALICE.key))) == 2
+
+
+async def test_router_timeout_queues_question_and_quick_rewrite_never_exceeds_limits(tmp_path):
+    opts = Chat(debounce_ms=0, input_chars=6)
+    async with running(
+        tmp_path, chat=opts, openai=OpenAI(router_model="router", router_timeout_seconds=0.02)
+    ) as ctx:
+        send, app, model, channel, store = ctx
+
+        async def classify(*args):
+            await asyncio.Event().wait()
+
+        model.route = classify
+        first = send("slow")
+        await model.started.wait()
+        second = send("补充")
+        await app.routing[ALICE].task
+        assert not model.cancelled.is_set()
+        model.release.set()
+        await app.drain()
+        assert channel.answer(first) and channel.answer(second)
+        assert [x.text for x in model.prompts] == ["slow", "补充"]

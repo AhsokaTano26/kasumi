@@ -90,3 +90,25 @@ def test_reject_a_mistyped_api_url_before_startup(tmp_path, monkeypatch):
     ]:
         with pytest.raises(config.ConfigError):
             config.load(env={"OPENAI_BASE_URL": url})
+
+
+def test_separate_router_requires_both_api_settings_and_hides_keys(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    url = "https://routing.test/v1"
+    for env in (
+        {"OPENAI_ROUTER_API_KEY": "router-key"},
+        {"OPENAI_ROUTER_BASE_URL": url},
+        {"OPENAI_ROUTER_BASE_URL": url + "/responses", "OPENAI_ROUTER_API_KEY": "router-key"},
+    ):
+        with pytest.raises(config.ConfigError) as exc:
+            config.load(env=env)
+        assert "router-key" not in str(exc.value)
+    cfg = config.load(
+        env={
+            "OPENAI_ROUTER_BASE_URL": url,
+            "OPENAI_ROUTER_API_KEY": "router-key",
+            "OPENAI_ROUTER_MODEL": "classifier",
+        }
+    )
+    assert cfg.openai.router_base_url == url and cfg.openai.router_model == "classifier"
+    assert "router-key" not in repr(cfg)

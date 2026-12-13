@@ -70,6 +70,10 @@ class OpenAI(Options):
     retry_transient: int = Field(0, ge=0, le=2)
     web_search: bool = False
     router_model: ModelName | None = None
+    router_api_key: SecretStr = SecretStr("")
+    router_base_url: str | None = None
+    router_protocol: Literal["responses", "chat_completions"] | None = None
+    router_timeout_seconds: float = Field(5, gt=0, le=30)
     side_model: ModelName | None = None
 
     @field_validator("base_url")
@@ -93,6 +97,14 @@ class OpenAI(Options):
 
     @model_validator(mode="after")
     def validate_tools(self) -> Self:
+        if (self.router_base_url is not None) != bool(
+            self.router_api_key.get_secret_value().strip()
+        ):
+            raise ValueError(
+                "独立分类服务需要同时设置 OPENAI_ROUTER_BASE_URL 和 OPENAI_ROUTER_API_KEY"
+            )
+        if self.router_base_url is not None:
+            self.router_base_url = self.validate_url(self.router_base_url)
         if self.web_search and self.protocol != "responses":
             raise ValueError("web_search 需要使用 responses")
         return self
@@ -122,6 +134,8 @@ class Chat(Options):
     input_chars: int = Field(8000, ge=1, le=50000)
     concurrency: int = Field(4, ge=1, le=64)
     queue_size: int = Field(5, ge=1, le=30)
+    queue_merge_ms: int = Field(1500, ge=0, le=15000)
+    fast_followup_seconds: int = Field(35, ge=0, le=60)
     max_per_minute: int = Field(20, ge=1, le=300)
     bubble_chars: int = Field(900, ge=64, le=1500)
     max_bubbles: int = Field(4, ge=1, le=5)
@@ -325,6 +339,10 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             "base_url": "OPENAI_BASE_URL",
             "model": "OPENAI_MODEL",
             "protocol": "OPENAI_PROTOCOL",
+            "router_model": "OPENAI_ROUTER_MODEL",
+            "router_api_key": "OPENAI_ROUTER_API_KEY",
+            "router_base_url": "OPENAI_ROUTER_BASE_URL",
+            "router_protocol": "OPENAI_ROUTER_PROTOCOL",
         },
     }.items():
         options = raw.setdefault(section, {})

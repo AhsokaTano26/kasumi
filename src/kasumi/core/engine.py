@@ -43,6 +43,13 @@ class Job:
     report_to: str | None = None
     seen: int = 0
     group_seen: int = 0
+    merge_until: float = 0
+    progressed: bool = False
+
+    def advance(self, stage: str) -> None:
+        self.stage = stage
+        if stage not in {"生成回答", "等待模型服务恢复"}:
+            self.progressed = True
 
     @property
     def elapsed(self) -> int:
@@ -78,6 +85,7 @@ class Pending:
     message: Message
     started: float
     task: asyncio.Task
+    subject: Message | None = None
 
 
 def merge(first: Message, last: Message) -> Message:
@@ -88,7 +96,19 @@ def merge(first: Message, last: Message) -> Message:
         pdf=last.pdf or first.pdf,
         images=tuple(dict.fromkeys(first.images + last.images)),
         files=tuple(dict.fromkeys(first.files + last.files)),
+        names=tuple(dict.fromkeys(first.names + last.names)),
+        handoff=last.handoff or first.handoff,
     )
+
+
+def route_text(message: Message) -> str:
+    """Keep URLs, credentials in media references and private notes out of routing."""
+    parts = [preview(message, 700)]
+    if message.has_media:
+        parts.append("[附带媒体]")
+    if message.quote:
+        parts.append(f"[引用] {compact(message.quote, 180)}")
+    return "\n".join(parts)
 
 
 class Engine:
@@ -105,6 +125,7 @@ class Engine:
         self.groups = GroupContext(config.chat)
         self.workers = Workers(config, store, model, channel, self._busy)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
+        self.router_slots = asyncio.Semaphore(min(4, config.chat.concurrency))
         self.jobs: dict[str, Job] = {}
         self.waiting: dict[Peer, Pending] = {}
         self.routing: dict[Peer, Pending] = {}
@@ -189,7 +210,7 @@ class Engine:
                 return
         if not self.store.accept(peer.key, message.id, message.index):
             return
-        stop_only = command == ("stop", "") and not message.has_media
+        stop_only = command in (("stop", ""), ("stop", "current")) and not message.has_media
         if not stop_only and not self._within_rate(peer):
             return
         if self.admin:
@@ -259,6 +280,8 @@ class Engine:
         count = len(combined.images) + sum(f.kind in MOTION for f in combined.files)
         return (
             len(combined.text) <= self.config.chat.input_chars
+            and len(first.quote) + len(last.quote) + int(bool(first.quote and last.quote)) <= 3000
+            and not (first.handoff and last.handoff)
             and not (first.pdf and last.pdf)
             and len(combined.files) <= 3
             and count <= self.config.qq.max_images
@@ -272,7 +295,16 @@ class Engine:
         for bucket in (self.routing, self.waiting):
             if pending := bucket.pop(peer, None):
                 pending.task.cancel()
-                self._enqueue(pending.message, self.store.active(peer.key))
+                self._enqueue(pending.message, self.store.active(peer.key), ordinary=True)
+
+    def _finish_route(self, job: Job) -> None:
+        # Only the classified turn may consume its pending follow-up. Other branches
+        # for this peer can finish concurrently.
+        pending = self.routing.get(job.peer)
+        if pending and pending.subject is job.current:
+            del self.routing[job.peer]
+            pending.task.cancel()
+            self._enqueue(pending.message, job.sid, ordinary=True)
 
     def _cancel(self, job: Job) -> None:
         self.jobs.pop(job.sid, None)
@@ -292,6 +324,28 @@ class Engine:
         for job in list(self.jobs.values()):
             if job.peer == peer:
                 self._cancel(job)
+
+    def _stop_current(self, peer: Peer) -> str:
+        sid = self.store.active(peer.key)
+        job = self.jobs.get(sid)
+        if not job:
+            if pending := self.waiting.pop(peer, None):
+                pending.task.cancel()
+                return "已停止主线待合并的消息。"
+            return "主线当前没有运行中的任务。"
+        if job.delivering:
+            return "主线正在发送回复，本轮已无法中断。"
+        self._finish_route(job)
+        if not job.current and job.queue:
+            job.queue.popleft()
+        self._cancel(job)
+        # A provider may ignore cancellation. Start with a fresh Job so the old
+        # coroutine can never deliver or commit in place of the next turn.
+        if job.queue:
+            self._enqueue(job.queue.popleft(), sid)
+            self.jobs[sid].queue.extend(job.queue)
+            self.jobs[sid].merge_until = job.merge_until
+        return "已停止主线本轮，保留排队消息和其他任务。"
 
     def _model(self, peer: Peer, sid: str | None = None) -> str:
         return self._effective(self.store.model(peer.key, sid))
@@ -438,6 +492,8 @@ class Engine:
                     reply = f"已切换到会话 {self.store.active(key)}"
                 else:
                     reply = "未找到唯一的会话，请用 /a ls 查看。"
+            case "stop" if arg == "current" and not message.has_media:
+                reply = self._stop_current(peer)
             case "new" | "stop":
                 handoff = (
                     snapshot(self.jobs.get(self.store.active(key)), "中断")
@@ -483,16 +539,46 @@ class Engine:
             and not job.delivering
             and not job.queue
         ):
+            if self._quick_correction(job, job.current, message):
+                combined = merge(job.current, message)
+                self._cancel(job)
+                self._enqueue(combined, sid)
+                return
             task = self._spawn(self._route(job, job.current, message))
-            self.routing[peer] = Pending(message, time.monotonic(), task)
+            self.routing[peer] = Pending(message, time.monotonic(), task, job.current)
         else:
-            self._enqueue(message, sid)
+            self._enqueue(message, sid, ordinary=True)
+
+    def _quick_correction(self, job: Job, active: Message, new: Message) -> bool:
+        return bool(
+            job.elapsed < self.config.chat.fast_followup_seconds
+            and not (
+                job.used
+                or job.progressed
+                or active.has_media
+                or new.has_media
+                or new.quote
+                or new.ref
+            )
+            and re.match(
+                r"^(?:补充(?:一下)?|更正|改成|换成|纠正|刚才说错|再加上|我的意思是)",
+                new.text.strip(),
+            )
+            and not re.search(r"进度|进展|多久|好了吗|怎么样了|到哪|还要等", new.text)
+            and self._fits(active, new, merge(active, new))
+        )
 
     async def _route(self, job: Job, active: Message, new: Message) -> None:
         try:
-            async with asyncio.timeout(5), self.slots:
-                action = await self.model.route(active.text, new.text)
-        except (TimeoutError, ModelError):
+            async with (
+                asyncio.timeout(self.config.openai.router_timeout_seconds),
+                self.router_slots,
+            ):
+                scope = "群聊" if job.peer.group else "私聊"
+                active_info = f"{scope} · 同一发送者 · {job.stage} · 已用 {job.elapsed} 秒\n{route_text(active)}"
+                action = await self.model.route(active_info, route_text(new))
+        except Exception as error:
+            log.warning("跟进分类失败，已排队 %s", type(error).__name__)
             action = "queue"
         pending = self.routing.get(new.peer)
         if not pending or pending.task is not asyncio.current_task():
@@ -504,11 +590,14 @@ class Engine:
             or job.current is not active
             or job.delivering
             or job.queue
-            or (action == "steer" and not self._fits(active, new, merge(active, new)))
+            or (
+                action == "steer"
+                and (job.progressed or job.used or not self._fits(active, new, merge(active, new)))
+            )
         ):
             action = "queue"
         if action in ("fork_side", "fork_takeover"):
-            self._branch(new, promote=action == "fork_takeover")
+            self._branch(new, promote=action == "fork_takeover", automatic=True)
             return
         if action in ("interrupt", "steer"):
             if action == "steer":
@@ -516,12 +605,15 @@ class Engine:
             else:
                 new = replace(new, handoff=snapshot(job, "中断"))
             self._cancel(job)
-        self._enqueue(new, job.sid)
+        self._enqueue(new, job.sid, ordinary=action == "queue")
 
-    def _branch(self, message: Message, *, promote: bool) -> None:
+    def _branch(self, message: Message, *, promote: bool, automatic: bool = False) -> None:
         peer = message.peer
         if sum(j.peer == peer for j in self.jobs.values()) >= 1 + self.config.chat.queue_size:
-            self._notice(message, "并行任务已满，请稍后再试。")
+            if automatic:
+                self._enqueue(message, self.store.active(peer.key), ordinary=True)
+            else:
+                self._notice(message, "并行任务已满，请稍后再试。")
             return
         parent = self.store.active(peer.key)
         old = self.jobs.get(parent)
@@ -538,17 +630,31 @@ class Engine:
         if not promote:
             self.jobs[sid].report_to = parent
 
-    def _enqueue(self, message: Message, sid: str) -> None:
+    def _enqueue(self, message: Message, sid: str, *, ordinary: bool = False) -> None:
         if len(message.text) > self.config.chat.input_chars:
             self._notice(message, "合并后消息太长了，请分段发送。")
             return
         job = self.jobs.get(sid)
+        now = time.monotonic()
+        if job and ordinary and job.queue and now < job.merge_until:
+            last = job.queue[-1]
+            combined = merge(last, message)
+            if self._fits(last, message, combined):
+                job.queue[-1] = combined
+                return
         if job is None:
             job = self.jobs[sid] = Job(sid, message.peer)
             job.task = self._spawn(self._work(job))
         elif len(job.queue) >= self.config.chat.queue_size + (job.current is None):
             self._notice(message, "队列已满，请稍后再试。")
             return
+        # Bound the window from the first waiting message. Explicit /a queue
+        # entries and the head about to start are always independent turns.
+        job.merge_until = (
+            now + self.config.chat.queue_merge_ms / 1000
+            if ordinary and (job.current or job.queue)
+            else 0
+        )
         job.queue.append(message)
 
     async def _work(self, job: Job) -> None:
@@ -556,6 +662,7 @@ class Engine:
             while self.jobs.get(job.sid) is job and job.queue:
                 job.current = job.queue.popleft()
                 job.delivering = False
+                job.progressed = False
                 job.started = time.monotonic()
                 job.used = 0
                 job.model = self._model(job.peer, job.sid)
@@ -569,6 +676,7 @@ class Engine:
                     log.error("处理消息失败 %s", type(error).__name__)
                     result = "发送失败" if job.delivering else "处理失败"
                 if self.jobs.get(job.sid) is job:
+                    self._finish_route(job)
                     self._record(job, result)
         finally:
             if self.jobs.get(job.sid) is job:
@@ -792,7 +900,7 @@ class Engine:
                 pdf=pdf,
                 context=f"[对话背景]\n{background}" if background else "",
                 tools=Toolbox.build(self.config, peer, message.text),
-                progress=lambda stage: setattr(job, "stage", stage),
+                progress=job.advance,
             )
             job.stage = "生成回答"
             answer = await self.model.generate(prompt)
