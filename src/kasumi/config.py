@@ -240,6 +240,9 @@ class Management(Options):
     join_rules: list[JoinRule] = []
     send_users: list[OpenID] = []
     first_contact: bool = False
+    auto_greetings: list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=20
+    )
     preview_chars: int = Field(0, ge=0, le=60)
     requests: bool = False
     keep_days: int = Field(30, ge=1, le=365)

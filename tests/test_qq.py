@@ -290,3 +290,17 @@ async def test_visible_reference_is_separate_from_passive_reply_and_only_on_firs
     }
     assert "message_reference" not in calls[1]
     assert refs == ["SELF==", "SELF=="]
+
+
+def test_bare_group_mention_can_be_distinguished_from_an_unusable_attachment():
+    frame = event()
+    frame["d"].update(content="", message_type=0)
+    assert qq.decode("1234", frame).text == "[仅 @ 了你]"
+    frame["d"]["content"] = "<@robot>"
+    frame["d"]["mentions"] = [{"member_openid": "robot", "is_you": True}]
+    assert qq.decode("1234", frame).text == "[仅 @ 了你]"
+    frame["d"].update(attachments=[{"content_type": "voice"}])
+    assert qq.decode("1234", frame) is None
+    frame["t"] = "C2C_MESSAGE_CREATE"
+    frame["d"] = {"id": "hi", "author": {"user_openid": "a"}, "content": "", "message_type": 0}
+    assert qq.decode("1234", frame) is None

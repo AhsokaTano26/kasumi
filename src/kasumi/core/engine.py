@@ -210,6 +210,8 @@ class Engine:
                 return
         if not self.store.accept(peer.key, message.id, message.index):
             return
+        if self.admin and self.admin.skip_greeting(message, command is not None):
+            return
         stop_only = command in (("stop", ""), ("stop", "current")) and not message.has_media
         if not stop_only and not self._within_rate(peer):
             return

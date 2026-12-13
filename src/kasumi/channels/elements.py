@@ -144,10 +144,12 @@ def decode(
     except ValueError:
         return None
     addressed = not full
+    self_mention = False
     for member in _items(data.get("mentions")):
         ident = _string(member.get("member_openid") or member.get("id"), 128)
         if member.get("is_you") is True:
             addressed = True
+            self_mention = True
             if ident:
                 content = content.replace(f"<@{ident}>", " ")
         elif ident and (name := _label(member)):
@@ -156,7 +158,14 @@ def decode(
     refs = indices(data)
     text = content.strip()
     if not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx")):
-        if not (full and addressed):
+        # GROUP_AT strips the leading bot mention and normally excludes it from
+        # mentions. A valid empty text event is different from unreadable media.
+        bare = self_mention or (not full and data.get("message_type") == 0 and "content" in data)
+        if (
+            not (group and addressed and bare)
+            or data.get("attachments")
+            or data.get("msg_elements")
+        ):
             return None
         text = "[仅 @ 了你]"
     return Message(

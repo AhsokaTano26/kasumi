@@ -151,6 +151,8 @@ executable = "/usr/local/bin/bili"
 
 `owner_alerts` 仅可填入 `[access].owners` 中的用户。默认为空。配置后会尝试主动通知关系变化和访客请求，发送前检查推送开关。`first_contact = true` 可单独开启首次私聊提示，默认只显示 OpenID。`preview_chars` 可加入最多 60 字私聊预览，启用前请告知聊天对象。命令内容不进入预览。
 
+如有固定的自动问候文本，可填入 `[management].auto_greetings`，默认空列表。[添加好友事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/friend_add.html)后的 120 秒内，只有访客第一条私聊纯文字与列表完整匹配时才跳过。命令、引用、附件和主人消息照常处理。进程重启后过滤窗口失效。
+
 `requests = true` 允许访客在已准入的私聊或纳管群发送 `/a request 内容`，把文字和当前聊天标识提交给主人。最长 240 字，24 小时内最多 3 条，相同文字去重。事件和请求默认保留 30 天，关系状态会保留用于判断拒收。QQ 管理接口还受 [官方平台权限和频控](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 约束。
 
 #### 可选的本地历史搜索

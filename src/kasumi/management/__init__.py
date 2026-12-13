@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from collections import OrderedDict
 
 import httpx
 
@@ -52,6 +53,7 @@ class Console:
         self.archive = Archive(self.opts, store.db, self.bot)
         self.tasks: set[asyncio.Task] = set()
         self.cursors: dict[tuple[str, int], str] = {}
+        self.greetings: OrderedDict[str, float] = OrderedDict()
         self.next_cleanup = 0
         self.reviews = Reviews(self.opts, self.records, api, self.alert)
         self.members = self.reviews.enabled
@@ -102,10 +104,34 @@ class Console:
         label, allowed = EVENTS[kind]
         if not self.records.update("group" if group else "user", oid, allowed, stamp):
             return
+        if not group and self.opts.auto_greetings:
+            if kind in {"FRIEND_ADD", "FRIEND_DEL"}:
+                self.greetings.pop(oid, None)
+            remaining = stamp + 120 - time.time()
+            if kind == "FRIEND_ADD" and 0 < remaining <= 125 and oid not in self.cfg.access.owners:
+                self.greetings[oid] = time.monotonic() + min(remaining, 120)
+                if len(self.greetings) > 1024:
+                    self.greetings.popitem(last=False)
         actor = data.get("op_member_openid")
         body = f"{label} · {oid}" + (f" · 操作人 {actor}" if group and valid(actor) else "")
         if self.records.event(f"{kind}:{oid}:{stamp}", body):
             self.alert(body)
+
+    def skip_greeting(self, msg: Message, is_command: bool) -> bool:
+        if not self.opts.enabled or msg.peer.bot != self.bot or msg.peer.group:
+            return False
+        ends = self.greetings.pop(msg.peer.user, 0)
+        return bool(
+            ends > time.monotonic()
+            and not (
+                is_command
+                or msg.has_media
+                or msg.ref
+                or msg.quote
+                or msg.peer.owner(self.cfg.access)
+            )
+            and msg.text in self.opts.auto_greetings
+        )
 
     def observe(self, msg: Message, is_command: bool):
         if not self.opts.enabled or msg.peer.bot != self.bot:

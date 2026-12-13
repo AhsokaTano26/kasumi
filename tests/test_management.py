@@ -193,3 +193,44 @@ async def test_first_contact_opt_in_and_ticket_rate_limits(tmp_path):
         tickets = await send("/a qq requests")
         assert tickets.count("检查琴弦") == 1 and "第四条" not in tickets
         assert not [v for v in app.model.prompts if "检查琴弦" in v.text]
+
+
+async def test_skip_only_first_configured_text_after_recent_friend_add(tmp_path):
+    import time
+
+    opts = options(auto_greetings=["自动问候", "/a id"], first_contact=True, archive_private=True)
+    async with server(tmp_path, opts) as (send, calls, app, gateway, admin):
+        now = int(time.time())
+        frame = event("FRIEND_ADD", now, openid="bob", scene_param="private")
+        gateway._dispatch(frame)
+        assert not await send("自动问候", BOB)
+        assert not app.model.prompts and not calls
+        assert "首次私聊" not in admin.records.recent("events", 1)
+        gateway._dispatch(frame)
+        assert await send("自动问候", BOB) == "答 自动问候"
+        assert "首次私聊" in admin.records.recent("events", 1)
+        gateway._dispatch(event("FRIEND_ADD", now + 1, openid="bob"))
+        assert "OpenID" in await send("/a id", BOB)
+        assert await send("自动问候", BOB)
+        gateway._dispatch(event("FRIEND_ADD", now, openid="alice"))
+        assert await send("自动问候", ALICE)
+        assert "private" not in str(calls)
+
+
+async def test_greeting_expiry_and_partial_matches_do_not_discard_real_questions(tmp_path):
+    import time
+
+    async with server(tmp_path, options(auto_greetings=["你好"])) as (
+        send,
+        calls,
+        app,
+        gateway,
+        admin,
+    ):
+        now = int(time.time())
+        gateway._dispatch(event("FRIEND_ADD", now - 500, openid="bob"))
+        assert await send("你好", BOB)
+        gateway._dispatch(event("FRIEND_ADD", now, openid="bob"))
+        assert await send("你好，排练在哪？", BOB)
+        assert await send("你好", BOB)
+        assert len(app.model.prompts) == 3

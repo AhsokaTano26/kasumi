@@ -68,6 +68,7 @@ owner_alerts = [] # 必须是 owners 的子集，需主动消息权限
 send_users = [] # 主人可通过 /a qq send 主动发送的目标用户
 send_groups = [] # 必须是本段 groups 的子集
 first_contact = false
+auto_greetings = [] # 可填添加好友后 120 秒内首条自动问候的完整文本
 preview_chars = 0 # 首次私聊通知携带的正文长度，默认不带
 requests = false # 是否允许访客用 /a request 登记请求
 keep_days = 30
