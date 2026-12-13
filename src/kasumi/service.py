@@ -143,12 +143,15 @@ class Health:
             pollers = [workers.poller, app.admin.monitor if app.admin else None]
             live = all(task is None or not task.done() for task in pollers)
             state = "ready" if gateway.ready and live else "connecting"
+            background = len(workers.tasks) + len(workers.notifications)
+            if app.admin:
+                background += len(app.admin.tasks) + int(app.admin.reviews.lock.locked())
             write = asyncio.create_task(
                 asyncio.to_thread(
                     self.write,
                     state,
                     foreground=len(app.tasks),
-                    background=len(workers.tasks) + len(workers.notifications),
+                    background=background,
                 )
             )
             try:
@@ -177,8 +180,9 @@ async def _serve(app: "Engine", gateway: "Gateway", health: Health):
         # Stop intake and new background claims. Existing turns retain the HTTP clients
         # until the grace period ends. A cancelled worker yields its lease on close.
         app.workers.closing = True
-        if app.admin and app.admin.monitor:
-            app.admin.monitor.cancel()
+        if app.admin:
+            # Let an in-flight decision receive its acknowledgement, but start no new ones.
+            app.admin.reviews.stopping.set()
         watch.cancel()
         await asyncio.gather(watch, return_exceptions=True)
         try:

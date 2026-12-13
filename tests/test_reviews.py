@@ -206,3 +206,93 @@ async def test_stale_unresolved_items_removed_only_after_complete_scan(tmp_path)
         assert "bob" in await send("/a qq pending g1")
         await send("/a qq sync g1")
         assert "bob" not in await send("/a qq pending g1")
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_shutdown_waits_for_current_approval_and_never_replays_ambiguous_post(
+    tmp_path, expired
+):
+    from test_service import FakeGateway
+
+    from kasumi.service import Health, serve
+
+    one, two = candidate("one"), candidate("two")
+    endpoint = ReviewAPI(one, two)
+    sent, release = asyncio.Event(), asyncio.Event()
+
+    async def pause_post(request):
+        result = await endpoint(request)
+        if request.method == "POST":
+            sent.set()
+            await release.wait()
+        return result
+
+    cfg = reviews(join_rules=[rule()])
+    async with server(tmp_path, cfg, pause_post) as (send, calls, app, gateway, admin):
+        app.config.service.shutdown_seconds = 0.04 if expired else 2
+        gateway._dispatch(frame(one))
+        gateway._dispatch(frame(two))
+        task = asyncio.create_task(serve(app, FakeGateway()))
+        try:
+            await sent.wait()
+            task.cancel()
+            if not expired:
+                await admin.reviews.stopping.wait()
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert len(endpoint.decisions) == 1
+            assert json.loads(Health(app.config).path.read_text())["status"] == "stopped"
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    async with server(tmp_path, cfg, endpoint) as (send, calls, app, gateway, admin):
+        statuses = {row[0] for row in app.store.db.execute("SELECT status FROM qq_joins")}
+        assert statuses == {"待执行", "待确认" if expired else "已通过"}
+        gateway._dispatch(frame(one))
+        gateway._dispatch(frame(two))
+        await admin.reviews.tick()
+        await admin.reviews.tick()
+        assert len(endpoint.decisions) == 2
+        assert len({path for path, _ in endpoint.decisions}) == 2
+        assert ("待确认" in await send("/a qq pending g1")) == expired
+
+
+async def test_idle_health_counts_both_pending_owner_alert_and_review(tmp_path, monkeypatch):
+    from test_service import FakeGateway
+
+    from kasumi.service import Health
+
+    async with server(tmp_path, reviews(owner_alerts=["alice"])) as (_, _, app, _, admin):
+        queued = asyncio.Event()
+
+        async def pause_alert(*args):
+            queued.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(admin.api, "push", pause_alert)
+        admin.alert("one")
+        await queued.wait()
+        health = Health(app.config)
+        gw = FakeGateway()
+        gw.ready = True
+        loop, recorded = asyncio.get_running_loop(), asyncio.Event()
+        original = health.write
+
+        def report(*args, **kwargs):
+            original(*args, **kwargs)
+            loop.call_soon_threadsafe(recorded.set)
+
+        monkeypatch.setattr(health, "write", report)
+        with health.exclusive():
+            async with admin.reviews.lock:
+                task = asyncio.create_task(health.watch(app, gw))
+                try:
+                    await recorded.wait()
+                    assert health.check(idle=True)[0] == 3
+                    assert json.loads(health.path.read_text())["background"] == 2
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)

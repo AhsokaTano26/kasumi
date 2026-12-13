@@ -117,6 +117,7 @@ class Reviews:
         self.api = api
         self.alert = alert
         self.lock = asyncio.Lock()
+        self.stopping = asyncio.Event()
         self.next_sync: dict[str, float] = {}
         self.queries: deque[float] = deque()
         self.decisions: deque[float] = deque()
@@ -390,6 +391,8 @@ class Reviews:
         async with self.lock:
             now = int(time.time())
             for group in dict.fromkeys(self.opts.review_groups):
+                if self.stopping.is_set():
+                    return
                 due = self.db.execute(
                     "SELECT ref FROM qq_joins WHERE bot=? AND room=? AND status='待执行' "
                     "AND due<=? ORDER BY due LIMIT 50",
@@ -401,11 +404,17 @@ class Reviews:
                 try:
                     current, complete = await self.sync(group)
                     for (ref,) in due:
+                        if self.stopping.is_set():
+                            return
                         await self.decide(ref, current, complete)
                 except (QQError, httpx.HTTPError, TimeoutError) as error:
                     log.warning("入群申请复核失败 %s", type(error).__name__)
 
     async def run(self):
-        while True:
+        while not self.stopping.is_set():
             await self.tick()
-            await asyncio.sleep(10)
+            try:
+                async with asyncio.timeout(10):
+                    await self.stopping.wait()
+            except TimeoutError:
+                pass

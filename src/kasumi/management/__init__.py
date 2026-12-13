@@ -293,6 +293,8 @@ class Console:
         self.archive.clear(peer)
 
     async def drain(self):
+        if self.monitor and self.reviews.stopping.is_set():
+            await asyncio.gather(self.monitor, return_exceptions=True)
         if self.tasks:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
 
