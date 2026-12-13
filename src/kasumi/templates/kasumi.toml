@@ -3,9 +3,16 @@
 full_groups = []  # 仅在应用已开通接收所有消息后，填允许读取普通消息的群 OpenID
 quote_replies = false  # 自动引用发送者的消息
 typing_seconds = 0  # 私聊输入状态持续秒数，0 关闭，最长 60 秒
-# PDF 会将原文件发送给模型。off 关闭，owner 只允许主人私聊，all 对所有已获准的聊天开启。
+# off 关闭，owner 只允许主人私聊，all 对所有已获准的聊天开启。
+# pdf_mode 可选 model 原文件或 text 本地提取文本。GIF 和 MP4 以按时间编号的拼图发送。
 pdf = "off"
+pdf_mode = "model"
 max_pdf_bytes = 4000000
+motion = "off"
+documents = "off"
+max_video_bytes = 20000000
+max_document_bytes = 8000000
+document_chars = 6000
 images = true
 max_images = 3
 max_image_bytes = 4000000

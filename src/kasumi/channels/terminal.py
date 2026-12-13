@@ -2,7 +2,7 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from kasumi.core.conversation import Bubble, Message, Peer
+from kasumi.core.conversation import Attachment, Bubble, Message, Peer
 from kasumi.core.engine import Engine
 
 
@@ -20,6 +20,9 @@ class Terminal:
         return ()
 
     async def load_pdf(self, url: str) -> str | None:
+        return None
+
+    async def load_attachment(self, file: Attachment) -> str | None:
         return None
 
     async def run(self, engine: Engine, prompt: str | None) -> None:

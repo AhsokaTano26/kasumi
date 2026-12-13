@@ -7,10 +7,14 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
+  "defusedxml>=0.7.1,<1",
   "httpx>=0.28,<1",
   "openai>=2.15,<3",
+  "pillow>=11.3,<14",
   "pydantic>=2.11,<3",
+  "pypdf>=6.5,<8",
   "python-dotenv>=1.1,<2",
+  "striprtf>=0.0.29,<1",
   "websockets>=15,<17",
 ]
 

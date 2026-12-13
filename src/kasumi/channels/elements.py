@@ -4,7 +4,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from kasumi.core.conversation import Message, Peer
+from kasumi.core.attachments import DOCUMENTS
+from kasumi.core.conversation import Attachment, Message, Peer
 
 
 def _string(value: object, limit: int = 200) -> str:
@@ -52,8 +53,9 @@ def _card(obj: dict) -> str:
     return f"[分享卡片] {info}" if info else ""
 
 
-def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None]:
+def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None, tuple[Attachment, ...]]:
     images, notes = [], []
+    files = []
     pdf = None
     todo = [(data, 0)]
     for _ in range(32):
@@ -71,7 +73,12 @@ def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None]:
                 body.append("[语音转写] " + asr)
             if not isinstance(url, str) or not 0 < len(url) <= 8192:
                 continue
-            if mime.startswith("image/"):
+            ext = _string(item.get("filename")).lower().rpartition(".")[2]
+            if mime == "image/gif" or (mime in {"image", "file"} and ext == "gif"):
+                files.append(Attachment("gif", url))
+            elif mime == "video/mp4" or (mime in {"video", "file"} and ext == "mp4"):
+                files.append(Attachment("mp4", url))
+            elif mime.startswith("image/") or mime == "image":
                 images.append(url)
             elif (
                 not depth
@@ -82,6 +89,8 @@ def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None]:
                 )
             ):
                 pdf = url
+            elif not depth and ext in DOCUMENTS - {"pdf"} and mime not in {"voice", "video"}:
+                files.append(Attachment(ext, url))
         if text := " ".join(filter(None, body)):
             label = _label(obj.get("author")) or "来源未标注"
             notes.append(f"[第 {depth} 层引用或转发 · {label}] {text}" if depth else text)
@@ -89,7 +98,12 @@ def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None]:
             todo.extend(
                 (node, depth + 1) for node in reversed(list(_items(obj.get("msg_elements"))))
             )
-    return tuple(dict.fromkeys(images))[:6], "\n".join(notes)[:3000], pdf
+    return (
+        tuple(dict.fromkeys(images))[:6],
+        "\n".join(notes)[:3000],
+        pdf,
+        tuple(dict.fromkeys(files))[:3],
+    )
 
 
 def decode(
@@ -138,10 +152,10 @@ def decode(
                 content = content.replace(f"<@{ident}>", " ")
         elif ident and (name := _label(member)):
             content = content.replace(f"<@{ident}>", f"@{name}")
-    imgs, quote, pdf = _extract(data)
+    imgs, quote, pdf, files = _extract(data)
     refs = indices(data)
     text = content.strip()
-    if not (text or imgs or quote or pdf or refs.get("ref_msg_idx")):
+    if not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx")):
         if not (full and addressed):
             return None
         text = "[仅 @ 了你]"
@@ -157,4 +171,5 @@ def decode(
         index=refs.get("msg_idx", ""),
         ref=refs.get("ref_msg_idx", ""),
         ambient=not addressed,
+        files=files,
     )

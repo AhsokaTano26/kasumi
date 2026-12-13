@@ -39,7 +39,13 @@ class QQ(Options):
     full_groups: list[OpenID] = []
     quote_replies: bool = False
     pdf: Literal["off", "owner", "all"] = "off"
+    pdf_mode: Literal["model", "text"] = "model"
     max_pdf_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
+    motion: Literal["off", "owner", "all"] = "off"
+    documents: Literal["off", "owner", "all"] = "off"
+    max_video_bytes: int = Field(20_000_000, ge=1024, le=32_000_000)
+    max_document_bytes: int = Field(8_000_000, ge=1024, le=32_000_000)
+    document_chars: int = Field(6000, ge=100, le=32_000)
     images: bool = True
     max_images: int = Field(3, ge=1, le=6)
     max_image_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)

@@ -44,6 +44,12 @@ class Peer:
 
 
 @dataclass(frozen=True)
+class Attachment:
+    kind: str
+    url: str
+
+
+@dataclass(frozen=True)
 class Message:
     peer: Peer
     id: str
@@ -61,10 +67,11 @@ class Message:
     ambient: bool = False
     position: int = 0
     reference: str | None = None
+    files: tuple[Attachment, ...] = ()
 
     @property
     def has_media(self) -> bool:
-        return bool(self.images or self.pdf)
+        return bool(self.images or self.pdf or self.files)
 
 
 class Channel(Protocol):
@@ -72,6 +79,7 @@ class Channel(Protocol):
     async def send(self, message: Message, parts: list[Bubble]) -> list[str] | None: ...
     async def load_images(self, urls: tuple[str, ...]) -> tuple[str, ...]: ...
     async def load_pdf(self, url: str) -> str | None: ...
+    async def load_attachment(self, file: Attachment) -> str | None: ...
 
 
 @dataclass(frozen=True)

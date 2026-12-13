@@ -133,7 +133,11 @@ groups = false
 - 默认用 [Responses API](https://developers.openai.com/api/docs/quickstart) 和 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。可通过 `OPENAI_MODEL`、`OPENAI_BASE_URL`、`OPENAI_PROTOCOL` 覆盖，根地址通常以 `/v1` 结尾。仅支持 Chat Completions 的服务改用 `chat_completions`。不会自动跨接口重试。
 - `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。`web_search = true` 仅为主人私聊和本地终端启用 Responses 的联网搜索，可能产生额外费用。
 - 默认接收 QQ 图片，使用配置中允许的 HTTPS 主机下载 PNG、JPEG、WebP，每轮最多 3 张、单张最多 4 MB。可设 `[qq].images = false`。引用与嵌套转发里的文字只作为聊天上下文。
-- [PDF 输入](https://developers.openai.com/api/docs/guides/file-inputs) 默认关闭。`[qq].pdf` 设为 `"owner"` 只允许主人私聊，`"all"` 允许全部获准聊天。每条消息读取第一份直接附带的 PDF，默认最多 4 MB。启用会将原文档交给模型，页数多时可能消耗较多输入额度。
+- `[qq]` 里的 `pdf`、`documents`、`motion` 独立控制 PDF、其他文档和动图视频。三者默认 `"off"`，`"owner"` 只允许主人私聊，`"all"` 允许全部获准聊天。先检查权限，再从 `image_hosts` 中的 HTTPS 主机下载，不跟随重定向。
+- 每条消息读取首份直接附带的 PDF，默认最多 4 MB。`pdf_mode = "model"` 使用 [OpenAI 文件输入](https://developers.openai.com/api/docs/guides/file-inputs)，发送原件，页数多时可能消耗较多输入额度。`pdf_mode = "text"` 仅发送本地提取的前 40 页文字，不做 OCR。加密或没有可读文字的文档会提示读取失败。
+- 其他文档支持 DOC、DOCX、PPTX、XLSX、ODT、ODS、ODP、EPUB、HTML、RTF、TXT、Markdown 和 CSV，默认每份最多 8 MB。每轮的本地文本摘录共用 `document_chars`，默认 6000 字符。只提取可读文字，不执行宏或表格公式。
+- GIF 最多抽取 6 帧，MP4 最多抽取 9 帧，按时间顺序拼成一张带编号的图片。视频默认最多 20 MB、10 分钟，不解析音轨。拼图占用 `max_images` 名额。每条消息最多处理 3 份这类媒体和其他文档，另计第一份 PDF。
+- 本地解析使用有超时的独立子进程和临时目录。Linux 另限解析进程的地址空间。子进程不提供完整的系统隔离，建议保持最小权限并及时更新解码器。Docker 镜像包含 MP4 所需的 FFmpeg 与 FFprobe 和旧 DOC 所需的 antiword，本机运行时需自行安装相应工具。原件、附件链接和提取正文不会作为输入写入历史，模型回答可能引用其中的内容。
 - 每次推理会将当前内容、适用的人格、私聊记忆及有限历史发给配置的服务。两种协议均设置 `store=false`。附件通过内联数据传输，不向模型传递临时下载地址，不在本地持久化原始附件。服务端另有自己的数据处理规则。
 - SQLite 按会话保存最近 16 轮且总计不超过 18000 个字符的问答，明文存储。将 `history_turns` 设为 0 可不再保留新问答正文。请保护私有目录及备份。模型不具备本机终端、任意文件读写或代用户主动发送 QQ 消息的权限。
 

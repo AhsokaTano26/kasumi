@@ -13,7 +13,8 @@ import httpx
 
 from kasumi.channels.elements import decode as decode
 from kasumi.config import QQ
-from kasumi.core.conversation import Bubble, Message
+from kasumi.core.attachments import MOTION, extract
+from kasumi.core.conversation import Attachment, Bubble, Message
 
 API = "https://api.bot.qq.com"
 log = logging.getLogger(__name__)
@@ -231,3 +232,23 @@ class QQClient(AbstractAsyncContextManager):
         if data and data.startswith(b"%PDF-"):
             return "data:application/pdf;base64," + base64.b64encode(data).decode()
         return None
+
+    async def load_attachment(self, file: Attachment) -> str | None:
+        cfg = self.config
+        if file.kind in MOTION:
+            scope, limit = (
+                cfg.motion,
+                cfg.max_video_bytes if file.kind == "mp4" else cfg.max_image_bytes,
+            )
+        elif file.kind == "pdf":
+            scope, limit = cfg.pdf, cfg.max_pdf_bytes
+        else:
+            scope, limit = cfg.documents, cfg.max_document_bytes
+        if scope == "off" or not (data := await self._download(file.url, limit)):
+            return None
+        result = await extract(file.kind, data)
+        if not result:
+            return None
+        if file.kind in MOTION:
+            return "data:image/jpeg;base64," + base64.b64encode(result).decode()
+        return result.decode()[: cfg.document_chars]
