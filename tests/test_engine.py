@@ -345,3 +345,90 @@ async def test_stop_with_attachment_still_counts_as_a_new_generation(tmp_path):
         send("/a stop", images=("ok",))
         await app.drain()
         assert len(model.prompts) == 1 and not chat.downloaded
+
+
+async def test_live_status_tracks_phases_queue_and_private_activity(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        send("slow")
+        await model.started.wait()
+        send("/a queue later", quote="do not echo this")
+        main = store.active(ALICE.key)
+        status = app._status(ALICE)
+        assert all(s in status for s in ("生成回答", "耗时", "slow", "排队 1", main[:8]))
+        assert "do not echo this" not in status
+        assert "slow" not in app._status(BOB)
+        assert "slow" not in app._status(GROUP)
+        model.release.set()
+        await app.drain()
+        send("failure")
+        await app.drain()
+        report = send("/a jobs")
+        other = send("/a bg", BOB)
+        await app.drain()
+        history = chat.answer(report)[0]
+        assert "已完成" in history and "失败" in history and "slow" not in history
+        assert "已完成" not in chat.answer(other)[0]
+        assert "空闲" in app._status(ALICE)
+        send("/a clear confirm")
+        after = send("/a jobs")
+        await app.drain()
+        assert "已完成" not in chat.answer(after)[0]
+
+
+async def test_progress_shares_reply_sequence_and_reserves_final_budget(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        app.config.chat.progress_seconds = 0.01
+        app.config.qq.typing_seconds = 12
+        sequences = []
+
+        async def typing(msg, seconds):
+            assert msg.peer == ALICE and seconds == 12
+            sequences.append(msg.seq)
+
+        async def record(msg, parts):
+            sequences.append(msg.seq)
+            await LocalChat.send(chat, msg, parts)
+
+        chat.typing = typing
+        chat.send = record
+        send("slow")
+        await model.started.wait()
+        await chat.wait_for(1)
+        assert "生成回答" in chat.messages[0][1][0]
+        assert "slow" not in str(chat.messages)
+        model.release.set()
+        await app.drain()
+        assert sequences == [1, 2, 3]
+        assert chat.messages[-1][1] == ["答 slow"]
+        assert len(store.history(ALICE.key, store.active(ALICE.key))) == 1
+
+
+async def test_progress_delivery_errors_do_not_lose_answer_or_repeat_sequence(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        app.config.chat.progress_seconds = 0.01
+        attempts = []
+
+        async def fail_first(msg, parts):
+            attempts.append((msg.seq, parts))
+            if msg.seq == 1:
+                model.release.set()
+                raise OSError("offline")
+
+        chat.send = fail_first
+        send("slow")
+        await app.drain()
+        assert attempts[-1] == (2, ["答 slow"])
+        assert app.failed_turns == 0
+
+
+async def test_stop_cancels_progress_and_records_only_metadata(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        app.config.chat.progress_seconds = 0.01
+        old = send("slow")
+        await model.started.wait()
+        send("/a stop")
+        await app.drain()
+        jobs = send("/a jobs")
+        await app.drain()
+        assert not chat.answer(old)
+        assert "已停止" in chat.answer(jobs)[0] and "slow" not in chat.answer(jobs)[0]

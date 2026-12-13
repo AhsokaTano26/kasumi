@@ -91,3 +91,13 @@ def test_replayed_messages_are_ignored_after_restart_without_cross_chat_collisio
         assert store.accept("b", "123")
     with closing(sessions.Store(db, 2, 10)) as store:
         assert not store.accept("a", "123")
+
+
+def test_activity_is_scoped_bounded_and_cleared(store):
+    for i in range(10):
+        store.log_turn("p1", str(i), "主线", "已完成", i)
+    store.log_turn("p2", "different", "主线", "失败", 3)
+    assert [item[0] for item in store.activity("p1")] == list("987654")
+    store.clear("p1")
+    assert store.activity("p1") == []
+    assert store.activity("p2") == [("different", "主线", "失败", 3)]

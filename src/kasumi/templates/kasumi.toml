@@ -1,5 +1,6 @@
 # Kasumi 本地配置。凭证放在环境变量或启动目录的 .env 中。
 [qq]
+typing_seconds = 0  # 私聊输入状态持续秒数，0 关闭，最长 60 秒
 # PDF 会将原文件发送给模型。off 关闭，owner 只允许主人私聊，all 对所有已获准的聊天开启。
 pdf = "off"
 max_pdf_bytes = 4000000
@@ -28,6 +29,7 @@ private = true
 groups = true
 
 [chat]
+progress_seconds = 30  # 耗时较长时报告当前步骤，0 关闭
 debounce_ms = 900
 media_debounce_ms = 1800
 max_debounce_ms = 4500

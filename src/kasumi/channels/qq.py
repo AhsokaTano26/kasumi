@@ -218,10 +218,23 @@ class QQClient(AbstractAsyncContextManager):
             raise QQError("QQ 未返回表情上传结果")
         return info
 
+    async def typing(self, message: Message, seconds: int) -> None:
+        if message.peer.group or not 1 <= seconds <= 60:
+            return
+        await self._request(
+            f"/v2/users/{message.peer.user}/messages",
+            {
+                "msg_id": message.id,
+                "msg_seq": message.seq,
+                "msg_type": 6,
+                "input_notify": {"input_type": 1, "input_second": seconds},
+            },
+        )
+
     async def send(self, message: Message, parts: list[Bubble]) -> None:
         peer = message.peer
         target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
-        for seq, part in enumerate(parts, 1):
+        for seq, part in enumerate(parts, message.seq):
             data: dict[str, Any] = {"msg_id": message.id, "msg_seq": seq}
             if isinstance(part, Path):
                 try:

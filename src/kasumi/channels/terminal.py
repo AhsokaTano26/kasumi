@@ -9,6 +9,9 @@ from kasumi.core.engine import Engine
 class Terminal:
     """A local conversation with its own history. It cannot send QQ messages."""
 
+    async def typing(self, message: Message, seconds: int) -> None:
+        pass
+
     async def send(self, message: Message, parts: list[Bubble]) -> None:
         for part in parts:
             print(f"[表情 {part.stem}]" if isinstance(part, Path) else part, flush=True)

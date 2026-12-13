@@ -79,3 +79,9 @@ def test_bubble_budget_folds_extra_breaks_before_truncating():
     limited = chat.bubbles("字" * 300, {}, Chat(bubble_chars=64, max_bubbles=5))
     assert len(limited) == 4 and "截断" in limited[-1] and len(limited[-1]) <= 64
     assert len(chat.bubbles("字" * 300, {}, Chat(bubble_chars=64, max_bubbles=5), group=True)) == 5
+
+
+def test_progress_leaves_room_for_final_text():
+    parts = chat.bubbles("a[[split]]b[[split]]c", {}, Chat(), used=2)
+    assert parts == ["a", "b\nc"]
+    assert chat.bubbles("answer", {}, Chat(max_bubbles=1), used=1) == []

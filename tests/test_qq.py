@@ -243,3 +243,29 @@ async def test_reauthentication_on_qq_token_error_inside_successful_http_respons
     async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
         assert await api.gateway() == "wss://api.bot.qq.com/websocket/"
     assert len(token_calls) == 2
+
+
+async def test_private_typing_reserves_first_message_sequence():
+    calls = []
+
+    async def http(req):
+        if str(req.url) == TOKEN:
+            return httpx.Response(200, json={"access_token": "T", "expires_in": 300})
+        calls.append((req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json={})
+
+    async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
+        user = Peer("1234", "who")
+        await api.typing(Message(Peer("1234", "who", "g"), "g", ""), 10)
+        await api.typing(Message(user, "m", ""), 25)
+        await api.send(Message(user, "m", "", seq=2), ["first", "second"])
+    assert calls[0] == (
+        "/v2/users/who/messages",
+        {
+            "msg_type": 6,
+            "input_notify": {"input_type": 1, "input_second": 25},
+            "msg_seq": 1,
+            "msg_id": "m",
+        },
+    )
+    assert [entry[1]["msg_seq"] for entry in calls] == [1, 2, 3]

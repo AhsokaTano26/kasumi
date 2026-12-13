@@ -51,6 +51,7 @@ class Message:
     images: tuple[str, ...] = ()
     quote: str = ""
     pdf: str | None = None
+    seq: int = 1
 
     @property
     def has_media(self) -> bool:
@@ -58,6 +59,7 @@ class Message:
 
 
 class Channel(Protocol):
+    async def typing(self, message: Message, seconds: int) -> None: ...
     async def send(self, message: Message, parts: list[Bubble]) -> None: ...
     async def load_images(self, urls: tuple[str, ...]) -> tuple[str, ...]: ...
     async def load_pdf(self, url: str) -> str | None: ...
@@ -112,10 +114,12 @@ def persona(home: Path, peer: Peer, access: Access) -> Persona:
 
 
 def bubbles(
-    text: str, stickers: dict[str, Path], chat: Chat, *, group: bool = False
+    text: str, stickers: dict[str, Path], chat: Chat, *, group: bool = False, used: int = 0
 ) -> list[Bubble]:
     """Apply the passive QQ reply budget. Preserve text over extra breaks and stickers."""
-    limit = min(chat.max_bubbles, 5 if group else 4)
+    limit = min(chat.max_bubbles, 5 if group else 4) - used
+    if limit <= 0:
+        return []
     size = chat.bubble_chars
     parts: list[Bubble] = []
     tokens = re.split(r"(\[\[split\]\]|\[sticker:[^\]\n]*\])", text.replace("[[noreply]]", ""))

@@ -7,7 +7,8 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a new [问题]  开新会话
 /a ls · /a 序号或ID  列出、切换会话
 /a last  重新显示上次回答
-/a status · /a jobs  查看状态、任务
+/a status  查看阶段、耗时和排队数
+/a jobs  查看运行中和最近结束的任务
 /a stop [问题]  停止当前聊天的任务
 /a fork 问题  并行回答，不切换主会话
 /a takeover 问题  切到新分支，旧任务静默完成

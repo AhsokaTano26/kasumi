@@ -40,6 +40,11 @@ class Store:
                 PRIMARY KEY(peer,msg_id)
             );
             CREATE INDEX IF NOT EXISTS by_time ON received(ts);
+            CREATE TABLE IF NOT EXISTS turn_log (
+                id INTEGER PRIMARY KEY, peer TEXT NOT NULL, sid TEXT NOT NULL,
+                role TEXT NOT NULL, result TEXT NOT NULL, elapsed INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS by_chat ON turn_log(peer, id);
         """)
         self.next_cleanup = 0
 
@@ -150,7 +155,27 @@ class Store:
             if not result.rowcount:
                 raise ValueError("会话不存在")
 
+    def log_turn(self, peer: str, sid: str, role: str, result: str, elapsed: int) -> None:
+        # Keep no message content in the activity log, even when history is enabled.
+        with self.db:
+            self.db.execute(
+                "INSERT INTO turn_log(peer,sid,role,result,elapsed) VALUES(?,?,?,?,?)",
+                (peer, sid, role, result, elapsed),
+            )
+            self.db.execute(
+                "DELETE FROM turn_log WHERE peer=? AND id IN ("
+                "SELECT id FROM turn_log WHERE peer=? ORDER BY id DESC LIMIT -1 OFFSET 6)",
+                (peer, peer),
+            )
+
+    def activity(self, peer: str) -> list[tuple[str, str, str, int]]:
+        return self.db.execute(
+            "SELECT sid,role,result,elapsed FROM turn_log WHERE peer=? ORDER BY id DESC",
+            (peer,),
+        ).fetchall()
+
     def clear(self, peer: str) -> None:
         with self.db:
+            self.db.execute("DELETE FROM turn_log WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM sessions WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM chats WHERE peer=?", (peer,))

@@ -26,6 +26,8 @@ flowchart LR
 
 ## 跟进消息
 
+每轮任务用单调时钟计时。`/a status` 从进程内读取当前阶段、耗时、队列和问题摘要。`/a jobs` 另查 SQLite 的 `turn_log`，只保存当前聊天最近 6 次任务结果。`/a clear confirm` 同步清除记录。私聊的[输入状态通知](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)和耗时提示先分配 `msg_seq` 再发送，超时也不会重复使用同一序号。完成或取消任务时清理计时器。
+
 默认将合并后的消息排到当前会话末尾。显式命令始终优先。启用 `router_model` 后，只有当主任务忙碌且队列为空时，才把当前问题和跟进问题分别截取前 1000 个字符交给分类模型。分类超时、无效结果或旧任务已完成时退回排队。
 
 | 分类 | 行为 |

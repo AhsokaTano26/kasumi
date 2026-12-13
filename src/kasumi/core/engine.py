@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 from collections import deque
 from collections.abc import Coroutine
@@ -26,6 +27,22 @@ class Job:
     task: asyncio.Task | None = None
     silent: bool = False
     delivering: bool = False
+    started: float = field(default_factory=time.monotonic)
+    stage: str = "等待处理"
+    model: str = ""
+    used: int = 0
+
+    @property
+    def elapsed(self) -> int:
+        return int(time.monotonic() - self.started)
+
+    def role(self, active: str) -> str:
+        return "后台" if self.silent else ("主线" if self.sid == active else "分支")
+
+
+def preview(message: Message, limit: int = 64) -> str:
+    text = re.sub(r"(?:https?://|data:)\S+", "[链接]", " ".join(message.text.split()))
+    return (text[:limit] + "…" if len(text) > limit else text) or "附件或引用"
 
 
 @dataclass
@@ -156,6 +173,12 @@ class Engine:
         self.jobs.pop(job.sid, None)
         if job.task:
             job.task.cancel()
+        if job.current:
+            self._record(job, "已停止")
+
+    def _record(self, job: Job, result: str) -> None:
+        key = job.peer.key
+        self.store.log_turn(key, job.sid, job.role(self.store.active(key)), result, job.elapsed)
 
     def _stop(self, peer: Peer) -> None:
         for bucket in (self.waiting, self.routing):
@@ -179,19 +202,28 @@ class Engine:
             self.store.set_model(peer.key, values[1])
         return f"当前模型 {self._model(peer)}\n可选模型 " + "、".join(choices)
 
-    def _status(self, peer: Peer) -> str:
+    def _status(self, peer: Peer, *, history: bool = False) -> str:
         active = self.store.active(peer.key)
         status = [f"当前会话 {active} · {self._model(peer)}"]
-        if peer in self.waiting:
-            status.append("正在合并消息")
-        if peer in self.routing:
-            status.append("正在判断跟进方式")
+        for pending, label in ((self.waiting, "合并消息"), (self.routing, "判断跟进方式")):
+            if item := pending.get(peer):
+                status.append(f"正在{label} · {int(time.monotonic() - item.started)} 秒")
         for job in self.jobs.values():
             if job.peer == peer:
-                label = "后台" if job.silent else ("主线" if job.sid == active else "分支")
-                status.append(f"{label} {job.sid[:8]} 运行中，排队 {len(job.queue)}")
+                status.append(
+                    f"{job.role(active)} {job.sid[:8]} · {job.stage} · 耗时 {job.elapsed} 秒"
+                    f" · 排队 {len(job.queue)}"
+                )
+                if job.current:
+                    status.append(f"  {job.model} · {preview(job.current)}")
         if len(status) == 1:
             status.append("空闲")
+        if history:
+            recent = self.store.activity(peer.key)
+            status.append("最近任务" if recent else "暂无已结束的任务")
+            status.extend(
+                f"{role} {sid[:8]} · {result} · {secs} 秒" for sid, role, result, secs in recent
+            )
         return "\n".join(status)
 
     def _command(self, message: Message, command: Command) -> None:
@@ -206,7 +238,7 @@ class Engine:
                 if peer.group:
                     reply += f"\n群 OpenID {peer.group}"
             case "status" | "jobs":
-                reply = self._status(peer)
+                reply = self._status(peer, history=name == "jobs")
             case "ls":
                 active = self.store.active(key)
                 reply = "\n".join(
@@ -341,66 +373,113 @@ class Engine:
             while self.jobs.get(job.sid) is job and job.queue:
                 job.current = job.queue.popleft()
                 job.delivering = False
+                job.started = time.monotonic()
+                job.used = 0
+                job.model = self._model(job.peer)
+                job.stage = "等待推理名额"
                 try:
-                    await self._turn(job, job.current)
+                    result = await self._turn(job, job.current)
                 except Exception as error:
                     self.failed_turns += 1
                     log.error("处理消息失败 %s", type(error).__name__)
+                    result = "发送失败" if job.delivering else "处理失败"
+                if self.jobs.get(job.sid) is job:
+                    self._record(job, result)
         finally:
             if self.jobs.get(job.sid) is job:
                 del self.jobs[job.sid]
 
-    async def _turn(self, job: Job, message: Message) -> None:
-        peer = message.peer
+    async def _report_progress(self, job: Job, message: Message) -> None:
+        interval = self.config.chat.progress_seconds
+        typing = self.config.qq.typing_seconds if not job.peer.group else 0
+        budget = min(5 if job.peer.group else 4, self.config.chat.max_bubbles)
+        # Leave room for the final answer. Reserve a sequence before each network
+        # send because a timeout cannot tell us whether QQ accepted the message.
+        for _ in range(min(2, budget - 1)):
+            if not typing:
+                if not interval:
+                    return
+                await asyncio.sleep(interval)
+            if job.silent or self.jobs.get(job.sid) is not job:
+                return
+            job.used += 1
+            part = replace(message, seq=job.used)
+            try:
+                if typing:
+                    await self.channel.typing(part, typing)
+                    typing = 0
+                else:
+                    await self._send_text(part, f"正在{job.stage}，已用 {job.elapsed} 秒。")
+            except Exception as error:
+                log.warning("进度通知失败 %s", type(error).__name__)
+                return
+
+    async def _turn(self, job: Job, message: Message) -> str:
+        report = asyncio.create_task(self._report_progress(job, message))
         try:
-            async with self.slots:
-                context = await asyncio.to_thread(
-                    persona, self.config.home, peer, self.config.access
-                )
-                pdf = None
-                if message.pdf:
-                    pdf_scope = self.config.qq.pdf
-                    if pdf_scope == "off" or (
-                        pdf_scope == "owner" and not peer.owner(self.config.access)
-                    ):
-                        raise ModelError("当前聊天没有开启 PDF 阅读。")
-                    pdf = await self.channel.load_pdf(message.pdf)
-                    if not pdf:
-                        raise ModelError("没能读取这份 PDF，请检查文件大小和格式。")
-                images = await self.channel.load_images(message.images) if message.images else ()
-                text = message.text
-                if message.quote:
-                    text += f"\n\n[引用的聊天内容]\n{message.quote}"
-                if pdf:
-                    text += "\n[已附 PDF 文档]"
-                if message.images and not images:
-                    if not text.strip():
-                        raise ModelError("没能读取图片，请直接发送一张较小的 PNG 或 JPEG 图片。")
-                    text += "\n[图片未能读取，请勿推测其内容。]"
-                if images:
-                    text += f"\n[附图 {len(images)} 张]"
-                prompt = Request(
-                    self._model(peer),
-                    context.instructions,
-                    self.store.history(peer.key, job.sid),
-                    text.strip(),
-                    images,
-                    web_search=peer.owner(self.config.access) and self.config.openai.web_search,
-                    pdf=pdf,
-                )
-                answer = await self.model.generate(prompt)
+            try:
+                prompt, answer, context = await self._generate(job, message)
+            finally:
+                report.cancel()
+                await asyncio.gather(report, return_exceptions=True)
         except ModelError as error:
             self.failed_turns += 1
             if self.jobs.get(job.sid) is job and not job.silent:
                 job.delivering = True
-                await self._send_text(message, str(error))
-            return
-        # Re-check ownership after awaiting I/O, even for a cancellation-resistant backend.
+                job.stage = "发送错误提示"
+                await self._send_text(replace(message, seq=1 + job.used), str(error))
+            return "失败"
         if self.jobs.get(job.sid) is not job:
-            return
+            return "已停止"
         job.delivering = True
-        parts = bubbles(answer, context.stickers, self.config.chat, group=bool(peer.group))
+        job.stage = "保存回答" if job.silent else "发送回复"
+        parts = bubbles(
+            answer, context.stickers, self.config.chat, group=bool(job.peer.group), used=job.used
+        )
         if parts and not job.silent:
-            await self.channel.send(message, parts)
+            await self.channel.send(replace(message, seq=1 + job.used), parts)
         if self.jobs.get(job.sid) is job:
-            self.store.save(peer.key, job.sid, prompt.text, answer)
+            self.store.save(job.peer.key, job.sid, prompt.text, answer)
+        return "已保存" if job.silent else ("已完成" if parts else "未回复")
+
+    async def _generate(self, job: Job, message: Message):
+        peer = message.peer
+        async with self.slots:
+            job.stage = "加载人格和记忆"
+            context = await asyncio.to_thread(persona, self.config.home, peer, self.config.access)
+            pdf = None
+            if message.pdf:
+                job.stage = "读取 PDF"
+                pdf_scope = self.config.qq.pdf
+                if pdf_scope == "off" or (
+                    pdf_scope == "owner" and not peer.owner(self.config.access)
+                ):
+                    raise ModelError("当前聊天没有开启 PDF 阅读。")
+                pdf = await self.channel.load_pdf(message.pdf)
+                if not pdf:
+                    raise ModelError("没能读取这份 PDF，请检查文件大小和格式。")
+            job.stage = "读取图片"
+            images = await self.channel.load_images(message.images) if message.images else ()
+            text = message.text
+            if message.quote:
+                text += f"\n\n[引用的聊天内容]\n{message.quote}"
+            if pdf:
+                text += "\n[已附 PDF 文档]"
+            if message.images and not images:
+                if not text.strip():
+                    raise ModelError("没能读取图片，请直接发送一张较小的 PNG 或 JPEG 图片。")
+                text += "\n[图片未能读取，请勿推测其内容。]"
+            if images:
+                text += f"\n[附图 {len(images)} 张]"
+            prompt = Request(
+                job.model,
+                context.instructions,
+                self.store.history(peer.key, job.sid),
+                text.strip(),
+                images,
+                web_search=peer.owner(self.config.access) and self.config.openai.web_search,
+                pdf=pdf,
+            )
+            job.stage = "生成回答"
+            answer = await self.model.generate(prompt)
+            return prompt, answer, context

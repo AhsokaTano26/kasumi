@@ -35,6 +35,7 @@ class Options(BaseModel):
 class QQ(Options):
     app_id: str = Field("", pattern=r"^\d*$")
     secret: SecretStr = SecretStr("")
+    typing_seconds: int = Field(0, ge=0, le=60)
     pdf: Literal["off", "owner", "all"] = "off"
     max_pdf_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
     images: bool = True
@@ -99,6 +100,7 @@ class Access(Options):
 
 
 class Chat(Options):
+    progress_seconds: int = Field(30, ge=0, le=900)
     debounce_ms: int = Field(900, ge=0, le=15000)
     media_debounce_ms: int = Field(1800, ge=0, le=15000)
     max_debounce_ms: int = Field(4500, ge=0, le=30000)
