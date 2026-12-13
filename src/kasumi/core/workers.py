@@ -11,6 +11,7 @@ from kasumi.core.bubbles import clean_reply
 from kasumi.core.conversation import Channel, Message, Peer, persona
 from kasumi.core.sessions import Store
 from kasumi.runtime import Backend, ModelError, Request
+from kasumi.tools import Toolbox
 
 log = logging.getLogger(__name__)
 
@@ -207,6 +208,8 @@ class Workers:
                 self.store.history(item.peer.key, item.sid),
                 item.prompt,
                 web_search=self.cfg.openai.web_search,
+                tools=Toolbox.build(self.cfg, item.peer, item.prompt),
+                progress=lambda stage: self.queue.extend(item, stage),
             )
             self.queue.extend(item)
             result = clean_reply(await self.model.generate(request))

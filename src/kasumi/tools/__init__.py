@@ -1,0 +1,89 @@
+"""Construct a fresh, permission-filtered tool registry for each model turn."""
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from kasumi.config import Scope, Settings, Tools
+from kasumi.core.conversation import Peer
+from kasumi.tools import repository
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Function:
+    description: str
+    schema: dict
+    stage: str
+    handler: Callable[[dict], Awaitable[str]]
+
+
+class Toolbox:
+    def __init__(self, config: Tools):
+        self.config = config
+        self.functions: dict[str, Function] = {}
+
+    @classmethod
+    def build(cls, cfg: Settings, peer: Peer, question: str) -> "Toolbox | None":
+        if not peer.allowed(cfg.access):
+            return None
+        box = cls(cfg.tools)
+
+        def allowed(scope: Scope) -> bool:
+            if peer.group:
+                return peer.group in scope.groups
+            return (scope.owner and peer.owner(cfg.access)) or peer.user in scope.users
+
+        repos = {key: repo for key, repo in cfg.tools.repositories.items() if allowed(repo)}
+        if repos:
+            schema = repository.Query.model_json_schema()
+            schema["properties"]["repo"]["enum"] = list(repos)
+
+            async def query(args):
+                parsed = repository.Query.model_validate(args)
+                if parsed.repo not in repos:
+                    raise ValueError
+                return await asyncio.to_thread(
+                    repository.run, repos[parsed.repo], parsed, cfg.tools.output_chars
+                )
+
+            box.functions["repository"] = Function(
+                "只读查询指定 Git 仓库。tree 列文件，read 按行读，search 文字搜索，log 最近提交，status 跟踪文件状态。"
+                "文件内容取自 HEAD。path 为相对路径，query 为搜索词，未用的字段填空字符串，start 从 1 起。",
+                schema,
+                "查询代码仓库",
+                query,
+            )
+        return box if box.functions else None
+
+    def definitions(self) -> list[dict]:
+        return [
+            {
+                "type": "function",
+                "name": name,
+                "description": f.description,
+                "strict": True,
+                "parameters": f.schema,
+            }
+            for name, f in self.functions.items()
+        ]
+
+    async def invoke(self, name: str, raw: str) -> str:
+        if not isinstance(raw, str) or len(raw) > 8192 or name not in self.functions:
+            return "请求的工具不可用。"
+        try:
+            args = json.loads(raw)
+            if not isinstance(args, dict):
+                raise ValueError
+            async with asyncio.timeout(self.config.timeout_seconds):
+                body = await self.functions[name].handler(args)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return "参数无效、目标未授权或没有可读取的资料。"
+        except Exception as exc:
+            log.warning("工具调用失败 %s", type(exc).__name__)
+            return "工具暂时不可用，请勿虚构查询结果。"
+        limit = self.config.output_chars
+        return body if len(body) <= limit else body[: limit - 8] + "\n[结果截断]"

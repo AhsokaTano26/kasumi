@@ -1,7 +1,11 @@
-from dataclasses import dataclass
-from typing import Literal, Protocol
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from kasumi.core.sessions import History
+
+if TYPE_CHECKING:
+    from kasumi.tools import Toolbox
 
 type Action = Literal["queue", "interrupt", "fork_side", "fork_takeover", "steer"]
 
@@ -16,6 +20,8 @@ class Request:
     web_search: bool = False
     pdf: str | None = None
     context: str = ""
+    tools: "Toolbox | None" = field(default=None, repr=False, compare=False)
+    progress: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
 
 class ModelError(Exception):

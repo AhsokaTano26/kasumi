@@ -9,7 +9,7 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.12-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg antiword \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg antiword git \
     && rm -rf /var/lib/apt/lists/*
 ENV KASUMI_HOME=/var/lib/kasumi \
     PYTHONUNBUFFERED=1 \

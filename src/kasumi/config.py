@@ -155,6 +155,32 @@ class Background(Options):
     poll_seconds: int = Field(5, ge=1, le=60)
 
 
+class Scope(Options):
+    owner: bool = True
+    users: list[OpenID] = []
+    groups: list[OpenID] = []
+
+
+class Repository(Scope):
+    path: str = Field(min_length=1)
+
+    @field_validator("path")
+    @classmethod
+    def absolute(cls, value: str) -> str:
+        path = Path(value).expanduser()
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("请填写仓库的绝对路径")
+        return str(path)
+
+
+class Tools(Options):
+    repositories: dict[OpenID, Repository] = {}
+    max_rounds: int = Field(4, ge=1, le=12)
+    max_calls: int = Field(6, ge=1, le=24)
+    output_chars: int = Field(4000, ge=256, le=16000)
+    timeout_seconds: int = Field(10, ge=1, le=60)
+
+
 class Settings(Options):
     home: Path = Path.home() / ".kasumi"
     state_dir: Path | None = None
@@ -164,6 +190,7 @@ class Settings(Options):
     access: Access = Access()
     memory: Memory = Memory()
     background: Background = Background()
+    tools: Tools = Tools()
 
     @property
     def database(self) -> Path:

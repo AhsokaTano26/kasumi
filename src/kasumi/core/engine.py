@@ -19,6 +19,7 @@ from kasumi.core.memory import recall
 from kasumi.core.sessions import Store
 from kasumi.core.workers import Workers
 from kasumi.runtime import Backend, ModelError, Request
+from kasumi.tools import Toolbox
 
 log = logging.getLogger(__name__)
 
@@ -717,6 +718,8 @@ class Engine:
                 web_search=peer.owner(self.config.access) and self.config.openai.web_search,
                 pdf=pdf,
                 context=f"[对话背景]\n{background}" if background else "",
+                tools=Toolbox.build(self.config, peer, message.text),
+                progress=lambda stage: setattr(job, "stage", stage),
             )
             job.stage = "生成回答"
             answer = await self.model.generate(prompt)
