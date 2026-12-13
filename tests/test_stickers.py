@@ -48,3 +48,53 @@ def test_unsafe_images_and_manifest_do_not_bypass_library(tmp_path):
     (folder / "manifest.json").write_text("broken")
     assert not persona(folder.parent, Peer("123", "a"), Access()).stickers
     assert cli(tmp_path, "stickers", "check").returncode != 0
+
+
+def test_static_thumbnail_catalogue_sync_and_recoverable_remove(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "concert.png"
+    Image.new("RGBA", (1000, 400), (20, 60, 130, 100)).save(source)
+
+    def run(*args):
+        result = cli(tmp_path, "stickers", *args)
+        assert not result.returncode, result.stderr
+        return result.stdout
+
+    folder = tmp_path / "state" / "stickers"
+    run("add", "concert", str(source), "--description", "开始演出", "--max-side", "320")
+    target = folder / "concert.webp"
+    with Image.open(target) as thumb:
+        assert thumb.size == (320, 128) and thumb.mode == "RGBA"
+    run("sync")
+    catalog = folder / "catalogue.md"
+    assert "开始演出" in catalog.read_text() and "concert" in catalog.read_text()
+    previous = target.read_bytes()
+    run("remove", "concert")
+    assert not target.exists() and source.exists()
+    assert not persona(folder.parent, Peer("123", "alice"), Access()).stickers
+    run("sync")
+    assert "开始演出" not in catalog.read_text()
+    backup = next((folder / ".removed").glob("concert-*.webp"))
+    assert backup.read_bytes() == previous
+    run("add", "concert", str(backup))
+    assert target.read_bytes() == previous
+
+
+def test_sync_checks_collisions_and_remove_never_follows_symlinks(tmp_path):
+    folder = tmp_path / "state" / "stickers"
+    folder.mkdir(parents=True)
+    image = folder / "wave.gif"
+    image.write_bytes(animation())
+    (folder / "wave.png").write_bytes(b"duplicate")
+    assert cli(tmp_path, "stickers", "sync").returncode
+    (folder / "wave.png").unlink()
+    private = tmp_path / "private"
+    private.mkdir()
+    (folder / ".removed").symlink_to(private)
+    (folder / "catalogue.md").symlink_to(private / "sensitive.md")
+    assert cli(tmp_path, "stickers", "remove", "wave").returncode
+    assert cli(tmp_path, "stickers", "sync").returncode
+    assert image.exists() and not list(private.iterdir())
+    assert cli(tmp_path, "stickers", "add", "small", str(image), "--max-side", "300").returncode
+    assert not (folder / "small.webp").exists()

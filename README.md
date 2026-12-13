@@ -220,12 +220,16 @@ audio_ids = []
 
 ```sh
 uv run kasumi stickers add wave ./wave.gif --description "开心地挥手打招呼"
+uv run kasumi stickers add concert ./concert.png --max-side 640
 uv run kasumi stickers describe wave "打招呼或告别"
 uv run kasumi stickers disable wave
 uv run kasumi stickers enable wave
 uv run kasumi stickers list
 uv run kasumi stickers check
+uv run kasumi stickers sync
 ```
+
+`--max-side` 仅用于静态图，会校正方向、按比例缩小并以 WebP 加入表情库，保留输入文件。`sync` 校验图片和 ID 后生成 `stickers/catalogue.md`，方便人工浏览。`uv run kasumi stickers remove wave` 会移除标注，并将图片移到 `stickers/.removed/`，命令会打印保留路径。需要恢复时可以用 `add` 再次导入。
 
 只在私聊启用主人权限。QQ 官方的 OpenID 是字符串，和个人 QQ 号码不同。示例中关闭群聊，只允许主人和指定好友私聊。请直接修改已有的 `[access]` 段。
 
