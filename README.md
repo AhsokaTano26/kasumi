@@ -2,7 +2,9 @@
 
 Kasumi（香澄）是一个使用 **QQ 官方机器人 WebSocket** 和 **OpenAI API** 的聊天机器人。私聊直接发送消息，群里 @机器人。程序主动连接 QQ 网关，无需开放入站端口。
 
-Kasumi 参考 [Madoka](https://github.com/majmadoka/madoka)，用 Python 3.12+ 独立实现。聊天渠道使用 QQ OpenAPI v2，推理由 OpenAI 官方 Python SDK 完成。运行环境无需 OneBot、Kovi、Antigravity 或本地模型。具体功能差异见[与 Madoka 的源码对照](docs/madoka-comparison.md)。
+Kasumi 参考 [Madoka](https://github.com/majmadoka/madoka)，用 Python 3.12+ 独立实现。聊天渠道使用 QQ OpenAPI v2，推理由 OpenAI 官方 Python SDK 完成。运行环境无需 OneBot、Kovi、Antigravity 或本地模型。
+
+查看[四阶段进度和 54 项功能现状](docs/implementation.md)、[最初与 Madoka 的源码对照](docs/madoka-comparison.md)、[消息处理流程](docs/architecture.md)或[部署与回滚](docs/operations.md)。
 
 ## 快速启动
 
@@ -30,7 +32,7 @@ uv run kasumi run
 
 `--check` 离线检查配置和必要变量，实际登录后日志会显示“QQ WebSocket 已就绪”。在 QQ 中发送 `/a help` 检查收发，再发普通消息检查模型。停止服务用 Ctrl+C。请只启动一个连接同一 AppID 的实例。
 
-**注意调用费用**　示例配置允许所有能联系机器人的用户私聊、在群里 @机器人。公开运行前建议用 `/a id` 查到自己的 OpenID，在 `~/.kasumi/kasumi.toml` 限制用户和群。每位发送者默认每分钟最多 20 条消息，全局最多 4 个并发推理请求。
+**注意调用费用**　示例配置允许所有能联系机器人的用户私聊、在群里 @机器人。公开运行前建议用 `/a id` 查到自己的 OpenID，在 `~/.kasumi/kasumi.toml` 限制用户和群。每位发送者默认每分钟最多 20 条消息。前台推理默认并发 4，独立后台任务默认并发 2。可选的追问分类另有并发限制。
 
 ### 只试 OpenAI
 
@@ -311,4 +313,4 @@ uv build --no-sources
 
 ## 致谢
 
-感谢 [@majmadoka](https://github.com/majmadoka) 和 [Madoka](https://github.com/majmadoka/madoka) 的所有贡献者将项目开源。Kasumi 借鉴了 Madoka 对渠道、会话和模型的分层设计，也从它的 `/a` 命令、连续消息合并、并行分支和会话接管机制中获得了灵感。
+感谢 [@majmadoka](https://github.com/majmadoka) 和 [Madoka](https://github.com/majmadoka/madoka) 的所有贡献者将项目开源。Kasumi 借鉴了 Madoka 对渠道、会话和模型的分层设计，也从它的 `/a` 命令、连续消息合并、分支交接、后台唤醒、表情管理和运维脚本中获得了灵感。[源码对照](docs/madoka-comparison.md)保留了对应的上游实现链接。

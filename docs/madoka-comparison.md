@@ -1,6 +1,8 @@
-# Kasumi 与 Madoka 的源码对照
+# Kasumi 与 Madoka 的源码对照基线
 
-对照日期为 2026-12-14（北京时间）。上游固定在 [majmadoka/madoka 的 `53396f5`](https://github.com/majmadoka/madoka/tree/53396f5f51548194d1556d1c2d426571da8b8057)，Kasumi 以当日 `personal/kasumi` 工作区的源码为准。对照覆盖消息入口、命令、状态、模型调用、回复发送和配套脚本。Madoka 只做源码审查。Kasumi 另用本地测试核对行为，没有连接真实 QQ 或 OpenAI 服务。
+> 这是补齐四个阶段之前的历史记录。请先看[四阶段进度和 54 项功能现状](implementation.md)。以下“缺少”“部分”“差异”和关于 Kasumi 的描述均指本地提交 `be4c82e`，不代表当前版本。
+
+对照日期为 2026-12-14（北京时间）。上游固定在 [majmadoka/madoka 的 `53396f5`](https://github.com/majmadoka/madoka/tree/53396f5f51548194d1556d1c2d426571da8b8057)，Kasumi 以 `be4c82e` 为准。对照覆盖消息入口、命令、状态、模型调用、回复发送和配套脚本。Madoka 只做源码审查。Kasumi 另用本地测试核对行为，没有连接真实 QQ 或 OpenAI 服务。
 
 **最影响日常使用的差距是跨成员的群聊上下文、长任务进度、分支接续和多媒体理解。** 例如，甲先在群里提问，乙随后 @Kasumi 说“沿用刚才的方案”，乙的会话里默认看不到甲的问答。又如，主任务还在运行时发 `/a fork 进展如何`，分支只能读到已保存的历史，拿不到这次任务的执行进度。
 
@@ -16,12 +18,12 @@
 | **合计 54 项** | **23** | **22** | **9** |
 
 - **缺少** 表示当前没有对应的处理路径。**部分** 表示已有可用的基础功能，仍缺表中的行为。**差异** 表示已有另一套明确的处理方式，是否调整取决于产品选择。按每行的主要能力计数，不按代码量估算完成度。
-- **QQ** 标记的部分依赖平台事件、字段、接口或发送权限。Kasumi 用[官方 WebSocket 网关](../src/kasumi/channels/gateway.py#L36-L64)接收事件，用[QQ OpenAPI](../src/kasumi/channels/qq.py#L221-L237)回复。当前仅处理 `C2C_MESSAGE_CREATE` 和 `GROUP_AT_MESSAGE_CREATE`。能否补齐要结合应用实际权限核对 [QQ 事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)与[消息收发规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)。表中的缺口描述当前代码，QQ 平台实际开放范围可能因应用而异。
+- **QQ** 标记的部分依赖平台事件、字段、接口或发送权限。Kasumi 用[官方 WebSocket 网关](../src/kasumi/channels/gateway.py)（基线 L36-L64）接收事件，用[QQ OpenAPI](../src/kasumi/channels/qq.py)（基线 L221-L237）回复。当前仅处理 `C2C_MESSAGE_CREATE` 和 `GROUP_AT_MESSAGE_CREATE`。能否补齐要结合应用实际权限核对 [QQ 事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)与[消息收发规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)。表中的缺口描述当前代码，QQ 平台实际开放范围可能因应用而异。
 - 每节开头链接到 Kasumi 的对应代码。表格中间列的链接固定到 Madoka 的具体源码行。涉及外部程序的地方单独注明。
 
 ## 群聊与消息接收
 
-Kasumi 入口包括[消息解析](../src/kasumi/channels/qq.py#L46-L105)、[聊天标识和访问控制](../src/kasumi/core/conversation.py#L14-L43)、[去重、限流与合并](../src/kasumi/core/engine.py#L83-L147)及[聊天配置](../src/kasumi/config.py#L92-L112)。
+Kasumi 入口包括[消息解析](../src/kasumi/channels/qq.py)（基线 L46-L105）、[聊天标识和访问控制](../src/kasumi/core/conversation.py)（基线 L14-L43）、[去重、限流与合并](../src/kasumi/core/engine.py)（基线 L83-L147）及[聊天配置](../src/kasumi/config.py)（基线 L92-L112）。
 
 | 功能与状态 | Madoka 的行为及源码 | Kasumi 当前行为与缺口 |
 | --- | --- | --- |
@@ -37,7 +39,7 @@ Kasumi 入口包括[消息解析](../src/kasumi/channels/qq.py#L46-L105)、[聊�
 
 ## 会话命令与并发
 
-Kasumi 已识别 Madoka 的[主要命令](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/core/commands.rs#L1-L16)。可从[命令解析](../src/kasumi/core/commands.py#L20-L56)、[命令执行](../src/kasumi/core/engine.py#L155-L260)、[分类与派生任务](../src/kasumi/core/engine.py#L262-L352)和[SQLite 会话读写](../src/kasumi/core/sessions.py#L83-L151)核对以下差别。
+Kasumi 已识别 Madoka 的[主要命令](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/core/commands.rs#L1-L16)。可从[命令解析](../src/kasumi/core/commands.py)（基线 L20-L56）、[命令执行](../src/kasumi/core/engine.py)（基线 L155-L260）、[分类与派生任务](../src/kasumi/core/engine.py)（基线 L262-L352）和[SQLite 会话读写](../src/kasumi/core/sessions.py)（基线 L83-L151）核对以下差别。
 
 | 功能与状态 | Madoka 的行为及源码 | Kasumi 当前行为与缺口 |
 | --- | --- | --- |
@@ -50,12 +52,12 @@ Kasumi 已识别 Madoka 的[主要命令](https://github.com/majmadoka/madoka/bl
 | 排队与合并 · 部分 | `/a queue` [显式等待前台](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L4608-L4647)。普通跟进进入等待队列时，会[把同一人、同权限的相邻批次再次合并](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L312-L356)，保留引用、媒体和取消信号。 | 支持显式排队和入队前的短消息合并。入队后按先后顺序逐项执行，不再合并。 |
 | `/a fork` · 部分 | 旁支可读[正在处理的问题、耗时、最新进度及执行记录快照](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L4979-L5013)，可选[旁支专用模型](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L5987-L5999)。[不登记为常规会话](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L6582-L6607)，会[记录简短问答](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L6690-L6697)供[下一轮主线](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L6497-L6506)读取。 | 复制已完成的历史，创建可再次切换的持久分支。没有实时快照、旁支模型或摘要回传，主线不知道旁支答了什么。 |
 | `/a takeover` · 部分 | [用运行中或上一会话的快照接管](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L4545-L4606)。旧任务[单独记录](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L6582-L6607)，若有可发送的回复，会[带后台完成提示发回聊天](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L6652-L6680)。 | 新主线只复制已完成的历史。旧任务静默保存，缺少自动通知。需等它结束后切回旧 ID 再用 `/a last`，且该回答须仍在保留的历史中。 |
-| 自动判断跟进方式 · 部分 | [分类输入](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L51-L69)含群聊标志、双方身份、耗时、进度、执行摘要及引用。可[独立选择后端](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L374-L395)和[配置地址、凭证与超时](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L461-L510)，返回决定和理由。 | 默认排队。启用 `router_model` 后，[只传两条正文各前 1000 字符](../src/kasumi/runtime/openai.py#L141-L163)，共用主模型客户端，限时 5 秒，返回动作，失败回退排队。 |
+| 自动判断跟进方式 · 部分 | [分类输入](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L51-L69)含群聊标志、双方身份、耗时、进度、执行摘要及引用。可[独立选择后端](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L374-L395)和[配置地址、凭证与超时](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L461-L510)，返回决定和理由。 | 默认排队。启用 `router_model` 后，[只传两条正文各前 1000 字符](../src/kasumi/runtime/openai.py)（基线 L141-L163），共用主模型客户端，限时 5 秒，返回动作，失败回退排队。 |
 | 忙碌时的快速追问 · 部分 | 启用分类时，同一人在[35 秒窗口](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L44-L53)内追问，若无进度、无副作用工具记录且非询问进度，可[合并两次输入](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L5195-L5230)并[重新发起请求](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L5416-L5457)。另有[前台先结束即取消分类](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L5551-L5628)和[自动旁支满时转排队](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L5722-L5750)。 | `steer` 可取消并合并，但依赖模型判断。分类结束才复核任务是否仍有效，无上述快速规则。并行任务满时提示用户稍后再试。 |
 
 ## 人格与长期记忆
 
-Kasumi 的[人格和记忆加载](../src/kasumi/core/conversation.py#L72-L111)在每轮生成前执行，[已完成的文字问答](../src/kasumi/core/sessions.py#L126-L151)由本机保存。两边都有 `SOUL.md` 和 `SOUL_LIGHT.md`，但选择文件的条件不同。
+Kasumi 的[人格和记忆加载](../src/kasumi/core/conversation.py)（基线 L72-L111）在每轮生成前执行，[已完成的文字问答](../src/kasumi/core/sessions.py)（基线 L126-L151）由本机保存。两边都有 `SOUL.md` 和 `SOUL_LIGHT.md`，但选择文件的条件不同。
 
 | 功能与状态 | Madoka 的行为及源码 | Kasumi 当前行为与缺口 |
 | --- | --- | --- |
@@ -66,7 +68,7 @@ Kasumi 的[人格和记忆加载](../src/kasumi/core/conversation.py#L72-L111)�
 
 ## 引用与多媒体收发
 
-可对照 Kasumi 的[附件和内嵌消息提取](../src/kasumi/channels/qq.py#L29-L71)、[上传、回复与下载](../src/kasumi/channels/qq.py#L204-L285)、[模型输入构造](../src/kasumi/core/engine.py#L353-L391)和[表情与气泡处理](../src/kasumi/core/conversation.py#L95-L143)。
+可对照 Kasumi 的[附件和内嵌消息提取](../src/kasumi/channels/qq.py)（基线 L29-L71）、[上传、回复与下载](../src/kasumi/channels/qq.py)（基线 L204-L285）、[模型输入构造](../src/kasumi/core/engine.py)（基线 L353-L391）和[表情与气泡处理](../src/kasumi/core/conversation.py)（基线 L95-L143）。
 
 | 功能与状态 | Madoka 的行为及源码 | Kasumi 当前行为与缺口 |
 | --- | --- | --- |
@@ -83,7 +85,7 @@ Kasumi 的[人格和记忆加载](../src/kasumi/core/conversation.py#L72-L111)�
 
 ## QQ 管理与查询工具
 
-Madoka 同时注册[消息、通知、请求和定时处理](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L935-L972)，还提供独立的 `qq.py` 和限定访问范围的 `qqscope`。其中的 `history`、`file-get` 等是工具子命令，不能直接当作 `/a` 子命令使用。Kasumi 的[事件分发](../src/kasumi/channels/gateway.py#L50-L64)只把[两种聊天事件](../src/kasumi/channels/qq.py#L74-L105)交给引擎，[SQLite 表](../src/kasumi/core/sessions.py#L22-L61)只负责本机会话、模型选择和去重。
+Madoka 同时注册[消息、通知、请求和定时处理](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L935-L972)，还提供独立的 `qq.py` 和限定访问范围的 `qqscope`。其中的 `history`、`file-get` 等是工具子命令，不能直接当作 `/a` 子命令使用。Kasumi 的[事件分发](../src/kasumi/channels/gateway.py)（基线 L50-L64）只把[两种聊天事件](../src/kasumi/channels/qq.py)（基线 L74-L105）交给引擎，[SQLite 表](../src/kasumi/core/sessions.py)（基线 L22-L61）只负责本机会话、模型选择和去重。
 
 | 功能与状态 | Madoka 的行为及源码 | Kasumi 当前行为与缺口 |
 | --- | --- | --- |
@@ -98,7 +100,7 @@ Madoka 同时注册[消息、通知、请求和定时处理](https://github.com/
 
 ## 长任务与后台执行
 
-Kasumi 的[运行任务](../src/kasumi/core/engine.py#L48-L81)和[各会话队列](../src/kasumi/core/engine.py#L315-L351)都在当前进程中。[模型请求](../src/kasumi/runtime/openai.py#L83-L139)等待完整结果，[网关心跳](../src/kasumi/channels/gateway.py#L21-L48)用于维持连接。
+Kasumi 的[运行任务](../src/kasumi/core/engine.py)（基线 L48-L81）和[各会话队列](../src/kasumi/core/engine.py)（基线 L315-L351）都在当前进程中。[模型请求](../src/kasumi/runtime/openai.py)（基线 L83-L139）等待完整结果，[网关心跳](../src/kasumi/channels/gateway.py)（基线 L21-L48）用于维持连接。
 
 | 功能与状态 | Madoka 的行为及源码 | Kasumi 当前行为与缺口 |
 | --- | --- | --- |
@@ -110,7 +112,7 @@ Kasumi 的[运行任务](../src/kasumi/core/engine.py#L48-L81)和[各会话队�
 
 ## 本机工具与部署
 
-Kasumi 的[运行入口](../src/kasumi/cli.py#L15-L47)连接 QQ 或本地终端和 OpenAI SDK。[生成请求](../src/kasumi/runtime/openai.py#L96-L113)唯一可选的模型工具是 Responses 的 `web_search`，由[主人权限](../src/kasumi/core/engine.py#L382-L391)控制。下列功能主要面向能在宿主机上操作工具的机器人，不能只靠换模型打开。
+Kasumi 的[运行入口](../src/kasumi/cli.py)（基线 L15-L47）连接 QQ 或本地终端和 OpenAI SDK。[生成请求](../src/kasumi/runtime/openai.py)（基线 L96-L113）唯一可选的模型工具是 Responses 的 `web_search`，由[主人权限](../src/kasumi/core/engine.py)（基线 L382-L391）控制。下列功能主要面向能在宿主机上操作工具的机器人，不能只靠换模型打开。
 
 | 功能与状态 | Madoka 的行为及源码 | Kasumi 当前行为与缺口 |
 | --- | --- | --- |
@@ -124,16 +126,16 @@ Kasumi 的[运行入口](../src/kasumi/cli.py#L15-L47)连接 QQ 或本地终端�
 
 ## 容易误判的功能
 
-- Madoka 的[启动校验](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/main.rs#L10-L28)只启用 QQ OneBot 和 `agy_acp`。Telegram、Claude Code ACP、OpenAI/Codex ACP 和直连 OpenAI HTTP 主后端仍是[预留项](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/mod.rs#L16-L27)。[OpenAI HTTP 分类器](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L374-L390)和[实际对话使用的 agy 进程](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/agy.rs#L742-L763)承担不同任务。Kasumi 已能[直接使用 Responses 或 Chat Completions](../src/kasumi/runtime/openai.py#L96-L119)完成对话。
-- Madoka 的[分类动作](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L16-L49)只有 `queue`、`interrupt`、`fork_side`、`fork_takeover`。它另有快速合并逻辑。Kasumi 的分类器[额外支持 `steer`](../src/kasumi/core/engine.py#L291-L313)，可合并用户的新条件并重新生成。
+- Madoka 的[启动校验](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/main.rs#L10-L28)只启用 QQ OneBot 和 `agy_acp`。Telegram、Claude Code ACP、OpenAI/Codex ACP 和直连 OpenAI HTTP 主后端仍是[预留项](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/mod.rs#L16-L27)。[OpenAI HTTP 分类器](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L374-L390)和[实际对话使用的 agy 进程](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/agy.rs#L742-L763)承担不同任务。Kasumi 已能[直接使用 Responses 或 Chat Completions](../src/kasumi/runtime/openai.py)（基线 L96-L119）完成对话。
+- Madoka 的[分类动作](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/runtime/router.rs#L16-L49)只有 `queue`、`interrupt`、`fork_side`、`fork_takeover`。它另有快速合并逻辑。Kasumi 的分类器[额外支持 `steer`](../src/kasumi/core/engine.py)（基线 L291-L313），可合并用户的新条件并重新生成。
 - [共享 Markdown 加载](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/core/persona.rs#L28-L64)会合并文件内容，不能据此推断 Madoka 已按用户自动维护人物档案。它有[外部唤醒入口](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/src/channel/qq/mod.rs#L6917-L6955)，仓库中没有配套的完整 `madoka-life` 服务。
-- Kasumi 还提供[`/k`、`/a id`、`/a last` 和 `/a clear confirm`](../src/kasumi/core/commands.py#L6-L35)、[消息去重](../src/kasumi/core/sessions.py#L49-L65)、[发送者限流](../src/kasumi/core/engine.py#L83-L110)和[独立终端聊天](../README.md#只试-openai)。
+- Kasumi 还提供[`/k`、`/a id`、`/a last` 和 `/a clear confirm`](../src/kasumi/core/commands.py)（基线 L6-L35）、[消息去重](../src/kasumi/core/sessions.py)（基线 L49-L65）、[发送者限流](../src/kasumi/core/engine.py)（基线 L83-L110）和[独立终端聊天](../README.md#只试-openai)。
 
 ## 如何复核
 
-在项目根目录执行 `uv run pytest -q`。重点可查看[群成员隔离](../tests/test_conversation.py#L7-L23)、[分支历史复制](../tests/test_sessions.py#L40-L55)、[主线忙碌时派生分支](../tests/test_engine.py#L213-L228)和[接管后旧任务静默保存](../tests/test_engine.py#L231-L252)的断言。模拟网关的覆盖范围见[架构和验证说明](architecture.md)。
+文中的 Kasumi 源码链接打开现有文件，括号中的行号属于基线，可在仓库中用 `git show be4c82e:src/kasumi/core/engine.py` 等命令读取当时的版本。当前版本可在项目根目录执行 `uv run pytest -q`。重点可查看[群成员隔离](../tests/test_conversation.py)（基线 L7-L23）、[分支历史复制](../tests/test_sessions.py)（基线 L40-L55）、[主线忙碌时派生分支](../tests/test_engine.py)（基线 L213-L228）和[接管后旧任务静默保存](../tests/test_engine.py)（基线 L231-L252）的断言。模拟网关的覆盖范围见[架构和验证说明](architecture.md)。
 
-## 建议补齐顺序
+## 基线时的建议补齐顺序
 
 1. **先改善长对话和等待体验。** 给 `/a status` 补上耗时、阶段及问题摘要，区分会话内任务和独立作业。补上旁支与主线之间的上下文交接，再完善长会话摘要、气泡断句和输出清理。这些都可以在现有接口上实现。
 2. **再扩展多媒体和群上下文。** 利用已有附件和消息字段保留引用层级，加入动图、视频抽帧和文档提取。可先为显式开启的群提供仅包含已收到的群 @ 消息的共享上下文。读取普通群消息、跟随撤回、输入状态和主动回发都需先确认对应的 QQ 权限。
