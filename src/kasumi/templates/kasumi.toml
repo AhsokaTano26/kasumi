@@ -43,6 +43,13 @@ enabled = true
 recall_chars = 2000   # 相关笔记字符预算
 summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
 
+[background]
+enabled = true # 仅主人私聊和本地终端
+concurrency = 2
+max_pending = 6 # 每位主人最多同时保留的未结束任务组
+keep_days = 7
+poll_seconds = 5
+
 [chat]
 group_context = {} # 如 { "群OpenID" = 12 }，允许共享本群最近 12 条发言
 group_context_chars = 2000

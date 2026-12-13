@@ -145,6 +145,14 @@ class Memory(Options):
     summary_chars: int = Field(1200, ge=0, le=8000)
 
 
+class Background(Options):
+    enabled: bool = True
+    concurrency: int = Field(2, ge=1, le=8)
+    max_pending: int = Field(6, ge=1, le=12)
+    keep_days: int = Field(7, ge=1, le=365)
+    poll_seconds: int = Field(5, ge=1, le=60)
+
+
 class Settings(Options):
     home: Path = Path.home() / ".kasumi"
     state_dir: Path | None = None
@@ -153,6 +161,7 @@ class Settings(Options):
     chat: Chat = Chat()
     access: Access = Access()
     memory: Memory = Memory()
+    background: Background = Background()
 
     @property
     def database(self) -> Path:

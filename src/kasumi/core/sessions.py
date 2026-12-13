@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from kasumi.core.background import Queue
 from kasumi.core.memory import Notebook
 
 
@@ -58,6 +59,7 @@ class Store:
             );
         """)
         self.memory = Notebook(self.db)
+        self.background = Queue(self.db)
         self.next_cleanup = 0
 
     def close(self) -> None:

@@ -27,7 +27,10 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                 opts.debounce_ms = 0
                 engine = Engine(settings, store, model, channel)
                 try:
+                    engine.start("terminal")
                     await channel.run(engine, prompt)
+                    if prompt is not None:
+                        await engine.workers.wait()
                     return int(prompt is not None and engine.failed_turns > 0)
                 finally:
                     await engine.close()
@@ -39,6 +42,7 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                     if task and sys.platform != "win32":
                         loop.add_signal_handler(signal.SIGTERM, task.cancel)
                     try:
+                        engine.start(settings.qq.app_id)
                         await Gateway(api, engine.submit).run()
                     finally:
                         await engine.close()

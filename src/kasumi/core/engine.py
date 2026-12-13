@@ -17,6 +17,7 @@ from kasumi.core.conversation import Attachment, Channel, Message, Peer, bubbles
 from kasumi.core.groups import GroupContext
 from kasumi.core.memory import recall
 from kasumi.core.sessions import Store
+from kasumi.core.workers import Workers
 from kasumi.runtime import Backend, ModelError, Request
 
 log = logging.getLogger(__name__)
@@ -90,6 +91,7 @@ class Engine:
     def __init__(self, config: Settings, store: Store, model: Backend, channel: Channel):
         self.config, self.store, self.model, self.channel = config, store, model, channel
         self.groups = GroupContext(config.chat)
+        self.workers = Workers(config, store, model, channel)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
         self.jobs: dict[str, Job] = {}
         self.waiting: dict[Peer, Pending] = {}
@@ -114,7 +116,11 @@ class Engine:
         while self.tasks:
             await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
 
+    def start(self, bot: str) -> None:
+        self.workers.start(bot)
+
     async def close(self) -> None:
+        await self.workers.close()
         self.jobs.clear()
         self.waiting.clear()
         self.routing.clear()
@@ -287,6 +293,8 @@ class Engine:
             status.extend(
                 f"{role} {sid[:8]} · {result} · {secs} 秒" for sid, role, result, secs in recent
             )
+            if self.workers.allowed(peer) and (batches := self.store.background.listing(peer)):
+                status.extend(["独立后台任务", batches])
         return "\n".join(status)
 
     def _command(self, message: Message, command: Command) -> None:
@@ -302,6 +310,13 @@ class Engine:
                     reply += f"\n群 OpenID {peer.group}"
             case "status" | "jobs":
                 reply = self._status(peer, history=name == "jobs")
+            case "bg" | "job":
+                reply, started = self.workers.command(
+                    message, self.store.active(key), self._model(peer), name, arg
+                )
+                if started:
+                    self._spawn(self.workers.acknowledge(message, reply))
+                    return
             case "ls":
                 active = self.store.active(key)
                 reply = "\n".join(
@@ -333,6 +348,7 @@ class Engine:
             case "clear":
                 if arg == "confirm":
                     self._stop(peer)
+                    self.workers.stop(peer)
                     self.store.clear(key)
                     self.groups.clear(peer)
                     reply = "已清除本聊天中的会话、摘要、任务记录、私聊笔记和模型选择。"
