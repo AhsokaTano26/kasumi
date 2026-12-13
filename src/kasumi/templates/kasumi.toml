@@ -1,5 +1,7 @@
 # Kasumi 本地配置。凭证放在环境变量或启动目录的 .env 中。
 [qq]
+full_groups = []  # 仅在应用已开通接收所有消息后，填允许读取普通消息的群 OpenID
+quote_replies = false  # 自动引用发送者的消息
 typing_seconds = 0  # 私聊输入状态持续秒数，0 关闭，最长 60 秒
 # PDF 会将原文件发送给模型。off 关闭，owner 只允许主人私聊，all 对所有已获准的聊天开启。
 pdf = "off"
@@ -35,6 +37,10 @@ recall_chars = 2000   # 相关笔记字符预算
 summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
 
 [chat]
+group_context = {} # 如 { "群OpenID" = 12 }，允许共享本群最近 12 条发言
+group_context_chars = 2000
+group_context_seconds = 1800
+reply_to_bot = true  # 全量模式且开启共享上下文时，回复可识别的机器人消息也能唤起
 notify_takeover = false  # 旧主线完成后是否向原消息回发结果
 progress_seconds = 30  # 耗时较长时报告当前步骤，0 关闭
 debounce_ms = 900

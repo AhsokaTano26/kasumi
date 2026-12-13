@@ -1,0 +1,160 @@
+"""Extract only documented message fields. Auxiliary text is never command input."""
+
+import re
+from collections.abc import Sequence
+from typing import Any
+
+from kasumi.core.conversation import Message, Peer
+
+
+def _string(value: object, limit: int = 200) -> str:
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _items(value: object, limit: int = 32):
+    if isinstance(value, list):
+        for item in value[:limit]:
+            if isinstance(item, dict):
+                yield item
+
+
+def _label(author: object) -> str:
+    if not isinstance(author, dict):
+        return ""
+    return _string(author.get("member_nickname"), 40) or _string(author.get("username"), 40)
+
+
+def indices(data: dict) -> dict[str, str]:
+    scene = data.get("message_scene")
+    ext = scene.get("ext") if isinstance(scene, dict) else None
+    result = {}
+    if isinstance(ext, list):
+        for raw in ext[:16]:
+            if not isinstance(raw, str):
+                continue
+            name, _, value = raw.partition("=")
+            if name in {"msg_idx", "ref_msg_idx"} and re.fullmatch(
+                r"[a-zA-Z0-9_+./=-]{1,512}", value
+            ):
+                result[name] = value
+    return result
+
+
+def _card(obj: dict) -> str:
+    ark = obj.get("ark_data")
+    if not isinstance(ark, dict):
+        return ""
+    values = [_string(ark.get(key)) for key in ("ark_name", "prompt")]
+    fields = ark.get("fields")
+    if isinstance(fields, dict):
+        values.extend(_string(fields.get(key)) for key in ("title", "desc", "source", "jump_url"))
+    info = " · ".join(dict.fromkeys(filter(None, values)))
+    return f"[分享卡片] {info}" if info else ""
+
+
+def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None]:
+    images, notes = [], []
+    pdf = None
+    todo = [(data, 0)]
+    for _ in range(32):
+        if not todo:
+            break
+        obj, depth = todo.pop()
+        body = []
+        if depth:
+            body.append(_string(obj.get("content"), 2000))
+        body.append(_card(obj))
+        for item in _items(obj.get("attachments"), 6):
+            url = item.get("url")
+            mime = _string(item.get("content_type")).lower()
+            if mime == "voice" and (asr := _string(item.get("asr_refer_text"), 800)):
+                body.append("[语音转写] " + asr)
+            if not isinstance(url, str) or not 0 < len(url) <= 8192:
+                continue
+            if mime.startswith("image/"):
+                images.append(url)
+            elif (
+                not depth
+                and not pdf
+                and (
+                    mime == "application/pdf"
+                    or (mime == "file" and _string(item.get("filename")).lower().endswith(".pdf"))
+                )
+            ):
+                pdf = url
+        if text := " ".join(filter(None, body)):
+            label = _label(obj.get("author")) or "来源未标注"
+            notes.append(f"[第 {depth} 层引用或转发 · {label}] {text}" if depth else text)
+        if depth < 5:
+            todo.extend(
+                (node, depth + 1) for node in reversed(list(_items(obj.get("msg_elements"))))
+            )
+    return tuple(dict.fromkeys(images))[:6], "\n".join(notes)[:3000], pdf
+
+
+def decode(
+    app_id: str, frame: dict[str, Any], *, full_groups: Sequence[str] = ()
+) -> Message | None:
+    kind = frame.get("t")
+    if frame.get("op") != 0 or kind not in (
+        "C2C_MESSAGE_CREATE",
+        "GROUP_AT_MESSAGE_CREATE",
+        "GROUP_MESSAGE_CREATE",
+    ):
+        return None
+    data = frame.get("d")
+    if (
+        not isinstance(data, dict)
+        or not isinstance(author := data.get("author"), dict)
+        or author.get("bot")
+    ):
+        return None
+    group = kind != "C2C_MESSAGE_CREATE"
+    gid = data.get("group_openid") if group else None
+    if group and (not isinstance(gid, str) or not gid):
+        return None
+    full = kind == "GROUP_MESSAGE_CREATE"
+    if full and gid not in full_groups:
+        return None
+    user = author.get("member_openid" if group else "user_openid") or author.get("id")
+    msg_id, content = data.get("id"), data.get("content", "")
+    if (
+        not isinstance(user, str)
+        or not isinstance(msg_id, str)
+        or not msg_id.strip()
+        or not isinstance(content, str)
+    ):
+        return None
+    try:
+        peer = Peer(app_id, user, gid)
+    except ValueError:
+        return None
+    addressed = not full
+    for member in _items(data.get("mentions")):
+        ident = _string(member.get("member_openid") or member.get("id"), 128)
+        if member.get("is_you") is True:
+            addressed = True
+            if ident:
+                content = content.replace(f"<@{ident}>", " ")
+        elif ident and (name := _label(member)):
+            content = content.replace(f"<@{ident}>", f"@{name}")
+    imgs, quote, pdf = _extract(data)
+    refs = indices(data)
+    text = content.strip()
+    if not (text or imgs or quote or pdf or refs.get("ref_msg_idx")):
+        if not (full and addressed):
+            return None
+        text = "[仅 @ 了你]"
+    return Message(
+        peer,
+        msg_id,
+        text,
+        imgs,
+        quote,
+        pdf,
+        sender=_label(author),
+        role=_string(author.get("member_role"), 16),
+        index=refs.get("msg_idx", ""),
+        ref=refs.get("ref_msg_idx", ""),
+        ambient=not addressed,
+    )

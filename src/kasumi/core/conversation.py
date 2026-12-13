@@ -54,6 +54,13 @@ class Message:
     seq: int = 1
     handoff: str = ""
     pause_ms: int = 0
+    index: str = ""
+    ref: str = ""
+    sender: str = ""
+    role: str = ""
+    ambient: bool = False
+    position: int = 0
+    reference: str | None = None
 
     @property
     def has_media(self) -> bool:
@@ -62,7 +69,7 @@ class Message:
 
 class Channel(Protocol):
     async def typing(self, message: Message, seconds: int) -> None: ...
-    async def send(self, message: Message, parts: list[Bubble]) -> None: ...
+    async def send(self, message: Message, parts: list[Bubble]) -> list[str] | None: ...
     async def load_images(self, urls: tuple[str, ...]) -> tuple[str, ...]: ...
     async def load_pdf(self, url: str) -> str | None: ...
 

@@ -13,6 +13,7 @@ from kasumi.config import Settings
 from kasumi.core.bubbles import clean_reply
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import Channel, Message, Peer, bubbles, persona
+from kasumi.core.groups import GroupContext
 from kasumi.core.memory import recall
 from kasumi.core.sessions import Store
 from kasumi.runtime import Backend, ModelError, Request
@@ -35,6 +36,7 @@ class Job:
     used: int = 0
     report_to: str | None = None
     seen: int = 0
+    group_seen: int = 0
 
     @property
     def elapsed(self) -> int:
@@ -85,6 +87,7 @@ def merge(first: Message, last: Message) -> Message:
 class Engine:
     def __init__(self, config: Settings, store: Store, model: Backend, channel: Channel):
         self.config, self.store, self.model, self.channel = config, store, model, channel
+        self.groups = GroupContext(config.chat)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
         self.jobs: dict[str, Job] = {}
         self.waiting: dict[Peer, Pending] = {}
@@ -132,9 +135,18 @@ class Engine:
 
     def submit(self, message: Message) -> None:
         peer = message.peer
-        if not peer.allowed(self.config.access) or not self.store.accept(peer.key, message.id):
+        if not peer.allowed(self.config.access):
             return
         command = parse(message.text)
+        if message.ambient:
+            if command or peer.group not in self.config.chat.group_context:
+                return
+            if not self.groups.is_reply(message):
+                if self.store.accept(peer.key, message.id):
+                    self.groups.add(message)
+                return
+        if not self.store.accept(peer.key, message.id):
+            return
         stop_only = command == ("stop", "") and not message.has_media
         if not stop_only and not self._within_rate(peer):
             return
@@ -143,7 +155,7 @@ class Engine:
         elif command:
             self._command(message, command)
         else:
-            self._debounce(message)
+            self._debounce(self.groups.add(message))
 
     def _notice(self, message: Message, text: str) -> None:
         self._spawn(self._send_text(message, text))
@@ -306,6 +318,7 @@ class Engine:
                 if arg == "confirm":
                     self._stop(peer)
                     self.store.clear(key)
+                    self.groups.clear(peer)
                     reply = "已清除本聊天中的会话、摘要、任务记录、私聊笔记和模型选择。"
                 else:
                     reply = "发送 /a clear confirm 会删除本聊天的会话、摘要、任务记录、私聊笔记和模型选择。"
@@ -504,6 +517,14 @@ class Engine:
         deliver = not job.silent or self.config.chat.notify_takeover
         job.stage = "发送回复" if deliver else "保存回答"
         answer = clean_reply(answer)
+        reference = None
+        if "[noquote]" in answer:
+            reference = ""
+        elif "[reply:original]" in answer:
+            reference = message.ref or message.index
+        elif "[reply:current]" in answer:
+            reference = message.index
+        answer = re.sub(r"\[(?:noquote|reply:[^\]\n]+)\]", "", answer).strip()
         displayed = "后台任务已完成\n" + answer if deliver and job.silent and answer else answer
         parts = bubbles(
             displayed,
@@ -514,11 +535,23 @@ class Engine:
             style=self._style(job.peer),
         )
         if parts and deliver:
-            await self.channel.send(
-                replace(message, seq=1 + job.used, pause_ms=self.config.chat.bubble_delay_ms), parts
+            indices = await self.channel.send(
+                replace(
+                    message,
+                    seq=1 + job.used,
+                    pause_ms=self.config.chat.bubble_delay_ms,
+                    reference=reference,
+                ),
+                parts,
             )
+            for i, part in enumerate(parts):
+                idx = indices[i] if indices and i < len(indices) else ""
+                self.groups.add(
+                    message, reply=part if isinstance(part, str) else "[表情]", index=idx
+                )
         if self.jobs.get(job.sid) is job:
             notify = None
+            self.groups.commit(job.peer, job.sid, job.group_seen)
             if job.report_to and parts:
                 source = "后台" if job.silent else "旁支"
                 destination = "已回复" if deliver else "已静默完成"
@@ -584,6 +617,9 @@ class Engine:
             if images:
                 text += f"\n[附图 {len(images)} 张]"
             job.seen, notes = self.store.notes(peer.key, job.sid)
+            job.group_seen, group = self.groups.context(message, job.sid)
+            if group:
+                notes.append(group)
             background = "\n".join(
                 filter(
                     None,
@@ -596,6 +632,8 @@ class Engine:
                 )
             )
             instructions = context.instructions
+            if message.index or message.ref:
+                instructions += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
             if self._style(peer) == "short":
                 instructions += "\n对方喜欢短句。每句话只讲一件事，尽量用简短的口语回答。"
             prompt = Request(

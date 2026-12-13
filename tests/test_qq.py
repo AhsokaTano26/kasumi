@@ -269,3 +269,24 @@ async def test_private_typing_reserves_first_message_sequence():
         },
     )
     assert [entry[1]["msg_seq"] for entry in calls] == [1, 2, 3]
+
+
+async def test_visible_reference_is_separate_from_passive_reply_and_only_on_first_bubble():
+    calls = []
+
+    async def http(req):
+        if str(req.url) == TOKEN:
+            return httpx.Response(200, json={"access_token": "TOKEN", "expires_in": 300})
+        calls.append(json.loads(req.content))
+        return httpx.Response(200, json={"id": "out", "ext_info": {"ref_idx": "SELF=="}})
+
+    async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
+        msg = Message(
+            Peer("1234", "u", "group"), "msg", "text", index="current", reference="quoted=="
+        )
+        refs = await api.send(msg, ["one", "two"])
+    assert calls[0]["msg_id"] == "msg" and calls[0]["message_reference"] == {
+        "message_id": "quoted=="
+    }
+    assert "message_reference" not in calls[1]
+    assert refs == ["SELF==", "SELF=="]

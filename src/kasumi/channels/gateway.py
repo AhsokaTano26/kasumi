@@ -58,7 +58,9 @@ class Gateway:
         elif frame.get("t") == "RESUMED":
             self.ready = True
             log.info("QQ WebSocket 已恢复")
-        elif message := decode(self.api.config.app_id, frame):
+        elif message := decode(
+            self.api.config.app_id, frame, full_groups=self.api.config.full_groups
+        ):
             self.on_message(message)
         if isinstance(frame.get("s"), int):
             self.seq = frame["s"]

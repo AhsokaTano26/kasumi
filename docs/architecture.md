@@ -21,7 +21,8 @@ flowchart LR
 - `channels/qq.py` 处理 QQ 凭证、私聊与群 @ 事件、图片和 PDF 下载、表情上传及消息回发。事件中的 `d.id` 用于被动回复。多段消息从 `msg_seq = 1` 开始递增，单聊最多 4 条、群聊最多 5 条。只在明确的凭证失效时刷新并重试一次。
 - `core/engine.py` 负责权限、幂等、节流、消息合并、命令和并发。网关只提交事件，不等待模型或 QQ 回发。每个会话只有一个写入任务，分支使用已经完成的历史快照。
 - `core/sessions.py` 在每次成功回答后事务写入。对话和模型切换在重启后保留。任务、等待合并的消息和排队内容只存在于进程内。收到的消息 ID 保存约一天，用于避免 QQ 补发造成重复调用。突然退出可能丢失尚未完成的回复。
-- `core/conversation.py` 选择当前聊天可用的人格和记忆，处理 `[[split]]`、`[[noreply]]` 和公开表情。群聊从不装入个人记忆。除了本轮引用内容，程序不读取普通群消息。
+- `core/conversation.py` 选择当前聊天可用的人格和表情。`core/memory.py` 处理个人笔记、按问题召回和本地摘录。`core/bubbles.py` 处理分段与静默标记。群聊不会装入个人记忆。
+- `channels/elements.py` 读取内嵌引用、卡片、附件和群成员信息。`core/groups.py` 只为配置了 `group_context` 的群保留有时限的发言。读取位置按会话分开。普通群消息需要额外启用 `full_groups`，不会直接执行命令。
 - `runtime/openai.py` 负责两套 API 参数、输出文本、引用链接及错误映射。上下文使用本地问答重新构建，不依赖服务端会话 ID。新模型后端可以实现 `runtime.Backend`，新渠道可以实现 `core.conversation.Channel`。
 
 ## 跟进消息
@@ -48,7 +49,7 @@ flowchart LR
 2. `uv run pytest -q` 运行协议、会话、权限和端到端用例。`tests/test_end_to_end.py` 在 `127.0.0.1` 使用临时端口模拟 WebSocket 和 HTTP 服务，经过实际 SDK、SQLite 和 QQ 请求编码。测试不登录真实平台。
 3. 准备真实凭证后，用 `uv run kasumi chat "只回答 OK"` 单独验证当前 API 地址和模型权限。
 4. 运行 `uv run kasumi run`，检查就绪日志。QQ 私聊 `/a id`，群聊 @机器人发送 `/a help`。私聊和群聊分别发起问答，检查上下文和模型切换。命令可用但普通对话失败时，先检查模型权限、额度及所选接口。
-5. 若持续重连，请检查 QQ 应用是否具备 WebSocket 和对应事件权限、AppID 与 AppSecret 是否配对、运行环境能否访问 QQ 网关。机器人仅接收 `C2C_MESSAGE_CREATE` 与 `GROUP_AT_MESSAGE_CREATE`，不会响应普通群聊、频道事件或其他机器人发出的消息。
+5. 若持续重连，请检查 QQ 应用是否具备 WebSocket 和对应事件权限、AppID 与 AppSecret 是否配对、运行环境能否访问 QQ 网关。默认响应 `C2C_MESSAGE_CREATE` 与 `GROUP_AT_MESSAGE_CREATE`，可为指定群启用 `GROUP_MESSAGE_CREATE`。
 
 ## 参考资料
 

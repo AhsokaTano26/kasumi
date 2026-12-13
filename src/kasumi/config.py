@@ -36,6 +36,8 @@ class QQ(Options):
     app_id: str = Field("", pattern=r"^\d*$")
     secret: SecretStr = SecretStr("")
     typing_seconds: int = Field(0, ge=0, le=60)
+    full_groups: list[OpenID] = []
+    quote_replies: bool = False
     pdf: Literal["off", "owner", "all"] = "off"
     max_pdf_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
     images: bool = True
@@ -117,6 +119,10 @@ class Chat(Options):
     bubble_style: Literal["smart", "short", "plain"] = "smart"
     short_bubble_users: list[OpenID] = []
     bubble_delay_ms: int = Field(250, ge=0, le=5000)
+    group_context: dict[OpenID, Annotated[int, Field(ge=1, le=100)]] = {}
+    group_context_chars: int = Field(2000, ge=128, le=8000)
+    group_context_seconds: int = Field(1800, ge=60, le=86400)
+    reply_to_bot: bool = True
 
     @model_validator(mode="after")
     def check_debounce(self) -> Self:

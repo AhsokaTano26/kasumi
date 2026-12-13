@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from kasumi.channels.elements import decode as decode
 from kasumi.config import QQ
-from kasumi.core.conversation import Bubble, Message, Peer
+from kasumi.core.conversation import Bubble, Message
 
 API = "https://api.bot.qq.com"
 log = logging.getLogger(__name__)
@@ -24,85 +25,6 @@ class QQError(Exception):
 
 class InvalidToken(QQError):
     pass
-
-
-def _pdf_url(data: dict) -> str | None:
-    # Never auto-submit a document that was merely quoted by the user.
-    files = data.get("attachments")
-    if isinstance(files, list):
-        for item in files[:6]:
-            if not isinstance(item, dict):
-                continue
-            mime = item.get("content_type")
-            if mime == "application/pdf" or (
-                mime == "file" and str(item.get("filename", "")).lower().endswith(".pdf")
-            ):
-                url = item.get("url")
-                if isinstance(url, str) and 0 < len(url) <= 8192:
-                    return url
-    return None
-
-
-def _extract(data: dict) -> tuple[tuple[str, ...], str]:
-    # Nested quoted messages and forwards are context, never command input.
-    images, quotes = [], []
-    todo = [data]
-    for _ in range(32):
-        if not todo:
-            break
-        obj = todo.pop()
-        if not isinstance(obj, dict):
-            continue
-        if obj is not data and isinstance(body := obj.get("content"), str):
-            quotes.append(body[:2000])
-        files = obj.get("attachments")
-        if isinstance(files, list):
-            for file in files[:6]:
-                if (
-                    isinstance(file, dict)
-                    and str(file.get("content_type", "")).startswith("image/")
-                    and isinstance(url := file.get("url"), str)
-                    and url
-                    and len(url) <= 8192
-                ):
-                    images.append(url)
-        if isinstance(children := obj.get("msg_elements"), list):
-            todo.extend(reversed(children[:32]))
-    return tuple(dict.fromkeys(images))[:6], "\n".join(quotes)[:3000].strip()
-
-
-def decode(app_id: str, frame: dict[str, Any]) -> Message | None:
-    kind = frame.get("t")
-    if frame.get("op") != 0 or kind not in ("C2C_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE"):
-        return None
-    data = frame.get("d")
-    if not isinstance(data, dict) or not isinstance(author := data.get("author"), dict):
-        return None
-    if author.get("bot"):
-        return None
-    group = kind == "GROUP_AT_MESSAGE_CREATE"
-    gid = data.get("group_openid") if group else None
-    if group and (not isinstance(gid, str) or not gid):
-        return None
-    user = author.get("member_openid" if group else "user_openid") or author.get("id")
-    msg_id, content = data.get("id"), data.get("content", "")
-    if (
-        not isinstance(user, str)
-        or not isinstance(msg_id, str)
-        or not msg_id.strip()
-        or not isinstance(content, str)
-    ):
-        return None
-    try:
-        peer = Peer(app_id, user, gid)
-    except ValueError:
-        return None
-    images, quote = _extract(data)
-    text = content.strip()
-    pdf = _pdf_url(data)
-    if not (text or images or quote or pdf):
-        return None
-    return Message(peer, msg_id, text, images, quote, pdf)
 
 
 def _check(response: httpx.Response) -> dict:
@@ -231,7 +153,8 @@ class QQClient(AbstractAsyncContextManager):
             },
         )
 
-    async def send(self, message: Message, parts: list[Bubble]) -> None:
+    async def send(self, message: Message, parts: list[Bubble]) -> list[str]:
+        references = []
         peer = message.peer
         target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
         for seq, part in enumerate(parts, message.seq):
@@ -239,6 +162,11 @@ class QQClient(AbstractAsyncContextManager):
                 length = len(part) if isinstance(part, str) else 10
                 await asyncio.sleep(message.pause_ms / 1000 * (1 + min(1, length / 100)))
             data: dict[str, Any] = {"msg_id": message.id, "msg_seq": seq}
+            target_ref = message.reference
+            if target_ref is None and self.config.quote_replies:
+                target_ref = message.index
+            if seq == message.seq and target_ref:
+                data["message_reference"] = {"message_id": target_ref}
             if isinstance(part, Path):
                 try:
                     info = await self._upload(target, part)
@@ -249,7 +177,11 @@ class QQClient(AbstractAsyncContextManager):
                     data.update(msg_type=7, media={"file_info": info})
             else:
                 data.update(msg_type=0, content=part)
-            await self._request(target + "/messages", data)
+            result = await self._request(target + "/messages", data)
+            detail = result.get("ext_info")
+            idx = detail.get("ref_idx") if isinstance(detail, dict) else None
+            references.append(idx if isinstance(idx, str) and len(idx) <= 512 else "")
+        return references
 
     async def _download(self, url: str, limit: int) -> bytes | None:
         if url.startswith("//"):
