@@ -124,6 +124,23 @@ executable = "/usr/local/bin/bili"
 
 哔哩哔哩工具需要自行安装与 [Madoka 所用命令](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/scripts/core/biliscope) 兼容的 `bili`。支持公开视频信息、字幕、评论、站内摘要、相关视频、搜索、用户与投稿、热门及排行。仅允许固定子命令，视频号、UID 或搜索词必须出自本次提问。没有账号登录、下载音频或写入站点操作。外部程序会在临时目录中运行，请使用可信的可执行文件。临时目录和精简环境变量不能替代操作系统隔离。
 
+### QQ 管理
+
+`[management]` 默认关闭。设 `enabled = true` 并配置 `groups` 后，可在主人私聊中发送 `/a qq` 查看帮助。此处的 `groups` 是单独的管理名单，空列表表示不管理任何群。管理命令不交给模型。
+
+| 接在 `/a qq` 后的命令 | 功能 |
+| --- | --- |
+| `contacts`、`groups`、`events`，可附页码 | 查看本应用收到的用户、群关系和事件，包含添加、移除和主动推送开关变化。没有历史联系人全量导入 |
+| `user 用户ID`、`group 群ID`、`bot 群ID` | 向 QQ 查询用户、群资料和机器人在群内的角色及接收设置 |
+| `members 群ID [页码] [段号]`、`member 群ID 成员ID` | 按游标分页查询群成员，单段最多 6 人。查询具体成员可查看角色和入群时间 |
+| `requests [页码]`、`resolve 请求ID` | 列出、办结访客登记的请求 |
+| `send user 用户ID 正文`、`send group 群ID 正文` | 只向 `send_users` 或 `send_groups` 明确列出的目标主动发文字，需平台授权。群还必须在管理名单中 |
+| `sent`、`recall 消息ID` | 列出或撤回本应用两分钟内有本地发送记录的机器人消息。不会撤回其他成员的消息 |
+
+`owner_alerts` 仅可填入 `[access].owners` 中的用户。默认为空。配置后会尝试主动通知关系变化和访客请求，发送前检查推送开关。`first_contact = true` 可单独开启首次私聊提示，默认只显示 OpenID。`preview_chars` 可加入最多 60 字私聊预览，启用前请告知聊天对象。命令内容不进入预览。
+
+`requests = true` 允许访客在已准入的私聊或纳管群发送 `/a request 内容`，把文字和当前聊天标识提交给主人。最长 240 字，24 小时内最多 3 条，相同文字去重。事件和请求默认保留 30 天，关系状态会保留用于判断拒收。QQ 管理接口还受 [官方平台权限和频控](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 约束。
+
 ### 智能气泡
 
 默认 `smart` 在较长的回答里按句意拆分，`short` 偏好一条一句，`plain` 只遵循显式分段和长度限制。用户选择按 AppID、群和发送者保存。`[chat].bubble_style` 设置默认模式，`short_bubble_users` 可列出默认使用短句的 OpenID，`bubble_delay_ms` 控制多条消息之间的基础等待时间，0 表示立即发送。

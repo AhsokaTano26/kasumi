@@ -55,6 +55,17 @@ max_pending = 6 # 每位主人最多同时保留的未结束任务组
 keep_days = 7
 poll_seconds = 5
 
+[management]
+enabled = false
+groups = [] # 可查询、管理的群 OpenID，空名单不管理任何群
+owner_alerts = [] # 必须是 owners 的子集，需主动消息权限
+send_users = [] # 主人可通过 /a qq send 主动发送的目标用户
+send_groups = [] # 必须是本段 groups 的子集
+first_contact = false
+preview_chars = 0 # 首次私聊通知携带的正文长度，默认不带
+requests = false # 是否允许访客用 /a request 登记请求
+keep_days = 30
+
 [tools]
 max_rounds = 4
 max_calls = 6

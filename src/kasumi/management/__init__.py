@@ -1,0 +1,252 @@
+"""Owner-only QQ operations. No message text is passed to the model here."""
+
+import asyncio
+import logging
+import time
+
+import httpx
+
+from kasumi.channels.qq import QQClient, QQError
+from kasumi.config import Settings
+from kasumi.core.conversation import Message, Peer
+from kasumi.core.sessions import Store
+from kasumi.management.records import Records, short, valid
+
+log = logging.getLogger(__name__)
+
+HELP = """仅主人私聊 · /a qq 后接以下操作
+groups、contacts、events、sent [页码]
+user 用户ID、group 群ID、bot 群ID
+members 群ID [页码] [段号]、member 群ID 成员ID
+send user或group 目标ID 内容、recall 消息ID
+requests [页码]、resolve 请求ID"""
+
+EVENTS = {
+    "FRIEND_ADD": ("添加好友", True),
+    "FRIEND_DEL": ("删除好友", False),
+    "C2C_MSG_REJECT": ("关闭私聊推送", False),
+    "C2C_MSG_RECEIVE": ("开启私聊推送", True),
+    "GROUP_ADD_ROBOT": ("机器人入群", True),
+    "GROUP_DEL_ROBOT": ("机器人退群", False),
+    "GROUP_MSG_REJECT": ("关闭群推送", False),
+    "GROUP_MSG_RECEIVE": ("开启群推送", True),
+}
+
+
+def number(text: str, maximum: int = 1000) -> int:
+    if text and (not text.isdecimal() or len(text) > 5 or not 1 <= int(text) <= maximum):
+        raise ValueError("无效页码。")
+    return int(text or 1)
+
+
+class Console:
+    def __init__(self, cfg: Settings, store: Store, api: QQClient):
+        self.cfg, self.api, self.opts = cfg, api, cfg.management
+        self.bot = cfg.qq.app_id
+        self.records = Records(store.db, self.bot)
+        self.tasks: set[asyncio.Task] = set()
+        self.cursors: dict[tuple[str, int], str] = {}
+        self.next_cleanup = 0
+        self.members = False
+        api.may_push = self.records.may_push
+        if self.opts.enabled:
+            api.on_sent = self.sent
+            self.cleanup()
+
+    def cleanup(self):
+        if time.monotonic() >= self.next_cleanup:
+            self.records.purge(self.opts.keep_days)
+            self.next_cleanup = time.monotonic() + 3600
+
+    def managed(self, group: str) -> bool:
+        return valid(group) and group in self.opts.groups
+
+    def sent(self, peer: Peer, mid: str):
+        if not peer.group or self.managed(peer.group):
+            self.records.note_sent(peer, mid)
+
+    def event(self, frame: dict):
+        kind = frame.get("t")
+        data = frame.get("d")
+        if not self.opts.enabled or not isinstance(data, dict) or not isinstance(kind, str):
+            return
+        self.cleanup()
+        if kind not in EVENTS:
+            return
+        group = kind.startswith("GROUP_")
+        oid = data.get("group_openid" if group else "openid")
+        if (
+            not valid(oid)
+            or (group and not self.managed(oid))
+            or (not group and oid in self.cfg.access.ignored_users)
+        ):
+            return
+        stamp = data.get("timestamp")
+        if type(stamp) is not int or not 0 <= stamp < 2**63:
+            return
+        label, allowed = EVENTS[kind]
+        if not self.records.update("group" if group else "user", oid, allowed, stamp):
+            return
+        actor = data.get("op_member_openid")
+        body = f"{label} · {oid}" + (f" · 操作人 {actor}" if group and valid(actor) else "")
+        if self.records.event(f"{kind}:{oid}:{stamp}", body):
+            self.alert(body)
+
+    def observe(self, msg: Message, is_command: bool):
+        if not self.opts.enabled or msg.peer.bot != self.bot:
+            return
+        self.cleanup()
+        peer = msg.peer
+        if peer.group and not self.managed(peer.group):
+            return
+        first = self.records.first(peer)
+        if first and self.opts.first_contact and not peer.group and not peer.owner(self.cfg.access):
+            body = f"首次私聊 · {peer.user}"
+            self.records.event(f"first:{peer.key}:{msg.id}", body)
+            if not is_command and self.opts.preview_chars:
+                body += "\n" + short(msg.text, self.opts.preview_chars)
+            self.alert(body)
+
+    def alert(self, text: str):
+        for user in set(self.opts.owner_alerts):
+            peer = Peer(self.bot, user)
+            if (
+                peer.owner(self.cfg.access)
+                and peer.allowed(self.cfg.access)
+                and self.records.may_push(peer)
+                and len(self.tasks) < 32
+            ):
+                task = asyncio.create_task(self._alert(peer, text))
+                self.tasks.add(task)
+                task.add_done_callback(self.tasks.discard)
+
+    async def _alert(self, peer: Peer, text: str):
+        try:
+            await self.api.push(peer, text[:900])
+        except Exception as error:
+            log.warning("管理通知未确认 %s", type(error).__name__)
+
+    def request(self, msg: Message, arg: str) -> str:
+        if not self.opts.requests or (msg.peer.group and not self.managed(msg.peer.group)):
+            return "当前聊天未开启请求登记。"
+        tid = self.records.ticket(msg.peer, short(arg, 241))
+        self.alert(f"新请求 {tid} · {msg.peer.key}\n{short(arg, 240)}")
+        return f"已登记请求 {tid}，主人可查看。"
+
+    async def handle(self, msg: Message, name: str, arg: str):
+        if not self.opts.enabled:
+            reply = "未开启 QQ 管理。"
+        elif msg.peer.bot != self.bot or not msg.peer.allowed(self.cfg.access):
+            return
+        elif name != "request" and not msg.peer.owner(self.cfg.access):
+            reply = "管理命令仅限主人私聊。"
+        else:
+            try:
+                async with asyncio.timeout(25):
+                    reply = self.request(msg, arg) if name == "request" else await self.execute(arg)
+            except ValueError as error:
+                reply = str(error)
+            except (httpx.HTTPError, QQError, TimeoutError) as error:
+                log.warning("QQ 管理请求失败 %s", type(error).__name__)
+                reply = "未确认操作结果。请检查机器人权限、目标状态和平台记录，避免重复提交。"
+        await self.api.send(msg, [reply[:1250]])
+
+    async def execute(self, arg: str) -> str:
+        key, _, params = arg.partition(" ")
+        params = params.strip()
+        first, _, rest = params.partition(" ")
+        rest = rest.strip()
+        if not key or key == "help":
+            return HELP
+        if key in {"groups", "contacts", "events", "sent"}:
+            return self.records.recent(key, number(params))
+        if key == "requests":
+            return self.records.tickets(number(params))
+        if key == "resolve":
+            return "已处理。" if self.records.resolve(params) else "没有该待处理请求。"
+        if key == "send":
+            return await self.send(first, rest)
+        if key == "recall":
+            route = self.records.take_message(params)
+            if not route or (route[0] == "group" and not self.managed(route[1])):
+                return "没有撤回权限或消息已过期。"
+            await self.api.recall(*route, params)
+            return "已撤回。"
+        if key == "user" and valid(params) and params not in self.cfg.access.ignored_users:
+            result = await self.api.user_info(params)
+            return f"{params} · {short(result.get('username'))} · 主动消息 {result.get('allow_proactive_msg') is True}"
+        if key not in {"group", "member", "members", "bot"} or not self.managed(first):
+            return "操作无效或没有权限，请用 /a qq 查看。"
+        if key == "member":
+            if not valid(rest):
+                return "没有权限查询此成员。"
+            result = await self.api.member(first, rest)
+            return f"{rest} · {short(result.get('username'))} · {short(result.get('member_role'))} · {short(result.get('joined_at'))}"
+        if key == "members":
+            page_arg, _, part = rest.partition(" ")
+            page = number(page_arg)
+            segment = number(part, 5)
+            if page == 1:
+                self.cursors = {k: v for k, v in self.cursors.items() if k[0] != first}
+            start = max((n for g, n in self.cursors if g == first and n <= page), default=1)
+            if page - start > 4:
+                return "请按页查询，避免短时间大量请求。"
+            cursor = self.cursors.get((first, start), "")
+            for i in range(start, page + 1):
+                result = await self.api.members(first, cursor)
+                cursor = short(result.get("next_cursor"), 2048)
+                if cursor:
+                    self.cursors[first, i + 1] = cursor
+                if i != page and not cursor:
+                    return "已到末页。"
+            entries = result.get("members")
+            if not isinstance(entries, list):
+                raise QQError("无效列表")
+            labels = [
+                f"{short(member.get('username'), 28)} · {member['member_openid']}"
+                for member in entries[:30]
+                if isinstance(member, dict) and valid(member.get("member_openid"))
+            ]
+            pages = max(1, (len(labels) + 5) // 6)
+            return (
+                f"第 {page} 页 · 第 {segment}/{pages} 段"
+                + (" · 还有下一页" if cursor else "")
+                + "\n"
+                + "\n".join(labels[(segment - 1) * 6 : segment * 6])
+            )
+        result = await self.api.group_info(first, state=key == "bot")
+        if key == "bot":
+            return f"{first} · {short(result.get('member_role'))} · {short(result.get('recv_msg_setting'))}"
+        count = result.get("group_member_num")
+        return f"{short(result.get('group_name'))} · {count if type(count) is int else '未知'} 人\n{short(result.get('group_finger_memo'))}"
+
+    async def send(self, kind: str, params: str) -> str:
+        ident, _, body = params.partition(" ")
+        if not valid(ident) or not body.strip() or len(body) > 900:
+            return "用法 /a qq send user或group 目标ID 文字，限 900 字。"
+        if (
+            kind == "user"
+            and ident in self.opts.send_users
+            and ident not in self.cfg.access.ignored_users
+        ):
+            peer = Peer(self.bot, ident)
+        elif kind == "group" and ident in self.opts.send_groups and self.managed(ident):
+            peer = Peer(self.bot, "bot", ident)
+        else:
+            return "没有该目标的主动消息权限。"
+        if not self.records.may_push(peer):
+            return "目标已拒绝主动推送或已解除关系。"
+        msg_id = await self.api.push(peer, body)
+        return f"已发送 {msg_id}"
+
+    def clear(self, peer: Peer):
+        self.records.clear(peer)
+
+    async def drain(self):
+        if self.tasks:
+            await asyncio.gather(*list(self.tasks), return_exceptions=True)
+
+    async def close(self):
+        for task in self.tasks:
+            task.cancel()
+        await self.drain()

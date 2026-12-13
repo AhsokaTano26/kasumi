@@ -201,6 +201,24 @@ class Tools(Options):
     timeout_seconds: int = Field(10, ge=1, le=60)
 
 
+class Management(Options):
+    enabled: bool = False
+    groups: list[OpenID] = []
+    owner_alerts: list[OpenID] = []
+    send_groups: list[OpenID] = []
+    send_users: list[OpenID] = []
+    first_contact: bool = False
+    preview_chars: int = Field(0, ge=0, le=60)
+    requests: bool = False
+    keep_days: int = Field(30, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def check_scope(self) -> Self:
+        if set(self.send_groups) - set(self.groups):
+            raise ValueError("主动消息目标群必须包含在 management.groups 中")
+        return self
+
+
 class Settings(Options):
     home: Path = Path.home() / ".kasumi"
     state_dir: Path | None = None
@@ -211,6 +229,13 @@ class Settings(Options):
     memory: Memory = Memory()
     background: Background = Background()
     tools: Tools = Tools()
+    management: Management = Management()
+
+    @model_validator(mode="after")
+    def validate_owners(self) -> Self:
+        if set(self.management.owner_alerts) - set(self.access.owners):
+            raise ValueError("管理通知目标必须包含在 access.owners 中")
+        return self
 
     @property
     def database(self) -> Path:

@@ -18,6 +18,8 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a queue 问题  排在当前任务后
 /a model · /a model switch 模型名
 /a id  查看当前 OpenID
+/a qq  管理帮助（主人私聊）
+/a request 内容  向主人登记请求（需开启）
 /a remember 内容 · /a memory [关键词] · /a forget 编号  私聊笔记
 /a bubbles [smart|short|plain|reset]  设置气泡
 /a clear  查看清除历史的方法
@@ -25,6 +27,8 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 
 _COMMANDS = {
     "help",
+    "qq",
+    "request",
     "id",
     "ls",
     "last",

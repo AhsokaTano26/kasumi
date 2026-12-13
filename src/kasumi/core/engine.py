@@ -7,7 +7,7 @@ import time
 from collections import deque
 from collections.abc import Coroutine
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
@@ -20,6 +20,9 @@ from kasumi.core.sessions import Store
 from kasumi.core.workers import Workers
 from kasumi.runtime import Backend, ModelError, Request
 from kasumi.tools import Toolbox
+
+if TYPE_CHECKING:
+    from kasumi.management import Console
 
 log = logging.getLogger(__name__)
 
@@ -89,8 +92,16 @@ def merge(first: Message, last: Message) -> Message:
 
 
 class Engine:
-    def __init__(self, config: Settings, store: Store, model: Backend, channel: Channel):
+    def __init__(
+        self,
+        config: Settings,
+        store: Store,
+        model: Backend,
+        channel: Channel,
+        admin: "Console | None" = None,
+    ):
         self.config, self.store, self.model, self.channel = config, store, model, channel
+        self.admin = admin
         self.groups = GroupContext(config.chat)
         self.workers = Workers(config, store, model, channel, self._busy)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
@@ -136,6 +147,8 @@ class Engine:
         for task in self.tasks:
             task.cancel()
         await self.drain()
+        if self.admin:
+            await self.admin.close()
 
     def _within_rate(self, peer: Peer) -> bool:
         now = time.monotonic()
@@ -167,6 +180,8 @@ class Engine:
         stop_only = command == ("stop", "") and not message.has_media
         if not stop_only and not self._within_rate(peer):
             return
+        if self.admin:
+            self.admin.observe(message, command is not None)
         if len(message.text) > self.config.chat.input_chars:
             self._notice(message, "消息太长了，请分段发送。")
         elif command:
@@ -311,6 +326,11 @@ class Engine:
         peer = message.peer
         key = peer.key
         match name:
+            case "qq" | "request":
+                if self.admin:
+                    self._spawn(self.admin.handle(message, name, arg))
+                    return
+                reply = "请在 QQ 内使用管理命令。"
             case "help":
                 reply = HELP
             case "id":
@@ -360,6 +380,8 @@ class Engine:
                     self.workers.stop(peer)
                     self.store.clear(key)
                     self.groups.clear(peer)
+                    if self.admin:
+                        self.admin.clear(peer)
                     reply = "已清除本聊天中的会话、摘要、任务记录、私聊笔记和模型选择。"
                 else:
                     reply = "发送 /a clear confirm 会删除本聊天的会话、摘要、任务记录、私聊笔记和模型选择。"

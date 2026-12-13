@@ -15,6 +15,7 @@ from kasumi.core.conversation import Message
 
 log = logging.getLogger(__name__)
 GROUP_AND_C2C_EVENT = 1 << 25
+GROUP_MEMBER_EVENT = 1 << 24
 LOGIN_TIMEOUT = 20
 
 
@@ -27,8 +28,17 @@ def heartbeat_seconds(hello: object) -> float:
 
 
 class Gateway:
-    def __init__(self, api: QQClient, on_message: Callable[[Message], None]):
+    def __init__(
+        self,
+        api: QQClient,
+        on_message: Callable[[Message], None],
+        *,
+        on_event: Callable[[dict], None] | None = None,
+        members: bool = False,
+    ):
         self.api, self.on_message = api, on_message
+        self.on_event = on_event
+        self.intents = GROUP_AND_C2C_EVENT | (GROUP_MEMBER_EVENT if members else 0)
         self.session: str | None = None
         self.seq: int | None = None
         self.ready = False
@@ -41,7 +51,7 @@ class Gateway:
             "op": 2,
             "d": {
                 **credentials,
-                "intents": GROUP_AND_C2C_EVENT,
+                "intents": self.intents,
                 "shard": [0, 1],
                 "properties": {"$browser": "kasumi", "$device": "kasumi"},
             },
@@ -62,6 +72,8 @@ class Gateway:
             self.api.config.app_id, frame, full_groups=self.api.config.full_groups
         ):
             self.on_message(message)
+        elif self.on_event:
+            self.on_event(frame)
         if isinstance(frame.get("s"), int):
             self.seq = frame["s"]
 

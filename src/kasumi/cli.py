@@ -19,6 +19,7 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
     from kasumi.channels.gateway import Gateway
     from kasumi.channels.qq import QQClient
     from kasumi.channels.terminal import Terminal
+    from kasumi.management import Console
     from kasumi.runtime.openai import Runtime
 
     opts = settings.chat
@@ -38,14 +39,17 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                     await engine.close()
             else:
                 async with QQClient(settings.qq) as api:
-                    engine = Engine(settings, store, model, api)
+                    console = Console(settings, store, api)
+                    engine = Engine(settings, store, model, api, console)
                     loop = asyncio.get_running_loop()
                     task = asyncio.current_task()
                     if task and sys.platform != "win32":
                         loop.add_signal_handler(signal.SIGTERM, task.cancel)
                     try:
                         engine.start(settings.qq.app_id)
-                        await Gateway(api, engine.submit).run()
+                        await Gateway(
+                            api, engine.submit, on_event=console.event, members=console.members
+                        ).run()
                     finally:
                         await engine.close()
     return 0

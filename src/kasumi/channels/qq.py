@@ -4,10 +4,11 @@ import asyncio
 import base64
 import logging
 import time
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
@@ -65,6 +66,8 @@ class QQClient(AbstractAsyncContextManager):
         self._token = ""
         self._expires = 0.0
         self._lock = asyncio.Lock()
+        self.on_sent: Callable[[Peer, str], None] | None = None
+        self.may_push: Callable[[Peer], bool] | None = None
 
     async def __aexit__(self, *exc):
         await self.http.aclose()
@@ -100,16 +103,18 @@ class QQClient(AbstractAsyncContextManager):
                 self._expires = time.monotonic() + lifetime - min(60, lifetime / 10)
             return self._token
 
-    async def _request(self, path: str, data: dict | None = None) -> dict:
+    async def _request(self, path: str, data: dict | None = None, *, delete: bool = False) -> dict:
         for attempt in range(2):
             token = await self.token()
             resp = await self.http.request(
-                "GET" if data is None else "POST",
+                "DELETE" if delete else "GET" if data is None else "POST",
                 API + path,
                 json=data,
                 headers={"Authorization": f"QQBot {token}", "X-Union-Appid": self.config.app_id},
             )
             try:
+                if delete and resp.is_success and not resp.content:
+                    return {}
                 return _check(resp)
             except InvalidToken:
                 self.invalidate(token)
@@ -162,11 +167,45 @@ class QQClient(AbstractAsyncContextManager):
             },
         )
 
-    async def push(self, peer: Peer, text: str) -> None:
+    async def user_info(self, user: str) -> dict:
+        return await self._request(f"/v2/users/{user}/info")
+
+    async def group_info(self, group: str, *, state: bool = False) -> dict:
+        return await self._request(f"/v2/groups/{group}/" + ("bot_state" if state else "info"))
+
+    async def member(self, group: str, user: str) -> dict:
+        return await self._request(f"/v2/groups/{group}/members/{user}")
+
+    async def members(self, group: str, cursor: str = "") -> dict:
+        return await self._request(f"/v2/groups/{group}/members?" + urlencode({"cursor": cursor}))
+
+    async def recall(self, kind: str, ident: str, msg_id: str) -> None:
+        path = "groups" if kind == "group" else "users"
+        await self._request(f"/v2/{path}/{ident}/messages/" + quote(msg_id, safe=""), delete=True)
+
+    def _record(self, peer: Peer, result: dict) -> str:
+        mid = result.get("id")
+        if not isinstance(mid, str) or not 0 < len(mid) <= 512:
+            return ""
+        if self.on_sent:
+            self.on_sent(peer, mid)
+        return mid
+
+    async def push(self, peer: Peer, text: str) -> str:
         if peer.bot != self.config.app_id:
             raise QQError("无法跨应用发送消息")
+        if self.may_push and not self.may_push(peer):
+            raise QQError("目标已拒绝机器人主动消息")
+        if not peer.group:
+            info = await self.user_info(peer.user)
+            if info.get("allow_proactive_msg") is not True or (
+                self.may_push and not self.may_push(peer)
+            ):
+                raise QQError("目标没有开启机器人主动消息")
         target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
-        await self._request(target + "/messages", {"msg_type": 0, "content": text})
+        return self._record(
+            peer, await self._request(target + "/messages", {"msg_type": 0, "content": text})
+        )
 
     async def send(self, message: Message, parts: list[Bubble]) -> list[str]:
         references = []
@@ -193,6 +232,7 @@ class QQClient(AbstractAsyncContextManager):
             else:
                 data.update(msg_type=0, content=part)
             result = await self._request(target + "/messages", data)
+            self._record(peer, result)
             detail = result.get("ext_info")
             idx = detail.get("ref_idx") if isinstance(detail, dict) else None
             references.append(idx if isinstance(idx, str) and len(idx) <= 512 else "")
