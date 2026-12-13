@@ -51,8 +51,8 @@ uv run kasumi chat
 | --- | --- |
 | `/a` 或 `/a help` | 列出帮助 |
 | `/a id` | 显示当前的用户 OpenID 和群 OpenID |
-| `/a ls` | 列出当前聊天最新创建的 10 个会话，星号标出主会话 |
-| `/a 2` 或 `/a <会话ID>` | 按列表序号、完整 ID 或至少 8 位的唯一前缀切换 |
+| `/a ls` | 按更新时间列出最近 12 个会话，显示固定编号、模型、轮数和标题，星号标出主会话 |
+| `/a #2`、`/a 2`、`/a <会话ID>` | 依次按固定编号、当前列表位置或会话 ID 切换。ID 可用至少 8 位的唯一前缀 |
 | `/a new [问题]` | 开新会话，可直接提问 |
 | `/a status` | 查看运行阶段、问题摘要、耗时、模型和排队数 |
 | `/a jobs`、`/a bg` | 查看会话任务、最近 6 次结束记录和本人最近 12 个独立任务组 |
@@ -65,7 +65,8 @@ uv run kasumi chat
 | `/a takeover 问题` | 新分支接管主线，旧任务继续，结束后同步摘要 |
 | `/a queue 问题` | 明确排在当前会话后面 |
 | `/a last` | 重新显示当前会话最后一条保留的回答，可用于取回旧分支结果 |
-| `/a model`、`/a model switch 名称` | 查看或切换当前聊天允许的模型 |
+| `/a model`、`/a model switch 名称` | 查看或切换当前会话的模型。新会话继承模型，切回旧会话恢复其选择 |
+| `/a model remote [页码]` | 主人私聊和终端可查询[服务端模型列表](https://developers.openai.com/api/reference/resources/models/methods/list)，不会放宽本地模型白名单 |
 | `/a bubbles [smart 或 short 或 plain 或 reset]` | 查看或切换当前聊天的分段方式，reset 恢复配置默认值 |
 | `/a remember 内容` | 私聊保存一条跨会话笔记，最多 320 字符、100 条 |
 | `/a memory [关键词]` | 列出或搜索笔记。用 `/a memory page 2` 翻页 |

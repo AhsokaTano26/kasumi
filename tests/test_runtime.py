@@ -241,3 +241,23 @@ def test_branch_context_is_unprivileged_and_precedes_question(encode):
         {"role": "user", "content": "问题"},
     ]
     assert "分支消息" not in prompt.instructions and prompt.history == [("上次", "回答")]
+
+
+async def test_model_discovery_authorized_endpoint_excludes_malformed_names():
+    async def endpoint(req):
+        assert req.method == "GET" and req.url.path == "/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"id": name, "object": "model", "created": 0, "owned_by": "test"}
+                    for name in ("new-model", "b", "b", "https://bad?hidden")
+                ],
+            },
+        )
+
+    async with ai.Runtime(
+        OpenAI(api_key="local"), transport=httpx.MockTransport(endpoint)
+    ) as client:
+        assert await client.list_models() == ["b", "new-model"]

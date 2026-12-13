@@ -17,6 +17,8 @@ class Session(NamedTuple):
     id: str
     turns: int
     title: str
+    serial: int
+    model: str | None
 
 
 type History = list[tuple[str, str]]
@@ -38,6 +40,16 @@ class Store:
                 turns INTEGER NOT NULL, history TEXT NOT NULL, title TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS by_peer ON sessions(peer);
+            CREATE TABLE IF NOT EXISTS session_meta(
+                id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                peer TEXT NOT NULL, serial INTEGER NOT NULL, model TEXT, updated INTEGER NOT NULL,
+                UNIQUE(peer,serial)
+            );
+            CREATE INDEX IF NOT EXISTS recent_sessions ON session_meta(peer,updated);
+            INSERT OR IGNORE INTO session_meta
+            SELECT s.id,s.peer,ROW_NUMBER() OVER(PARTITION BY s.peer ORDER BY s.rowid),c.model,s.rowid
+            FROM sessions s LEFT JOIN chats c ON c.peer=s.peer
+            WHERE NOT EXISTS (SELECT 1 FROM session_meta m WHERE m.id=s.id);
             CREATE TABLE IF NOT EXISTS received (
                 peer TEXT NOT NULL, msg_id TEXT NOT NULL, ts INTEGER NOT NULL,
                 PRIMARY KEY(peer,msg_id)
@@ -87,8 +99,13 @@ class Store:
         row = self.db.execute("SELECT active FROM chats WHERE peer=?", (peer,)).fetchone()
         return row[0] if row and row[0] else self.start(peer)
 
-    def model(self, peer: str) -> str | None:
-        row = self.db.execute("SELECT model FROM chats WHERE peer=?", (peer,)).fetchone()
+    def model(self, peer: str, sid: str | None = None) -> str | None:
+        if sid:
+            row = self.db.execute(
+                "SELECT model FROM session_meta WHERE peer=? AND id=?", (peer, sid)
+            ).fetchone()
+        else:
+            row = self.db.execute("SELECT model FROM chats WHERE peer=?", (peer,)).fetchone()
         return row[0] if row else None
 
     def set_model(self, peer: str, model: str | None) -> None:
@@ -98,12 +115,16 @@ class Store:
                 "DO UPDATE SET model=excluded.model",
                 (peer, model),
             )
+            self.db.execute(
+                "UPDATE session_meta SET model=? WHERE peer=? AND id=(SELECT active FROM chats WHERE peer=?)",
+                (model, peer, peer),
+            )
 
     def _activate(self, peer: str, sid: str) -> None:
         self.db.execute(
-            "INSERT INTO chats(peer,active) VALUES (?,?) ON CONFLICT(peer) "
-            "DO UPDATE SET active=excluded.active",
-            (peer, sid),
+            "INSERT INTO chats(peer,active,model) VALUES (?,?,?) ON CONFLICT(peer) "
+            "DO UPDATE SET active=excluded.active,model=excluded.model",
+            (peer, sid, self.model(peer, sid)),
         )
 
     def start(self, peer: str, parent: str | None = None, *, promote: bool = True) -> str:
@@ -125,18 +146,31 @@ class Store:
                     )
             else:
                 self.db.execute("INSERT INTO sessions VALUES (?,?,0,'[]','')", (sid, peer))
+            self.db.execute(
+                "INSERT INTO session_meta SELECT ?,?,COALESCE(MAX(serial),0)+1,?,? FROM session_meta WHERE peer=?",
+                (sid, peer, self.model(peer, parent), time.time_ns(), peer),
+            )
             if promote:
                 self._activate(peer, sid)
         return sid
 
     def recent(self, peer: str) -> list[Session]:
         rows = self.db.execute(
-            "SELECT id,turns,title FROM sessions WHERE peer=? ORDER BY rowid DESC LIMIT 10", (peer,)
+            "SELECT s.id,s.turns,s.title,m.serial,m.model FROM sessions s JOIN session_meta m USING(id) "
+            "WHERE m.peer=? ORDER BY m.updated DESC,s.rowid DESC LIMIT 12",
+            (peer,),
         )
         return [Session(*row) for row in rows]
 
     def switch(self, peer: str, token: str) -> bool:
-        if token.isdecimal() and len(token) < 8:
+        if token.startswith("#") and token[1:].isdecimal() and len(token) <= 10:
+            match = self.db.execute(
+                "SELECT id FROM session_meta WHERE peer=? AND serial=?", (peer, int(token[1:]))
+            ).fetchone()
+            if not match:
+                return False
+            sid = match[0]
+        elif token.isdecimal() and len(token) < 8:
             recent = self.recent(peer)
             if not 1 <= int(token) <= len(recent):
                 return False
@@ -196,11 +230,12 @@ class Store:
         title = " ".join(question.split())[:24] if history else ""
         with self.db:
             result = self.db.execute(
-                "UPDATE sessions SET turns=turns+1,history=?,title=? WHERE peer=? AND id=?",
+                "UPDATE sessions SET turns=turns+1,history=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE peer=? AND id=?",
                 (json.dumps(history, ensure_ascii=False), title, peer, sid),
             )
             if not result.rowcount:
                 raise ValueError("会话不存在")
+            self.db.execute("UPDATE session_meta SET updated=? WHERE id=?", (time.time_ns(), sid))
             self.memory.compact(
                 peer,
                 sid,

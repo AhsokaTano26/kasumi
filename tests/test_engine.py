@@ -604,3 +604,39 @@ async def test_bubble_preference_survives_session_change_and_is_peer_scoped(tmp_
         z = send("你好呀！晚上好。")
         await app.drain()
         assert len(chat.answer(z)) == 1
+
+
+async def test_fixed_session_shortcuts_and_owner_model_discovery(tmp_path):
+    async with running(
+        tmp_path, access=Access(owners=["alice"]), openai=OpenAI(model="a", models=["b"])
+    ) as (send, app, model, chat, store):
+        requests = []
+
+        async def remote():
+            requests.append(True)
+            return ["a", "b", "not-allowed"]
+
+        model.list_models = remote
+        send("一首歌")
+        await app.drain()
+        send("/a new")
+        send("/a model switch b")
+        send("另一首歌")
+        await app.drain()
+        ls = send("/a ls")
+        send("/a #1")
+        send("再来")
+        guest = send("/a model remote", BOB)
+        remote_id = send("/a model remote")
+        await app.drain()
+        assert "#1" in chat.answer(ls)[0] and "#2" in chat.answer(ls)[0]
+        assert (
+            requests == [True]
+            and "not-allowed" in chat.answer(remote_id)[0]
+            and "not-allowed" not in chat.answer(guest)[0]
+        )
+        assert model.prompts[-1].model == "a"
+        send("/a #2")
+        send("重复")
+        await app.drain()
+        assert model.prompts[-1].model == "b"

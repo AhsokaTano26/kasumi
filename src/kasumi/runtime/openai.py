@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from contextlib import AbstractAsyncContextManager
 
 import httpx
@@ -98,6 +99,28 @@ class Runtime(AbstractAsyncContextManager):
 
     async def __aexit__(self, *exc):
         await self.client.close()
+
+    async def list_models(self) -> list[str]:
+        try:
+            async with asyncio.timeout(min(10, self.config.timeout_seconds)):
+                page = await self.client.models.list()
+                return sorted(
+                    {
+                        item.id
+                        for item in page.data
+                        if isinstance(item.id, str)
+                        and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,160}", item.id)
+                    }
+                )
+        except (
+            openai.OpenAIError,
+            httpx.HTTPError,
+            TimeoutError,
+            TypeError,
+            AttributeError,
+            ValueError,
+        ):
+            raise ModelError("暂时无法获取服务端模型列表，请用 /a model 查看本地配置。") from None
 
     async def _complete(self, request: Request, limit: int, *, route: bool = False) -> str:
         loop = Calls(request)

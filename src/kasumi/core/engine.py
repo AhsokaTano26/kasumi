@@ -293,10 +293,30 @@ class Engine:
             if job.peer == peer:
                 self._cancel(job)
 
-    def _model(self, peer: Peer) -> str:
+    def _model(self, peer: Peer, sid: str | None = None) -> str:
+        return self._effective(self.store.model(peer.key, sid))
+
+    def _effective(self, selected: str | None) -> str:
         cfg = self.config.openai
-        selected = self.store.model(peer.key)
         return selected if selected in cfg.available_models else cfg.model
+
+    async def _remote_models(self, message: Message, arg: str):
+        page = arg.removeprefix("remote").strip() or "1"
+        if not message.peer.owner(self.config.access):
+            reply = "服务端模型列表仅限主人私聊和本地终端查询。"
+        elif not page.isdecimal() or len(page) > 4 or int(page) < 1:
+            reply = "用法 /a model remote [页码]"
+        else:
+            try:
+                models = await self.model.list_models()
+                start = (int(page) - 1) * 7
+                reply = f"服务端模型 · 共 {len(models)} 个 · 第 {page} 页\n" + "\n".join(
+                    models[start : start + 7]
+                )
+                reply += "\n仅可切换 /a model 中已配置的模型。"
+            except ModelError as error:
+                reply = str(error)
+        await self._send_text(message, reply)
 
     def _model_command(self, peer: Peer, arg: str) -> str:
         choices = self.config.openai.available_models
@@ -373,7 +393,7 @@ class Engine:
             case "ls":
                 active = self.store.active(key)
                 reply = "\n".join(
-                    f"{'*' if s.id == active else ' '}{i}. {s.id} · {s.turns} 轮 {s.title}"
+                    f"{'*' if s.id == active else ' '}{i}. #{s.serial} {s.id} · {self._effective(s.model)[:36]} · {s.turns} 轮 {s.title}"
                     for i, s in enumerate(self.store.recent(key), 1)
                 )
             case "last":
@@ -383,6 +403,9 @@ class Engine:
                     return
                 reply = "当前会话没有可以重发的回答。"
             case "model":
+                if arg == "remote" or arg.startswith("remote "):
+                    self._spawn(self._remote_models(message, arg))
+                    return
                 reply = self._model_command(peer, arg)
             case "bubbles":
                 if arg and arg not in ("short", "smart", "plain", "reset"):
@@ -535,7 +558,7 @@ class Engine:
                 job.delivering = False
                 job.started = time.monotonic()
                 job.used = 0
-                job.model = self._model(job.peer)
+                job.model = self._model(job.peer, job.sid)
                 if job.report_to and not job.silent and self.config.openai.side_model:
                     job.model = self.config.openai.side_model
                 job.stage = "等待推理名额"

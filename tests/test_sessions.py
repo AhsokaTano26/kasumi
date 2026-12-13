@@ -128,3 +128,31 @@ def test_disabled_history_does_not_retain_branch_answers(tmp_path):
         s.save("a", side, "question", "answer", notify=(parent, "private"))
         assert s.notes("a", parent) == (0, [])
         assert s.db.execute("SELECT count(*) FROM handoffs").fetchone()[0] == 0
+
+
+def test_stable_short_ids_and_models_survive_reordering_and_legacy_migration(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "old.sqlite3"
+    with closing(sqlite3.connect(db)) as old:
+        old.executescript("""
+        CREATE TABLE chats(peer TEXT PRIMARY KEY,active TEXT,model TEXT);
+        CREATE TABLE sessions(id TEXT PRIMARY KEY,peer TEXT NOT NULL,turns INTEGER NOT NULL,history TEXT NOT NULL,title TEXT NOT NULL);
+        INSERT INTO chats VALUES ('owner','0123456789abcdef','small');
+        INSERT INTO sessions VALUES ('0123456789abcdef','owner',1,'[["hello","world"]]','hello');
+        """)
+    with closing(sessions.Store(db, 10, 1000)) as state:
+        first = state.active("owner")
+        assert state.recent("owner")[0].serial == 1
+        second = state.start("owner")
+        assert state.model("owner") == "small"
+        state.set_model("owner", "large")
+        state.save("owner", first, "new", "newer")
+        assert state.recent("owner")[0].title == "hello"
+        assert state.recent("owner")[0].id == first
+        assert state.switch("owner", "#1") and state.model("owner") == "small"
+        assert not state.switch("someone", "#2")
+    with closing(sessions.Store(db, 10, 1000)) as state:
+        assert state.switch("owner", "#2") and state.active("owner") == second
+        assert state.model("owner") == "large"
+        assert state.switch("owner", first[:8]) and state.model("owner") == "small"
