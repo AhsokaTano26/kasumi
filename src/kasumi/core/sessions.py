@@ -31,6 +31,7 @@ class Store:
         path.touch(mode=0o600, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=3)
         self.db.executescript("""
+            PRAGMA foreign_keys=ON;
             PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS chats (
                 peer TEXT PRIMARY KEY, active TEXT, model TEXT
@@ -76,6 +77,10 @@ class Store:
 
     def close(self) -> None:
         self.db.close()
+
+    @property
+    def retains_history(self) -> bool:
+        return self.turns > 0 and self.chars > 0
 
     def accept(self, peer: str, message_id: str, index: str = "") -> bool:
         now = int(time.time())
@@ -132,13 +137,13 @@ class Store:
         with self.db:
             if parent:
                 copied = self.db.execute(
-                    "INSERT INTO sessions SELECT ?,peer,turns,history,'' FROM sessions "
+                    "INSERT INTO sessions SELECT ?,peer,turns,CASE WHEN ? THEN history ELSE '[]' END,'' FROM sessions "
                     "WHERE peer=? AND id=?",
-                    (sid, peer, parent),
+                    (sid, self.retains_history, peer, parent),
                 )
                 if not copied.rowcount:
                     raise ValueError("会话不存在")
-                if self.turns:
+                if self.retains_history:
                     self.memory.copy(peer, parent, sid)
                 if promote:
                     self.db.execute(
@@ -206,7 +211,7 @@ class Store:
         return self._trim(json.loads(row[0])) if row else []
 
     def notes(self, peer: str, sid: str) -> tuple[int, list[str]]:
-        if not self.turns:
+        if not self.retains_history:
             return 0, []
         rows = self.db.execute(
             "SELECT id,body FROM handoffs WHERE peer=? AND sid=? AND expires>? ORDER BY id",
@@ -240,7 +245,7 @@ class Store:
                 peer,
                 sid,
                 all_turns[: len(all_turns) - len(history)],
-                summary_chars if self.turns and self.chars else 0,
+                summary_chars if self.retains_history else 0,
             )
             # A branch can finish while its parent is awaiting the provider.
             # Acknowledge only the notes actually read by this successful turn.
@@ -248,7 +253,7 @@ class Store:
                 self.db.execute(
                     "DELETE FROM handoffs WHERE peer=? AND sid=? AND id<=?", (peer, sid, seen)
                 )
-            if notify and self.turns:
+            if notify and self.retains_history:
                 target, body = notify
                 self._handoff(peer, target, body)
 
@@ -273,7 +278,7 @@ class Store:
                 (wake.gid, wake.gid, wake.peer.key, wake.sid, wake.msg, wake.created),
             ).rowcount:
                 return False
-            if self.turns and self.chars:
+            if self.retains_history:
                 self._handoff(wake.peer.key, wake.sid, wake.body, 86400)
             return True
 

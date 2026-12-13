@@ -1,12 +1,45 @@
 """Private notes, scoped Markdown retrieval and local extractive conversation summaries."""
 
+import asyncio
 import re
 import sqlite3
 import unicodedata
 from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from kasumi.config import Settings
 from kasumi.core.conversation import Peer
+
+if TYPE_CHECKING:
+    from kasumi.core.sessions import Store
+
+
+async def context_for(
+    settings: Settings, store: "Store", peer: Peer, sid: str, question: str
+) -> str:
+    """Share retrieval policy across foreground and durable jobs, never their pending handoffs."""
+    opts = settings.memory
+    if not opts.enabled:
+        return ""
+    summary = (
+        store.memory.summary(peer.key, sid, opts.summary_chars) if store.retains_history else ""
+    )
+    entries = (
+        []
+        if peer.group or not opts.recall_chars
+        else [body for _, body in store.memory.entries(peer.key)]
+    )
+    recalled = await asyncio.to_thread(
+        recall,
+        settings.home / "memory",
+        peer,
+        peer.owner(settings.access),
+        question,
+        entries,
+        opts.recall_chars,
+    )
+    return "\n".join(filter(None, [recalled, f"[旧对话摘录]\n{summary}" if summary else ""]))
 
 
 def _terms(text: str) -> set[str]:

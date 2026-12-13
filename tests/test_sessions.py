@@ -156,3 +156,13 @@ def test_stable_short_ids_and_models_survive_reordering_and_legacy_migration(tmp
         assert state.switch("owner", "#2") and state.active("owner") == second
         assert state.model("owner") == "large"
         assert state.switch("owner", first[:8]) and state.model("owner") == "small"
+
+
+def test_zero_character_budget_disables_branch_handoffs_and_summary_copy(tmp_path):
+    with closing(sessions.Store(tmp_path / "db", 16, 0)) as state:
+        sid = state.active("a")
+        branch = state.start("a", sid, promote=False)
+        state.save("a", branch, "敏感问题", "答复", notify=(sid, "摘录"), summary_chars=300)
+        assert state.notes("a", sid) == (0, [])
+        assert not state.db.execute("SELECT 1 FROM handoffs").fetchone()
+        assert not state.memory.summary("a", branch, 300)

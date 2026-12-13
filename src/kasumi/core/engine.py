@@ -15,7 +15,7 @@ from kasumi.core.bubbles import clean_reply
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import Attachment, Channel, Message, Peer, bubbles, persona
 from kasumi.core.groups import GroupContext
-from kasumi.core.memory import recall
+from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
 from kasumi.core.workers import Workers
 from kasumi.runtime import Backend, ModelError, Request
@@ -854,22 +854,7 @@ class Engine:
             context = await asyncio.to_thread(
                 persona, self.config.home, peer, self.config.access, include_memory=opts.enabled
             )
-            recalled = summary = ""
-            if opts.enabled:
-                if self.store.turns:
-                    summary = self.store.memory.summary(peer.key, job.sid, opts.summary_chars)
-                entries = (
-                    [] if peer.group else [body for _, body in self.store.memory.entries(peer.key)]
-                )
-                recalled = await asyncio.to_thread(
-                    recall,
-                    self.config.home / "memory",
-                    peer,
-                    peer.owner(self.config.access),
-                    message.text,
-                    entries,
-                    opts.recall_chars,
-                )
+            recalled = await context_for(self.config, self.store, peer, job.sid, message.text)
             text, images, pdf, excerpts = await self._inputs(job, message)
             job.seen, notes = self.store.notes(peer.key, job.sid)
             job.group_seen, group = self.groups.context(message, job.sid)
@@ -880,7 +865,6 @@ class Engine:
                     None,
                     [
                         recalled,
-                        f"[旧对话摘录]\n{summary}" if summary else "",
                         message.handoff,
                         *excerpts,
                         *notes,

@@ -160,13 +160,20 @@ class Queue:
                 )
                 return Task(gid, part, token, peer, sid, model, prompt)
 
-    def extend(self, task: Task, phase: str = "生成回答") -> bool:
+    def extend(self, task: Task, phase: str | None = None) -> bool:
         now = int(time.time())
         with self.db:
             return bool(
                 self.db.execute(
-                    "UPDATE job_parts SET lease=?,phase=? WHERE gid=? AND part=? AND token=? AND lease>?",
-                    (now + LEASE, phase[:60], task.gid, task.part, task.token, now),
+                    "UPDATE job_parts SET lease=?,phase=COALESCE(?,phase) WHERE gid=? AND part=? AND token=? AND lease>?",
+                    (
+                        now + LEASE,
+                        phase[:60] if phase else None,
+                        task.gid,
+                        task.part,
+                        task.token,
+                        now,
+                    ),
                 ).rowcount
             )
 

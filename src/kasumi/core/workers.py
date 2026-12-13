@@ -9,6 +9,7 @@ from kasumi.config import Settings
 from kasumi.core.background import LEASE, Queue, Task, Wake, deadline
 from kasumi.core.bubbles import clean_reply
 from kasumi.core.conversation import Channel, Message, Peer, persona
+from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
 from kasumi.runtime import Backend, ModelError, Request
 from kasumi.tools import Toolbox
@@ -201,17 +202,20 @@ class Workers:
                 self.cfg.access,
                 include_memory=self.cfg.memory.enabled,
             )
+            recalled = await context_for(self.cfg, self.store, item.peer, item.sid, item.prompt)
             request = Request(
                 item.model,
                 context.instructions
                 + "\n仅完成当前独立子任务。给出可供稍后领取的纯文本结果，不使用聊天控制标记。",
                 self.store.history(item.peer.key, item.sid),
                 item.prompt,
+                context=f"[对话背景]\n{recalled}" if recalled else "",
                 web_search=self.cfg.openai.web_search,
                 tools=Toolbox.build(self.cfg, item.peer, item.prompt),
                 progress=lambda stage: self.queue.extend(item, stage),
             )
-            self.queue.extend(item)
+            if not self.queue.extend(item, "生成回答"):
+                return
             result = clean_reply(await self.model.generate(request))
             if not result:
                 raise ModelError("模型没有返回可用的结果。")

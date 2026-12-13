@@ -194,3 +194,43 @@ async def test_background_validation_and_paged_result(tmp_path):
         second = send(f"/a job {batch} 2")
         await app.drain()
         assert "收尾" not in str(chat.answer(first)) and "收尾" in str(chat.answer(second))
+
+
+async def test_jobs_retrieve_same_private_notes_and_compaction_without_consuming_foreground_notes(
+    tmp_path,
+):
+    async with running(tmp_path, access=Access(owners=["alice"])) as (
+        send,
+        app,
+        model,
+        chat,
+        store,
+    ):
+        sid = store.active(ALICE.key)
+        store.turns = 1
+        store.save(ALICE.key, sid, "旧问题", "春季安排", summary_chars=500)
+        store.save(ALICE.key, sid, "最近提问", "回答", summary_chars=500)
+        store.memory.command(ALICE.key, "remember", "排练在周四")
+        store.memory.command(BOB.key, "remember", "其他人备注")
+        with store.db:
+            store._handoff(ALICE.key, sid, "待前台处理")
+        send("/a bg 排练时间")
+        await app.settle()
+        prompt = model.prompts[-1]
+        assert "排练在周四" in prompt.context and "春季安排" in prompt.context
+        assert "其他人备注" not in prompt.context and "待前台处理" not in prompt.context
+        assert prompt.history == [("最近提问", "回答")]
+        assert "待前台处理" in store.notes(ALICE.key, sid)[1]
+        app.config.memory.enabled = False
+        send("/a bg 排练时间")
+        await app.settle()
+        assert not model.prompts[-1].context
+
+
+def test_lease_heartbeat_preserves_real_tool_progress(tmp_path):
+    with closing(Store(tmp_path / "jobs", 2, 500)) as store:
+        queue = store.background
+        batch = queue.submit(ALICE, store.active(ALICE.key), "m", "model", ["问题"], max_pending=1)
+        task = queue.claim(ALICE)
+        assert queue.extend(task, "读取文档") and queue.extend(task)
+        assert "读取文档" in queue.detail(ALICE, batch)
