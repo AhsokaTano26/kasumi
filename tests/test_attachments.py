@@ -187,8 +187,12 @@ def text_pdf():
 
 
 async def test_local_pdf_is_only_visible_as_text_for_this_turn(tmp_path):
+    # Build the fixture outside the chat deadline. Instrumenting the first pypdf
+    # import with coverage can take longer than the entire simulated request.
+    content = text_pdf()
+
     async def http(req):
-        return httpx.Response(200, content=text_pdf())
+        return httpx.Response(200, content=content)
 
     async with running(tmp_path, access=Access(owners=["alice"])) as (_, app, model, chat, store):
         opts = app.config.qq

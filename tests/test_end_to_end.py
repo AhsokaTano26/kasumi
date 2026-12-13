@@ -194,3 +194,161 @@ def test_terminal_reports_real_model_failure_and_preserves_local_context(
     monkeypatch.setattr("sys.argv", ["kasumi", "chat", "新的请求"])
     assert main() == 0 and "你好" in capsys.readouterr().out
     assert calls[-1][2]["input"] == [{"role": "user", "content": "新的请求"}]
+
+
+async def test_resume_replays_no_work_and_keeps_reviews_memory_and_job_results_separate(
+    platform, monkeypatch, tmp_path
+):
+    from kasumi.config import Access, Management
+    from kasumi.management import Console
+
+    base, calls = platform
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(key, "127.0.0.1,localhost")
+    monkeypatch.setattr(qq, "API", base)
+    settings = Settings(
+        home=tmp_path,
+        chat=Chat(debounce_ms=0, bubble_delay_ms=0, group_context={"room": 6}),
+        access=Access(owners=["alice"]),
+        management=Management(
+            enabled=True,
+            groups=["room"],
+            review_groups=["room"],
+            sync_seconds=0,
+            archive_groups=["room"],
+            archive_private=True,
+        ),
+        openai=OpenAI(api_key="openai-local", base_url=base + "/v1", model="mini"),
+        qq=QQ(app_id="44", secret="qq-local", full_groups=["room"]),
+    )
+
+    def dm(mid, text):
+        return "C2C_MESSAGE_CREATE", {
+            "id": mid,
+            "author": {"user_openid": "alice"},
+            "content": text,
+        }
+
+    application = (
+        "GROUP_JOIN_REQUEST",
+        {
+            "group_openid": "room",
+            "member_openid": "visitor",
+            "join_request_id": "opaque-private-id",
+            "username": "待审成员",
+            "verify_info": {"method": "verify_message", "verify_message": "私密验证语"},
+        },
+    )
+    job = dm("bg", "/a bg 单独计划")
+    events = [
+        [
+            ("READY", {"session_id": "s1"}),
+            (
+                "FRIEND_ADD",
+                {"openid": "visitor", "timestamp": 1000, "scene_param": "hidden-callback"},
+            ),
+            application,
+            dm("pending", "/a qq pending room"),
+            dm("remember", "/a remember 私人节拍器"),
+            job,
+            (
+                "GROUP_MESSAGE_CREATE",
+                {
+                    "id": "ambient",
+                    "group_openid": "room",
+                    "content": "四点排练",
+                    "author": {"member_openid": "other", "member_nickname": "小夏"},
+                },
+            ),
+            (
+                "GROUP_AT_MESSAGE_CREATE",
+                {
+                    "id": "group",
+                    "group_openid": "room",
+                    "content": "几点到",
+                    "author": {"member_openid": "alice"},
+                    "message_scene": {"ext": ["auth_token=hidden-scene"]},
+                },
+            ),
+        ],
+        [("RESUMED", {}), job, application, dm("follow", "刚才的结果"), dm("last", "换个话题")],
+    ]
+    logins = []
+    sequence = 0
+
+    async def stream(ws):
+        nonlocal sequence
+        await ws.send('{"op":10,"d":{"heartbeat_interval":10000}}')
+        batch = events[len(logins)]
+        logins.append(json.loads(await ws.recv()))
+        for kind, body in batch:
+            sequence += 1
+            await ws.send(json.dumps({"op": 0, "t": kind, "s": sequence, "d": body}))
+        await ws.send('{"op":7}')
+
+    async with (
+        serve(stream, "127.0.0.1", 0) as ws_server,
+        qq.QQClient(settings.qq) as api,
+        Runtime(settings.openai) as model,
+        asyncio.timeout(12),
+    ):
+        port = ws_server.sockets[0].getsockname()[1]
+
+        def local_connect(url, **kwargs):
+            assert url == "wss://api.bot.qq.com/websocket"
+            return connect(f"ws://127.0.0.1:{port}", proxy=None, **kwargs)
+
+        monkeypatch.setattr(gateway, "connect", local_connect)
+        with closing(Store(settings.database, 16, 10000)) as state:
+            admin = Console(settings, state, api)
+            app = Engine(settings, state, model, api, admin)
+            gw = gateway.Gateway(api, app.submit, on_event=admin.event, members=admin.members)
+            app.start("44")
+            try:
+                for _ in events:
+                    await gw.connect_once()
+                    await app.settle()
+                assert admin.reviews.pending("room", 1).count("待审成员") == 1
+                assert "添加好友" in admin.records.recent("events", 1)
+                assert state.background.listing(Peer("44", "alice")).count("已完成") == 1
+                assert not app.failed_turns
+            finally:
+                await app.close()
+
+    assert logins[0]["d"]["intents"] == gateway.GROUP_AND_C2C_EVENT | gateway.GROUP_MEMBER_EVENT
+    assert logins[1]["op"] == 6 and logins[1]["d"]["seq"] == len(events[0])
+    assert logins[1]["d"]["session_id"] == "s1"
+    prompts = [
+        body
+        for path, auth, body in calls
+        if path == "/v1/responses" and auth == "Bearer openai-local"
+    ]
+    assert len(prompts) == 4 and all(body["store"] is False for body in prompts)
+    by_question = {body["input"][-1]["content"]: str(body["input"]) for body in prompts}
+    assert "四点排练" in by_question["几点到"] and "私人节拍器" not in by_question["几点到"]
+    assert "私人节拍器" in by_question["单独计划"] and "四点排练" not in by_question["单独计划"]
+    assert "单独计划" in by_question["刚才的结果"] and "单独计划" not in by_question["换个话题"]
+    for forbidden in (
+        "私密验证语",
+        "opaque-private-id",
+        "hidden-scene",
+        "hidden-callback",
+        "qq-local",
+    ):
+        assert forbidden not in str(prompts)
+    replies = [
+        body
+        for path, auth, body in calls
+        if path.endswith("/messages") and auth == "QQBot qq-from-platform"
+    ]
+    assert [body["msg_seq"] for body in replies if body["msg_id"] == "bg"] == [1, 2]
+    assert {body["msg_id"] for body in replies} == {
+        "bg",
+        "remember",
+        "group",
+        "pending",
+        "follow",
+        "last",
+    }
+    assert any("待审成员" in body["content"] and body["msg_id"] == "pending" for body in replies)
+    assert not any("approval_join_request" in path for path, _, _ in calls)
