@@ -102,6 +102,7 @@ timeout_seconds = 10
 # users = []
 # [tools.bilibili]
 # executable = "/usr/local/bin/bili"
+# audio_ids = [] # 只填有权下载并转写的公开视频 BV 号，另需 transcription_model
 # owner = true
 # groups = []
 # users = []

@@ -123,3 +123,88 @@ async def test_bili_process_is_opt_in_uses_fixed_argv_and_private_env(bili, cfg)
         ("user", "112234"),
     ]:
         assert "command" not in await run(action, target)
+
+
+@pytest.fixture
+def audio_cli(tmp_path):
+    script = tmp_path / "audio-cli"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        + """import os,json,sys
+from pathlib import Path
+assert os.getcwd() == os.environ["HOME"] and not os.getenv("OPENAI_API_KEY")
+target=sys.argv[-1]
+if sys.argv[1]=="video":
+    print(json.dumps({"data":{"video":{"bvid":target,"duration_seconds":1300 if target.endswith('1') else 18}}}))
+elif sys.argv[1:4]==["audio","--no-split","-o"]:
+    output=Path(sys.argv[4])
+    assert output.resolve().parent == Path.cwd()
+    track=output / "result.m4a"
+    if target.endswith('2'):
+        track.symlink_to(sys.argv[0])
+    elif target.endswith('3'):
+        track.write_bytes(b"not an audio file")
+    else:
+        track.write_bytes(b"\\\\x00\\\\x00\\\\x00\\\\x20ftypM4A "+b"public")
+else:
+    sys.exit(2)
+""".replace("\\\\x", "\\x")
+    )
+    script.chmod(0o700)
+    return str(script)
+
+
+async def test_audio_is_scoped_to_explicit_targets_and_once_per_turn(
+    cfg, audio_cli, tmp_path, monkeypatch
+):
+    import tempfile
+
+    work = tmp_path / "media"
+    work.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(work))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    target = "BV1xx411c7mD"
+    cfg.openai.transcription_model = "speech"
+    cfg.tools.bilibili = Bilibili(
+        executable=audio_cli, audio_ids=[target], users=["bob"], groups=["g1"]
+    )
+    transcripts = []
+
+    async def transcribe(blob, kind):
+        transcripts.append((blob, kind))
+        return "公开语音内容"
+
+    def build(peer, text):
+        return Toolbox.build(cfg, peer, text, transcribe=transcribe)
+
+    for who, text in (
+        (ALICE, "看一下 " + target),
+        (GROUP, "转写 " + target),
+        (BOB, "转写 " + target),
+        (ALICE, "转写 BV1xx411c7mX"),
+    ):
+        assert "bilibili_audio" not in build(who, text).functions
+    box = build(ALICE, "转写 " + target)
+    assert "bilibili_audio" in box.functions
+    assert "公开语音内容" not in await box.invoke(
+        "bilibili_audio", json.dumps({"target": "BV1xx411c7mX"})
+    )
+    raw = json.dumps({"target": target})
+    assert "公开语音内容" in await box.invoke("bilibili_audio", raw)
+    assert "公开语音内容" not in await box.invoke("bilibili_audio", raw)
+    assert len(transcripts) == 1 and transcripts[0][1] == "m4a"
+    assert not list(work.iterdir())
+
+
+@pytest.mark.parametrize("last", ["1", "2", "3"])
+async def test_audio_refuses_long_clips_symlinks_and_wrong_content(cfg, audio_cli, last):
+    target = "BV1xx411c7m" + last
+    cfg.openai.transcription_model = "speech"
+    cfg.tools.bilibili = Bilibili(executable=audio_cli, audio_ids=[target])
+
+    async def no_upload(*args):
+        pytest.fail("unexpected transcription request")
+
+    box = Toolbox.build(cfg, ALICE, "转写 " + target, transcribe=no_upload)
+    result = await box.invoke("bilibili_audio", json.dumps({"target": target}))
+    assert "不可用" in result or "无效" in result

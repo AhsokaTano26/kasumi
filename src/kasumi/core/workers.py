@@ -211,7 +211,12 @@ class Workers:
                 item.prompt,
                 context=f"[对话背景]\n{recalled}" if recalled else "",
                 web_search=self.cfg.openai.web_search,
-                tools=Toolbox.build(self.cfg, item.peer, item.prompt),
+                tools=Toolbox.build(
+                    self.cfg,
+                    item.peer,
+                    item.prompt,
+                    transcribe=getattr(self.model, "transcribe", None),
+                ),
                 progress=lambda stage: self.queue.extend(item, stage),
             )
             if not self.queue.extend(item, "生成回答"):

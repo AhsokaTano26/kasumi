@@ -27,7 +27,14 @@ class Toolbox:
         self.functions: dict[str, Function] = {}
 
     @classmethod
-    def build(cls, cfg: Settings, peer: Peer, question: str) -> "Toolbox | None":
+    def build(
+        cls,
+        cfg: Settings,
+        peer: Peer,
+        question: str,
+        *,
+        transcribe: Callable[[bytes, str], Awaitable[str]] | None = None,
+    ) -> "Toolbox | None":
         if not peer.allowed(cfg.access):
             return None
         box = cls(cfg.tools)
@@ -89,6 +96,32 @@ class Toolbox:
                 "查询哔哩哔哩",
                 read_bili,
             )
+            if (
+                bili.owner
+                and peer.owner(cfg.access)
+                and cfg.openai.transcription_model
+                and transcribe
+                and (targets := bilibili.audio_targets(bili.audio_ids, question))
+            ):
+                used = False
+                schema = bilibili.Audio.model_json_schema()
+                schema["properties"]["target"]["enum"] = targets
+
+                async def audio(args):
+                    nonlocal used
+                    target = bilibili.Audio.model_validate(args).target
+                    if target not in targets or used:
+                        raise ValueError
+                    used = True
+                    blob, extension = await bilibili.audio(bili.executable, target)
+                    return await transcribe(blob, extension)
+
+                box.functions["bilibili_audio"] = Function(
+                    "仅当用户明确要求转写指定视频时使用，每轮最多一次。返回音频转写文本。",
+                    schema,
+                    "转写视频音频",
+                    audio,
+                )
         return box if box.functions else None
 
     def definitions(self) -> list[dict]:

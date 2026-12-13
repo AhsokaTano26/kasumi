@@ -199,6 +199,9 @@ class PageReader(Scope):
 
 class Bilibili(Scope):
     executable: str = Field(min_length=1)
+    audio_ids: list[Annotated[str, StringConstraints(pattern=r"^BV[A-Za-z0-9]{10}$")]] = Field(
+        default_factory=list, max_length=256
+    )
 
     @field_validator("executable")
     @classmethod
@@ -286,7 +289,9 @@ class Settings(Options):
 
     @model_validator(mode="after")
     def validate_owners(self) -> Self:
-        if self.qq.voice != "off" and not self.openai.transcription_model:
+        if (
+            self.qq.voice != "off" or (self.tools.bilibili and self.tools.bilibili.audio_ids)
+        ) and not self.openai.transcription_model:
             raise ValueError("语音转写需设置 openai.transcription_model")
         if set(self.management.owner_alerts) - set(self.access.owners):
             raise ValueError("管理通知目标必须包含在 access.owners 中")

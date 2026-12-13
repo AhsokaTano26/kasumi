@@ -908,7 +908,12 @@ class Engine:
                 web_search=peer.owner(self.config.access) and self.config.openai.web_search,
                 pdf=pdf,
                 context=f"[对话背景]\n{background}" if background else "",
-                tools=Toolbox.build(self.config, peer, message.text),
+                tools=Toolbox.build(
+                    self.config,
+                    peer,
+                    message.text,
+                    transcribe=getattr(self.model, "transcribe", None),
+                ),
                 progress=job.advance,
             )
             job.stage = "生成回答"
