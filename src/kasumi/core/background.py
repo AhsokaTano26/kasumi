@@ -77,11 +77,13 @@ class Queue:
             );
         """)
 
-    def _capacity(self, peer: Peer, max_pending: int):
-        count = self.db.execute(
+    def active_count(self, peer: Peer) -> int:
+        return self.db.execute(
             "SELECT COUNT(*) FROM job_groups WHERE peer=? AND finished IS NULL", (peer.key,)
         ).fetchone()[0]
-        if count >= max_pending:
+
+    def _capacity(self, peer: Peer, max_pending: int):
+        if self.active_count(peer) >= max_pending:
             raise ValueError("后台任务组已满，请等已有任务完成或取消后再试。")
 
     def submit(

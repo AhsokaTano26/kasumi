@@ -807,3 +807,70 @@ async def test_router_timeout_queues_question_and_quick_rewrite_never_exceeds_li
         await app.drain()
         assert channel.answer(first) and channel.answer(second)
         assert [x.text for x in model.prompts] == ["slow", "补充"]
+
+
+async def test_recent_public_phases_visible_in_status_branch_and_handoff_but_reset_after_turn(
+    tmp_path,
+):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        send("slow")
+        await model.started.wait()
+        for label in [
+            "准备工具参数",
+            "查询代码仓库",
+            "查询代码仓库",
+            "不可公开的任意返回值",
+            "整理工具结果",
+            "撰写回答",
+        ]:
+            model.prompts[0].progress(label)
+        status = app._status(ALICE)
+        assert status.count("查询代码仓库") == 1 and "整理工具结果" in status
+        assert "不可公开" not in status and "查询代码仓库" not in app._status(BOB)
+        send("/a fork 怎么样了")
+        await chat.wait_for(1)
+        assert (
+            "查询代码仓库" in model.prompts[-1].context
+            and "不可公开" not in model.prompts[-1].context
+        )
+        send("/a stop 继续")
+        await app.drain()
+        assert "整理工具结果" in model.prompts[-1].context
+        assert "查询代码仓库" not in app._status(ALICE, history=True)
+        assert "不可公开" not in str(store.history(ALICE.key, store.active(ALICE.key)))
+
+
+async def test_status_pages_count_private_pending_batches_without_showing_their_text(tmp_path):
+    async with running(tmp_path, access=Access(owners=["alice"])) as (
+        send,
+        app,
+        model,
+        chat,
+        store,
+    ):
+        send("/a after 1h 私人任务")
+        await app.drain()
+        assert "独立后台任务 1 组" in app._status(ALICE)
+        assert "私人任务" not in app._status(ALICE) and "独立后台任务" not in app._status(BOB)
+        invalid = send("/a jobs 26")
+        await app.drain()
+        assert "页码" in chat.answer(invalid)[0] and not model.prompts
+
+
+def test_stage_history_is_bounded_by_turn_and_lists_paginate_without_losing_lines():
+    from kasumi.core.turns import Job, status_page
+
+    job = Job("sid", ALICE)
+    job.queue.extend([Message(ALICE, "one", "a"), Message(ALICE, "two", "b")])
+    job.begin()
+    for _ in range(7):
+        job.advance("准备工具参数")
+        job.advance("查询代码仓库")
+    assert len(job.phases) == 6
+    job.begin()
+    assert "查询代码仓库" not in job.trace() and not job.progressed
+    lines = ["第" + str(n) + "组 " + "字" * 100 for n in range(26)]
+    output = "\n".join(lines)
+    pages = [status_page(output, "jobs", str(i)) for i in range(1, 4)]
+    assert all(len(p) <= 1150 and "/a jobs 页码" in p for p in pages)
+    assert [line for p in pages for line in p.splitlines()[:-1]] == lines

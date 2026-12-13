@@ -7,8 +7,8 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a new [问题]  开新会话
 /a ls · /a 序号或ID · /a #固定编号  列出、切换会话
 /a last  重新显示上次回答
-/a status  查看阶段、耗时和排队数
-/a jobs  查看运行中和最近结束的任务
+/a status [页码]  查看阶段、耗时和排队数
+/a jobs [页码]  查看运行中和最近结束的任务
 /a bg 任务一 || 任务二  主人私聊后台运行
 /a after 10m 任务  延时后台运行
 /a job 任务组ID [页码|cancel|retry]

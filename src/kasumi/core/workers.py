@@ -11,6 +11,7 @@ from kasumi.core.bubbles import clean_reply
 from kasumi.core.conversation import Channel, Message, Peer, persona
 from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
+from kasumi.core.turns import public_stage
 from kasumi.runtime import Backend, ModelError, Request
 from kasumi.tools import Toolbox
 
@@ -217,7 +218,7 @@ class Workers:
                     item.prompt,
                     transcribe=getattr(self.model, "transcribe", None),
                 ),
-                progress=lambda stage: self.queue.extend(item, stage),
+                progress=lambda stage: self.queue.extend(item, public_stage(stage)),
             )
             if not self.queue.extend(item, "生成回答"):
                 return

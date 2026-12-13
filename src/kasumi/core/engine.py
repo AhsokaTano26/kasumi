@@ -6,7 +6,7 @@ import re
 import time
 from collections import deque
 from collections.abc import Coroutine
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from kasumi.config import Settings
@@ -17,6 +17,16 @@ from kasumi.core.conversation import Attachment, Channel, Message, Peer, bubbles
 from kasumi.core.groups import GroupContext
 from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
+from kasumi.core.turns import (
+    Job,
+    Pending,
+    compact,
+    merge,
+    preview,
+    route_text,
+    snapshot,
+    status_page,
+)
 from kasumi.core.workers import Workers
 from kasumi.runtime import Backend, ModelError, Request
 from kasumi.tools import Toolbox
@@ -25,90 +35,6 @@ if TYPE_CHECKING:
     from kasumi.management import Console
 
 log = logging.getLogger(__name__)
-
-
-@dataclass
-class Job:
-    sid: str
-    peer: Peer
-    queue: deque[Message] = field(default_factory=deque)
-    current: Message | None = None
-    task: asyncio.Task | None = None
-    silent: bool = False
-    delivering: bool = False
-    started: float = field(default_factory=time.monotonic)
-    stage: str = "等待处理"
-    model: str = ""
-    used: int = 0
-    report_to: str | None = None
-    seen: int = 0
-    group_seen: int = 0
-    merge_until: float = 0
-    progressed: bool = False
-
-    def advance(self, stage: str) -> None:
-        self.stage = stage
-        if stage not in {"生成回答", "等待模型服务恢复"}:
-            self.progressed = True
-
-    @property
-    def elapsed(self) -> int:
-        return int(time.monotonic() - self.started)
-
-    def role(self, active: str) -> str:
-        return "后台" if self.silent else ("主线" if self.sid == active else "分支")
-
-
-def preview(message: Message, limit: int = 64) -> str:
-    return compact(message.text, limit) or "附件或引用"
-
-
-def compact(body: str, limit: int) -> str:
-    text = re.sub(r"(?i)(?:https?://|data:)\S+", "[链接]", " ".join(body.split()))
-    return text[:limit] + "…" if len(text) > limit else text
-
-
-def snapshot(job: Job | None, action: str) -> str:
-    if job is None:
-        return ""
-    current = job.current or (job.queue[0] if job.queue else None)
-    if not current:
-        return ""
-    return (
-        f"{action}时的主线快照 · {job.stage} · 已用 {job.elapsed} 秒 · 排队 {max(0, len(job.queue) - int(job.current is None))} 条"
-        f"\n原问题摘要「{preview(current, 400)}」。尚无最终结果，不要猜测执行细节或重复处理原任务。"
-    )
-
-
-@dataclass
-class Pending:
-    message: Message
-    started: float
-    task: asyncio.Task
-    subject: Message | None = None
-
-
-def merge(first: Message, last: Message) -> Message:
-    return replace(
-        last,
-        text="\n".join(filter(None, (first.text, last.text))),
-        quote="\n".join(filter(None, (first.quote, last.quote)))[:3000],
-        pdf=last.pdf or first.pdf,
-        images=tuple(dict.fromkeys(first.images + last.images)),
-        files=tuple(dict.fromkeys(first.files + last.files)),
-        names=tuple(dict.fromkeys(first.names + last.names)),
-        handoff=last.handoff or first.handoff,
-    )
-
-
-def route_text(message: Message) -> str:
-    """Keep URLs, credentials in media references and private notes out of routing."""
-    parts = [preview(message, 700)]
-    if message.has_media:
-        parts.append("[附带媒体]")
-    if message.quote:
-        parts.append(f"[引用] {compact(message.quote, 180)}")
-    return "\n".join(parts)
 
 
 class Engine:
@@ -398,6 +324,10 @@ class Engine:
                 )
                 if job.current:
                     status.append(f"  {job.model} · {preview(job.current)}")
+                    if len(job.phases) > 1:
+                        status.append("  " + job.trace())
+        if self.workers.allowed(peer) and (count := self.store.background.active_count(peer)):
+            status.append(f"独立后台任务 {count} 组待开始或运行中")
         if len(status) == 1:
             status.append("空闲")
         if history:
@@ -439,7 +369,7 @@ class Engine:
                 if peer.group:
                     reply += f"\n群 OpenID {peer.group}"
             case "status" | "jobs":
-                reply = self._status(peer, history=name == "jobs")
+                reply = status_page(self._status(peer, history=name == "jobs"), name, arg)
             case "bg" | "job" | "after":
                 reply, started = self.workers.command(
                     message, self.store.active(key), self._model(peer), name, arg
@@ -578,7 +508,7 @@ class Engine:
                 self.router_slots,
             ):
                 scope = "群聊" if job.peer.group else "私聊"
-                active_info = f"{scope} · 同一发送者 · {job.stage} · 已用 {job.elapsed} 秒\n{route_text(active)}"
+                active_info = f"{scope} · 同一发送者 · {job.trace() or job.stage} · 已用 {job.elapsed} 秒\n{route_text(active)}"
                 action = await self.model.route(active_info, route_text(new))
         except Exception as error:
             log.warning("跟进分类失败，已排队 %s", type(error).__name__)
@@ -663,15 +593,10 @@ class Engine:
     async def _work(self, job: Job) -> None:
         try:
             while self.jobs.get(job.sid) is job and job.queue:
-                job.current = job.queue.popleft()
-                job.delivering = False
-                job.progressed = False
-                job.started = time.monotonic()
-                job.used = 0
+                job.begin()
                 job.model = self._model(job.peer, job.sid)
                 if job.report_to and not job.silent and self.config.openai.side_model:
                     job.model = self.config.openai.side_model
-                job.stage = "等待推理名额"
                 try:
                     result = await self._turn(job, job.current)
                 except Exception as error:
@@ -723,14 +648,14 @@ class Engine:
             self.failed_turns += 1
             if self.jobs.get(job.sid) is job and not job.silent:
                 job.delivering = True
-                job.stage = "发送错误提示"
+                job.enter("发送错误提示")
                 await self._send_text(replace(message, seq=1 + job.used), str(error))
             return "失败"
         if self.jobs.get(job.sid) is not job:
             return "已停止"
         job.delivering = True
         deliver = not job.silent or self.config.chat.notify_takeover
-        job.stage = "发送回复" if deliver else "保存回答"
+        job.enter("发送回复" if deliver else "保存回答")
         answer = clean_reply(answer)
         reference = None
         if "[noquote]" in answer:
@@ -803,12 +728,13 @@ class Engine:
             if cfg.pdf_mode == "text":
                 files = (Attachment("pdf", message.pdf), *files)
             else:
-                job.stage = "读取 PDF"
+                job.enter("读取 PDF")
                 pdf = await self.channel.load_pdf(message.pdf)
                 if not pdf:
                     raise ModelError("没能读取这份 PDF，请检查文件大小和格式。")
                 text += "\n[已附 PDF 文档]"
-        job.stage = "读取图片"
+        if message.images:
+            job.enter("读取图片")
         images = await self.channel.load_images(message.images) if message.images else ()
         failures = []
         if message.images and not images:
@@ -827,7 +753,7 @@ class Engine:
                 if not remaining:
                     failures.append("语音超过本轮附件额度。")
                     continue
-                job.stage = "读取语音"
+                job.enter("读取语音")
                 if not (audio := await self.channel.load_voice(file.url)):
                     failures.append("没能读取语音，请改发两分钟以内的语音或文字。")
                     continue
@@ -849,7 +775,7 @@ class Engine:
             if (motion and len(images) >= cfg.max_images) or (not motion and not remaining):
                 failures.append(f"{label} 超过本轮附件额度。")
                 continue
-            job.stage = f"提取 {label}"
+            job.enter(f"提取 {label}")
             if not (body := await self.channel.load_attachment(file)):
                 failures.append(f"没能读取 {label}，请检查格式、大小和解析工具。")
                 continue
@@ -872,7 +798,7 @@ class Engine:
     async def _generate(self, job: Job, message: Message):
         peer = message.peer
         async with self.slots:
-            job.stage = "加载人格和记忆"
+            job.enter("加载人格和记忆")
             opts = self.config.memory
             context = await asyncio.to_thread(
                 persona, self.config.home, peer, self.config.access, include_memory=opts.enabled
@@ -916,6 +842,6 @@ class Engine:
                 ),
                 progress=job.advance,
             )
-            job.stage = "生成回答"
+            job.enter("生成回答")
             answer = await self.model.generate(prompt)
             return prompt, answer, context
