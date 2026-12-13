@@ -252,6 +252,7 @@ groups = false
 - `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。`web_search = true` 仅为主人私聊和本地终端启用 Responses 的联网搜索，可能产生额外费用。
 - 默认接收 QQ 图片，使用配置中允许的 HTTPS 主机下载 PNG、JPEG、WebP，每轮最多 3 张、单张最多 4 MB。可设 `[qq].images = false`。引用与嵌套转发里的文字只作为聊天上下文。
 - `[qq]` 里的 `pdf`、`documents`、`motion` 独立控制 PDF、其他文档和动图视频。三者默认 `"off"`，`"owner"` 只允许主人私聊，`"all"` 允许全部获准聊天。先检查权限，再从 `image_hosts` 中的 HTTPS 主机下载，不跟随重定向。
+- 语音优先使用 [QQ 事件里的转写参考文字](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)。缺少参考文字时，可设置 `[qq].voice = "owner"` 和 `[openai].transcription_model = "gpt-transcribe"`，或用 `OPENAI_TRANSCRIPTION_MODEL` 指定模型。`voice` 同样支持 `"off"`（默认）和 `"all"`。每轮只处理一条直接发送的 WAV，限 120 秒，`max_voice_bytes` 默认 4 MB。[OpenAI 转写](https://developers.openai.com/api/docs/guides/speech-to-text)会额外上传音频并计费，转写文本只作为本轮资料，和文档共用字符预算。启用前请告知用户。语音内容不能触发管理命令。
 - 每条消息读取首份直接附带的 PDF，默认最多 4 MB。`pdf_mode = "model"` 使用 [OpenAI 文件输入](https://developers.openai.com/api/docs/guides/file-inputs)，发送原件，页数多时可能消耗较多输入额度。`pdf_mode = "text"` 仅发送本地提取的前 40 页文字，不做 OCR。加密或没有可读文字的文档会提示读取失败。
 - 其他文档支持 DOC、DOCX、PPTX、XLSX、ODT、ODS、ODP、EPUB、HTML、RTF、TXT、Markdown 和 CSV，默认每份最多 8 MB。每轮的本地文本摘录共用 `document_chars`，默认 6000 字符。只提取可读文字，不执行宏或表格公式。
 - GIF 最多抽取 6 帧，MP4 最多抽取 9 帧，按时间顺序拼成一张带编号的图片。视频默认最多 20 MB、10 分钟，不解析音轨。拼图占用 `max_images` 名额。每条消息最多处理 3 份这类媒体和其他文档，另计第一份 PDF。

@@ -115,6 +115,33 @@ class Runtime(AbstractAsyncContextManager):
         finally:
             await self.client.close()
 
+    async def transcribe(self, audio: bytes, extension: str) -> str:
+        model = self.config.transcription_model
+        if (
+            not model
+            or not 0 < len(audio) <= 24_000_000
+            or extension not in {"wav", "m4a", "mp3", "flac", "ogg", "webm"}
+        ):
+            raise ModelError("语音转写未开启或音频格式、大小不符合要求。")
+        try:
+            async with asyncio.timeout(self.config.timeout_seconds):
+                result = await self.client.audio.transcriptions.create(
+                    model=model,
+                    file=(f"audio.{extension}", audio),
+                )
+                if isinstance(result.text, str) and result.text.strip():
+                    return result.text.strip()[:32000]
+        except (
+            openai.OpenAIError,
+            httpx.HTTPError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
+            pass
+        raise ModelError("语音转写失败，请检查模型权限、音频内容或改发文字。")
+
     async def list_models(self) -> list[str]:
         try:
             async with asyncio.timeout(min(10, self.config.timeout_seconds)):

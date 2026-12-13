@@ -69,8 +69,18 @@ def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None, tuple[Attach
         for item in _items(obj.get("attachments"), 6):
             url = item.get("url")
             mime = _string(item.get("content_type")).lower()
-            if mime == "voice" and (asr := _string(item.get("asr_refer_text"), 800)):
-                body.append("[语音转写] " + asr)
+            if mime == "voice":
+                if asr := _string(item.get("asr_refer_text"), 800):
+                    body.append("[语音转写] " + asr)
+                elif (
+                    not depth
+                    and (wav := item.get("voice_wav_url"))
+                    and isinstance(wav, str)
+                    and len(wav) <= 8192
+                    and not any(f.kind == "wav" for f in files)
+                ):
+                    files.append(Attachment("wav", wav))
+                continue
             if not isinstance(url, str) or not 0 < len(url) <= 8192:
                 continue
             ext = _string(item.get("filename")).lower().rpartition(".")[2]

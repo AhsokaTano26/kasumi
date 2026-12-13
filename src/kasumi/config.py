@@ -42,6 +42,8 @@ class QQ(Options):
     pdf_mode: Literal["model", "text"] = "model"
     max_pdf_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
     motion: Literal["off", "owner", "all"] = "off"
+    voice: Literal["off", "owner", "all"] = "off"
+    max_voice_bytes: int = Field(4_000_000, ge=1024, le=12_000_000)
     documents: Literal["off", "owner", "all"] = "off"
     max_video_bytes: int = Field(20_000_000, ge=1024, le=32_000_000)
     max_document_bytes: int = Field(8_000_000, ge=1024, le=32_000_000)
@@ -75,6 +77,7 @@ class OpenAI(Options):
     router_protocol: Literal["responses", "chat_completions"] | None = None
     router_timeout_seconds: float = Field(5, gt=0, le=30)
     side_model: ModelName | None = None
+    transcription_model: ModelName | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -283,6 +286,8 @@ class Settings(Options):
 
     @model_validator(mode="after")
     def validate_owners(self) -> Self:
+        if self.qq.voice != "off" and not self.openai.transcription_model:
+            raise ValueError("语音转写需设置 openai.transcription_model")
         if set(self.management.owner_alerts) - set(self.access.owners):
             raise ValueError("管理通知目标必须包含在 access.owners 中")
         return self
@@ -346,6 +351,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             "router_api_key": "OPENAI_ROUTER_API_KEY",
             "router_base_url": "OPENAI_ROUTER_BASE_URL",
             "router_protocol": "OPENAI_ROUTER_PROTOCOL",
+            "transcription_model": "OPENAI_TRANSCRIPTION_MODEL",
         },
     }.items():
         options = raw.setdefault(section, {})

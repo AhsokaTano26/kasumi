@@ -25,6 +25,9 @@ class Terminal:
     async def load_pdf(self, url: str) -> str | None:
         return None
 
+    async def load_voice(self, url: str) -> bytes | None:
+        return None
+
     async def load_attachment(self, file: Attachment) -> str | None:
         return None
 

@@ -2,8 +2,11 @@
 
 import asyncio
 import base64
+import io
 import logging
+import struct
 import time
+import wave
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
@@ -300,6 +303,36 @@ class QQClient(AbstractAsyncContextManager):
         data = await self._download(url, self.config.max_pdf_bytes)
         if data and data.startswith(b"%PDF-"):
             return "data:application/pdf;base64," + base64.b64encode(data).decode()
+        return None
+
+    async def load_voice(self, url: str) -> bytes | None:
+        if self.config.voice == "off":
+            return None
+        data = await self._download(url, self.config.max_voice_bytes)
+        if not data:
+            return None
+        try:
+            with wave.open(io.BytesIO(data), "rb") as clip:
+                rate, frames = clip.getframerate(), clip.getnframes()
+                if (
+                    8000 <= rate <= 48000
+                    and 0 < frames <= rate * 120
+                    and clip.getnchannels() in (1, 2)
+                    and clip.getsampwidth() in (1, 2, 3, 4)
+                    and frames * clip.getnchannels() * clip.getsampwidth() <= len(data)
+                    and clip.getcomptype() == "NONE"
+                ):
+                    return data
+        except (
+            wave.Error,
+            EOFError,
+            ValueError,
+            ZeroDivisionError,
+            struct.error,
+            RuntimeError,
+            OSError,
+        ):
+            pass
         return None
 
     async def load_attachment(self, file: Attachment) -> str | None:

@@ -22,6 +22,7 @@ services:
       OPENAI_ROUTER_PROTOCOL: ${OPENAI_ROUTER_PROTOCOL:-}
       OPENAI_ROUTER_BASE_URL: ${OPENAI_ROUTER_BASE_URL:-}
       OPENAI_ROUTER_API_KEY: ${OPENAI_ROUTER_API_KEY:-}
+      OPENAI_TRANSCRIPTION_MODEL: ${OPENAI_TRANSCRIPTION_MODEL:-}
     volumes:
       - kasumi-data:/var/lib/kasumi
     read_only: true

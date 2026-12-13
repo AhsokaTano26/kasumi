@@ -9,6 +9,8 @@ pdf = "off"
 pdf_mode = "model"
 max_pdf_bytes = 4000000
 motion = "off"
+voice = "off" # QQ 未附转写时读取直接发送的 WAV，需要配置 transcription_model
+max_voice_bytes = 4000000
 documents = "off"
 max_video_bytes = 20000000
 max_document_bytes = 8000000
@@ -33,6 +35,7 @@ router_timeout_seconds = 5
 # router_protocol = "chat_completions" # 默认沿用主服务协议
 # 独立服务的地址和密钥在 .env 中成对配置
 # side_model = "gpt-5.4-mini" # 旁支首轮可使用独立模型
+# transcription_model = "gpt-transcribe" # 仅在明确开启音频功能时使用
 
 [access]
 # QQ 官方 OpenID 为字符串，可用 /a id 查询。空白名单允许所有人。
