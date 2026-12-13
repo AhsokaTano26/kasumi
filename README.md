@@ -103,8 +103,19 @@ uv run kasumi chat
 | `memory/<AppID>/<用户OpenID>/*.md` | 按问题检索这位用户的个人资料，仅对应私聊可用 |
 | `memory/owner/*.md` | 仅主人私聊和终端可检索的资料 |
 | `memory/shared/*.md` | **所有获准私聊和群都可检索**，只放可公开的资料 |
-| `stickers/smile.png` | 可公开发送的表情，建议使用 PNG 或 JPEG，单个不超过 4 MB。模型可用 `[sticker:smile]` 发送 |
+| `stickers/smile.png` | 可公开发送的 PNG、JPEG、WebP 或 GIF 表情，每个不超过 4 MB。模型可用 `[sticker:smile]` 发送 |
 | `state/kasumi.sqlite3` | 本地会话、模型选择和去重记录。可用 `KASUMI_STATE_DIR` 指定目录 |
+
+表情库可离线管理，不需要 QQ 或 OpenAI 凭证。也可以直接将图片放入 `stickers/`，用不重复的文件名作为 ID。`manifest.json` 记录描述和启用状态。每轮按文件名加载最多 64 个可用 ID，模型只能选择库内表情。GIF 保留原文件上传，实际动效取决于 QQ 客户端。上传失败会改发文字。
+
+```sh
+uv run kasumi stickers add wave ./wave.gif --description "开心地挥手打招呼"
+uv run kasumi stickers describe wave "打招呼或告别"
+uv run kasumi stickers disable wave
+uv run kasumi stickers enable wave
+uv run kasumi stickers list
+uv run kasumi stickers check
+```
 
 只在私聊启用主人权限。QQ 官方的 OpenID 是字符串，和个人 QQ 号码不同。示例中关闭群聊，只允许主人和指定好友私聊。请直接修改已有的 `[access]` 段。
 

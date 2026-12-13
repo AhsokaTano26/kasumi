@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from kasumi.config import ConfigError, Settings, initialize, load
+from kasumi.core import stickers
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
 
@@ -49,6 +50,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, help="指定本地 TOML 配置文件")
     parser.add_argument("--check", action="store_true", help="离线检查配置和凭证是否齐全")
     actions = parser.add_subparsers(dest="action")
+    stickers.commands(actions)
     actions.add_parser("init", help="初始化私有目录，保留已有文件")
     actions.add_parser("run", help="连接 QQ WebSocket（默认）")
     chat = actions.add_parser("chat", help="仅在终端对话，不连接 QQ")
@@ -60,6 +62,9 @@ def main() -> int:
         logging.getLogger(name).setLevel(logging.WARNING)
     try:
         settings = load(args.config)
+        if args.action == "stickers":
+            stickers.manage(settings.home / "stickers", args)
+            return 0
         if args.action == "init":
             initialize(settings.home)
             print(f"已初始化 {settings.home}，保留已有配置和人格文件。")

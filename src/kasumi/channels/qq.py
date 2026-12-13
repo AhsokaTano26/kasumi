@@ -125,9 +125,17 @@ class QQClient(AbstractAsyncContextManager):
 
     @staticmethod
     def _read_sticker(path: Path) -> bytes:
-        if path.is_symlink() or path.stat().st_size > 4_000_000:
+        if (
+            path.parent.is_symlink()
+            or path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_size > 4_000_000
+        ):
             raise QQError("表情不可用")
-        return path.read_bytes()
+        data = path.read_bytes()
+        if not (_image_type(data) or data.startswith((b"GIF87a", b"GIF89a"))):
+            raise QQError("无效表情")
+        return data
 
     async def _upload(self, target: str, path: Path) -> str:
         data = await asyncio.to_thread(self._read_sticker, path)

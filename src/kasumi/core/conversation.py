@@ -9,6 +9,7 @@ from typing import Protocol
 from kasumi.config import TEMPLATES, Access
 from kasumi.core.bubbles import Bubble as Bubble
 from kasumi.core.bubbles import bubbles as bubbles
+from kasumi.core.stickers import catalogue
 
 
 @dataclass(frozen=True)
@@ -118,20 +119,7 @@ def persona(home: Path, peer: Peer, access: Access, *, include_memory: bool = Tr
         note = _read(folder / f"{peer.user}.md", 4000)
         if note:
             lines.append(f"关于这位聊天对象的背景，仅供参考：\n{note}")
-    stickers = {}
-    folder = home / "stickers"
-    if folder.is_dir() and not folder.is_symlink():
-        for path in sorted(folder.iterdir()):
-            if (
-                re.fullmatch(r"[\w-]{1,40}", path.stem)
-                and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-                and not path.is_symlink()
-                and path.is_file()
-                and path.stat().st_size <= 4_000_000
-            ):
-                stickers[path.stem] = path
-                if len(stickers) == 64:
-                    break
+    stickers, labels = catalogue(home / "stickers")
     if stickers:
-        lines.append("可选用一个表情，写成 [sticker:ID]。可用 ID 有 " + "、".join(stickers))
+        lines.append("可选用一个表情，写成 [sticker:ID]。可用 ID 有 " + "、".join(labels))
     return Persona("\n\n".join(lines), stickers)
