@@ -12,6 +12,7 @@ from typing import Any
 from kasumi.config import Settings
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import Channel, Message, Peer, bubbles, persona
+from kasumi.core.memory import recall
 from kasumi.core.sessions import Store
 from kasumi.runtime import Backend, ModelError, Request
 
@@ -271,13 +272,20 @@ class Engine:
                 reply = "当前会话没有可以重发的回答。"
             case "model":
                 reply = self._model_command(peer, arg)
+            case "memory" | "remember" | "forget":
+                if peer.group:
+                    reply = "笔记只在私聊中使用。"
+                elif not self.config.memory.enabled and name != "forget":
+                    reply = "私聊笔记已关闭。"
+                else:
+                    reply = self.store.memory.command(key, name, arg)
             case "clear":
                 if arg == "confirm":
                     self._stop(peer)
                     self.store.clear(key)
-                    reply = "已清除你在当前聊天中的会话和模型选择。"
+                    reply = "已清除本聊天中的会话、摘要、任务记录、私聊笔记和模型选择。"
                 else:
-                    reply = "发送 /a clear confirm 会删除你在当前聊天中的全部会话和模型选择。"
+                    reply = "发送 /a clear confirm 会删除本聊天的会话、摘要、任务记录、私聊笔记和模型选择。"
             case "switch":
                 if self.store.switch(key, arg):
                     self._stop(peer)
@@ -493,7 +501,13 @@ class Engine:
                 note = f"{source} {job.sid[:8]} {destination} · 问「{preview(message, 96)}」 · 答「{compact(answer, 250)}」"
                 notify = job.report_to, note
             self.store.save(
-                job.peer.key, job.sid, prompt.text, answer, seen=job.seen, notify=notify
+                job.peer.key,
+                job.sid,
+                prompt.text,
+                answer,
+                seen=job.seen,
+                notify=notify,
+                summary_chars=self.config.memory.summary_chars if self.config.memory.enabled else 0,
             )
         return "已保存" if not deliver else ("已完成" if parts else "未回复")
 
@@ -501,7 +515,26 @@ class Engine:
         peer = message.peer
         async with self.slots:
             job.stage = "加载人格和记忆"
-            context = await asyncio.to_thread(persona, self.config.home, peer, self.config.access)
+            opts = self.config.memory
+            context = await asyncio.to_thread(
+                persona, self.config.home, peer, self.config.access, include_memory=opts.enabled
+            )
+            recalled = summary = ""
+            if opts.enabled:
+                if self.store.turns:
+                    summary = self.store.memory.summary(peer.key, job.sid, opts.summary_chars)
+                entries = (
+                    [] if peer.group else [body for _, body in self.store.memory.entries(peer.key)]
+                )
+                recalled = await asyncio.to_thread(
+                    recall,
+                    self.config.home / "memory",
+                    peer,
+                    peer.owner(self.config.access),
+                    message.text,
+                    entries,
+                    opts.recall_chars,
+                )
             pdf = None
             if message.pdf:
                 job.stage = "读取 PDF"
@@ -527,7 +560,17 @@ class Engine:
             if images:
                 text += f"\n[附图 {len(images)} 张]"
             job.seen, notes = self.store.notes(peer.key, job.sid)
-            background = "\n".join(filter(None, [message.handoff, *notes]))
+            background = "\n".join(
+                filter(
+                    None,
+                    [
+                        recalled,
+                        f"[旧对话摘录]\n{summary}" if summary else "",
+                        message.handoff,
+                        *notes,
+                    ],
+                )
+            )
             prompt = Request(
                 job.model,
                 context.instructions,

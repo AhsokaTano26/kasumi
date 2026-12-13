@@ -62,7 +62,10 @@ uv run kasumi chat
 | `/a queue 问题` | 明确排在当前会话后面 |
 | `/a last` | 重新显示当前会话最后一条保留的回答，可用于取回旧分支结果 |
 | `/a model`、`/a model switch 名称` | 查看或切换当前聊天允许的模型 |
-| `/a clear confirm` | 清除当前聊天的全部会话和模型选择，保留人工编写的记忆文件 |
+| `/a remember 内容` | 私聊保存一条跨会话笔记，最多 320 字符、100 条 |
+| `/a memory [关键词]` | 列出或搜索笔记。用 `/a memory page 2` 翻页 |
+| `/a forget 编号` | 删除自己的笔记。`/a forget all confirm` 清空全部私聊笔记 |
+| `/a clear confirm` | 清除当前聊天的会话、摘要、任务记录、私聊笔记和模型选择，保留手写的 Markdown 文件 |
 
 `new` 和切换会话会停止当前聊天未完成的任务。想保留旧任务，请用 `takeover`。命令、历史和任务按 **AppID × 群或私聊 × 发送者** 分开，群成员无法操作另一位成员的会话。群内输出对群成员可见。
 
@@ -82,6 +85,9 @@ uv run kasumi chat
 | [SOUL.md](src/kasumi/templates/SOUL.md) | 主人私聊和本地终端人格 |
 | [SOUL_LIGHT.md](src/kasumi/templates/SOUL_LIGHT.md) | 普通私聊和全部群聊人格 |
 | `memory/<AppID>/<用户OpenID>.md` | 只在对应账号的私聊中读取，最多 4000 字符。终端使用 `memory/terminal/local.md` |
+| `memory/<AppID>/<用户OpenID>/*.md` | 按问题检索这位用户的个人资料，仅对应私聊可用 |
+| `memory/owner/*.md` | 仅主人私聊和终端可检索的资料 |
+| `memory/shared/*.md` | **所有获准私聊和群都可检索**，只放可公开的资料 |
 | `stickers/smile.png` | 可公开发送的表情，建议使用 PNG 或 JPEG，单个不超过 4 MB。模型可用 `[sticker:smile]` 发送 |
 | `state/kasumi.sqlite3` | 本地会话、模型选择和去重记录。可用 `KASUMI_STATE_DIR` 指定目录 |
 
@@ -98,6 +104,14 @@ groups = false
 ```
 
 `allowed_users` 只限制私聊。`allowed_groups` 只限制群，群内按成员分开对话。空白名单表示不限，`ignored_users` 优先。主人在群内使用公开人格。
+
+### 长期记忆
+
+`/a remember 演出日期是六月十日` 会创建一条私聊笔记。换会话和重启后仍可使用，笔记与聊天历史分开存储。`/a forget` 仅删除指定笔记，已写入其他历史的文字仍按历史策略保留。私聊笔记命令不会调用模型。
+
+每轮在本地按关键词和中文相邻字检索相关段落，优先匹配问题，剩余空间可放最近保存的个人偏好。每个资料目录最多读 32 份 Markdown，每份前 16000 字符。默认最多选 8 条、合计 2000 字符。超过对话窗口的旧问答会压缩成原会话内的简短摘录，默认另留 1200 字符。摘录会丢失细节，重要约定可显式记入笔记。
+
+用 `[memory]` 的 `recall_chars` 和 `summary_chars` 调整两个预算，设为 0 分别关闭。`enabled = false` 关闭记忆读取、添加和自动摘要。`history_turns = 0` 不保留新问答和自动摘要，仍能使用显式保存的笔记。相关片段会随当前请求发送给模型。所有本地记录均为明文。
 
 ### OpenAI 与附件
 

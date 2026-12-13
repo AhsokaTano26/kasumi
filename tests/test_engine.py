@@ -501,3 +501,90 @@ async def test_takeover_can_report_to_original_request_when_enabled(tmp_path):
         model.release.set()
         await app.drain()
         assert "后台" in chat.answer(old)[0] and "答 slow" in str(chat.answer(old))
+
+
+async def test_explicit_memory_search_forget_and_cross_session_privacy(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        write = send("/a remember 我喜欢栀子花")
+        send("/a remember 我喜欢栀子花")
+        search = send("/a memory 栀子")
+        hidden = send("/a memory", GROUP)
+        send("/a forget 1", BOB)
+        await app.drain()
+        assert "#1" in chat.answer(write)[0] and not model.prompts
+        assert chat.answer(search)[0].count("栀子花") == 1
+        assert "栀子花" not in str(chat.answer(hidden)) and "私聊" in str(chat.answer(hidden))
+        for peer in (BOB, GROUP, Peer("456", "alice")):
+            send("栀子", peer)
+            await app.drain()
+            assert "我喜欢栀子花" not in model.prompts[-1].context
+        send("/a new 喜欢什么花")
+        await app.drain()
+        assert "我喜欢栀子花" in model.prompts[-1].context
+        assert "栀子" not in str(store.history(ALICE.key, store.active(ALICE.key)))
+        send("/a forget 1")
+        send("/a new 继续")
+        await app.drain()
+        assert "栀子" not in model.prompts[-1].context
+
+
+async def test_history_compacts_without_an_extra_request_and_respects_clear(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        store.turns = 1
+        for text in ("项目名字叫雨天", "今天好热", "叫什么名字"):
+            send(text)
+            await app.drain()
+        assert len(model.prompts) == 3 and len(model.prompts[-1].history) == 1
+        assert "雨天" in model.prompts[-1].context
+        send("/a fork 检查")
+        await app.drain()
+        assert "雨天" in model.prompts[-1].context
+        send("/a remember 春天")
+        send("/a clear confirm")
+        send("after")
+        await app.drain()
+        assert "雨天" not in model.prompts[-1].context and "春天" not in model.prompts[-1].context
+        assert not store.db.execute("SELECT * FROM summaries").fetchall()
+
+
+async def test_history_off_never_writes_automatic_memory(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        store.turns = 0
+        send("do-not-store")
+        send("next")
+        await app.drain()
+        assert "do-not-store" not in str(model.prompts[-1])
+        assert b"do-not-store" not in app.config.database.read_bytes()
+
+
+async def test_scoped_markdown_retrieval_hot_reload_and_no_symlink_leak(tmp_path):
+    root = tmp_path / "memory"
+    for loc in ("shared", "owner", "123/alice", "123/bob"):
+        (root / loc).mkdir(parents=True)
+        (root / loc / "guide.md").write_text(
+            "社团音乐节\n" + loc + "-record\n\n旧的天气记录\nother-data"
+        )
+    (root / "shared" / "link.md").symlink_to(root / "owner" / "guide.md")
+    async with running(tmp_path, access=Access(owners=["alice"])) as (
+        send,
+        app,
+        model,
+        chat,
+        store,
+    ):
+        for peer in (ALICE, BOB, GROUP):
+            send("音乐节安排", peer)
+            await app.drain()
+            info = model.prompts[-1].context
+            assert "shared-record" in info and "other-data" not in info
+            assert ("owner-record" in info) == (peer == ALICE)
+            assert ("alice-record" in info) == (peer == ALICE)
+            assert ("bob-record" in info) == (peer == BOB)
+        (root / "shared" / "guide.md").write_text("音乐节改期了")
+        send("音乐节安排", GROUP)
+        await app.drain()
+        assert "改期了" in model.prompts[-1].context
+        app.config.memory.enabled = False
+        send("音乐节安排", GROUP)
+        await app.drain()
+        assert "改期了" not in model.prompts[-1].context

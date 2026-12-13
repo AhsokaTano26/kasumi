@@ -79,7 +79,7 @@ def _read(path: Path, limit: int) -> str:
         return source.read(limit).strip()
 
 
-def persona(home: Path, peer: Peer, access: Access) -> Persona:
+def persona(home: Path, peer: Peer, access: Access, *, include_memory: bool = True) -> Persona:
     name = "SOUL.md" if peer.owner(access) else "SOUL_LIGHT.md"
     soul = _read(home / name, 12000) or _read(TEMPLATES / name, 12000)
     location = "群聊" if peer.group else "私聊"
@@ -92,8 +92,14 @@ def persona(home: Path, peer: Peer, access: Access) -> Persona:
         "将回复写成适合即时通讯的纯文本。需要分条时用 [[split]]，最多分三条。"
         "确实无需回应时只输出 [[noreply]]。",
     ]
-    if not peer.group:
-        note = _read(home / "memory" / peer.bot / f"{peer.user}.md", 4000)
+    folder = home / "memory" / peer.bot
+    if (
+        include_memory
+        and not peer.group
+        and not folder.is_symlink()
+        and not folder.parent.is_symlink()
+    ):
+        note = _read(folder / f"{peer.user}.md", 4000)
         if note:
             lines.append(f"关于这位聊天对象的背景，仅供参考：\n{note}")
     stickers = {}

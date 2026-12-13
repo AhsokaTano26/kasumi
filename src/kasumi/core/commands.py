@@ -15,6 +15,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a queue 问题  排在当前任务后
 /a model · /a model switch 模型名
 /a id  查看当前 OpenID
+/a remember 内容 · /a memory [关键词] · /a forget 编号  私聊笔记
 /a clear  查看清除历史的方法
 也可以用 /k 代替 /a。"""
 
@@ -31,6 +32,9 @@ _COMMANDS = {
     "takeover",
     "queue",
     "model",
+    "memory",
+    "remember",
+    "forget",
     "clear",
 }
 _ALIASES = {"bg": "jobs", "cancel": "stop", "side": "fork", "帮助": "help"}

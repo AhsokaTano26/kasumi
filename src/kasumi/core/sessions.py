@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from kasumi.core.memory import Notebook
+
 
 class Session(NamedTuple):
     id: str
@@ -52,6 +54,7 @@ class Store:
             CREATE INDEX IF NOT EXISTS by_target ON handoffs(peer,sid,id);
             CREATE INDEX IF NOT EXISTS by_expiry ON handoffs(expires);
         """)
+        self.memory = Notebook(self.db)
         self.next_cleanup = 0
 
     def close(self) -> None:
@@ -103,6 +106,8 @@ class Store:
                 )
                 if not copied.rowcount:
                     raise ValueError("会话不存在")
+                if self.turns:
+                    self.memory.copy(peer, parent, sid)
                 if promote:
                     self.db.execute(
                         "UPDATE handoffs SET sid=? WHERE peer=? AND sid=?", (sid, peer, parent)
@@ -173,8 +178,10 @@ class Store:
         *,
         seen: int = 0,
         notify: tuple[str, str] | None = None,
+        summary_chars: int = 0,
     ) -> None:
-        history = self._trim([*self.history(peer, sid), (question, answer)])
+        all_turns = [*self.history(peer, sid), (question, answer)]
+        history = self._trim(all_turns)
         title = " ".join(question.split())[:24] if history else ""
         with self.db:
             result = self.db.execute(
@@ -183,6 +190,12 @@ class Store:
             )
             if not result.rowcount:
                 raise ValueError("会话不存在")
+            self.memory.compact(
+                peer,
+                sid,
+                all_turns[: len(all_turns) - len(history)],
+                summary_chars if self.turns and self.chars else 0,
+            )
             # A branch can finish while its parent is awaiting the provider.
             # Acknowledge only the notes actually read by this successful turn.
             if seen:
@@ -223,6 +236,7 @@ class Store:
 
     def clear(self, peer: str) -> None:
         with self.db:
+            self.memory.clear(peer)
             self.db.execute("DELETE FROM handoffs WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM turn_log WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM sessions WHERE peer=?", (peer,))

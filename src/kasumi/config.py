@@ -122,6 +122,12 @@ class Chat(Options):
         return self
 
 
+class Memory(Options):
+    enabled: bool = True
+    recall_chars: int = Field(2000, ge=0, le=8000)
+    summary_chars: int = Field(1200, ge=0, le=8000)
+
+
 class Settings(Options):
     home: Path = Path.home() / ".kasumi"
     state_dir: Path | None = None
@@ -129,6 +135,7 @@ class Settings(Options):
     openai: OpenAI = OpenAI()
     chat: Chat = Chat()
     access: Access = Access()
+    memory: Memory = Memory()
 
     @property
     def database(self) -> Path:
@@ -142,7 +149,13 @@ class Settings(Options):
 
 
 def initialize(home: Path) -> None:
-    for directory in [home, home / "memory", home / "stickers"]:
+    for directory in [
+        home,
+        home / "memory",
+        home / "memory" / "shared",
+        home / "memory" / "owner",
+        home / "stickers",
+    ]:
         directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     for name in ("kasumi.toml", "SOUL.md", "SOUL_LIGHT.md"):
         try:

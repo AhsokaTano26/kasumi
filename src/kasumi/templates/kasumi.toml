@@ -29,6 +29,11 @@ ignored_users = []  # 优先于其他名单
 private = true
 groups = true
 
+[memory]
+enabled = true
+recall_chars = 2000   # 相关笔记字符预算
+summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
+
 [chat]
 notify_takeover = false  # 旧主线完成后是否向原消息回发结果
 progress_seconds = 30  # 耗时较长时报告当前步骤，0 关闭
