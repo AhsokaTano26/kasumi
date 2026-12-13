@@ -170,6 +170,21 @@ class QQClient(AbstractAsyncContextManager):
     async def user_info(self, user: str) -> dict:
         return await self._request(f"/v2/users/{user}/info")
 
+    async def pending(self, group: str, cursor: str = "") -> dict:
+        return await self._request(
+            f"/v2/groups/{group}/join_request_list?" + urlencode({"limit": 50, "cursor": cursor})
+        )
+
+    async def review(
+        self, group: str, member: str, request_id: str, action: str, reason: str
+    ) -> None:
+        if action not in {"approve", "decline"}:
+            raise QQError("无效审批动作")
+        body = {"op": action, "join_request_id": request_id}
+        if action == "decline" and reason:
+            body["reject_reason"] = reason
+        await self._request(f"/v2/groups/{group}/approval_join_request/{member}", body)
+
     async def group_info(self, group: str, *, state: bool = False) -> dict:
         return await self._request(f"/v2/groups/{group}/" + ("bot_state" if state else "info"))
 

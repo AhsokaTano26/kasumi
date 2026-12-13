@@ -138,6 +138,8 @@ class Engine:
 
     def start(self, bot: str) -> None:
         self.workers.start(bot)
+        if self.admin:
+            self.admin.start()
 
     async def close(self) -> None:
         await self.workers.close()

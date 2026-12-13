@@ -141,6 +141,16 @@ executable = "/usr/local/bin/bili"
 
 `requests = true` 允许访客在已准入的私聊或纳管群发送 `/a request 内容`，把文字和当前聊天标识提交给主人。最长 240 字，24 小时内最多 3 条，相同文字去重。事件和请求默认保留 30 天，关系状态会保留用于判断拒收。QQ 管理接口还受 [官方平台权限和频控](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 约束。
 
+#### 入群申请
+
+需机器人在目标群担任管理员，且应用具备 [入群申请事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_join_request.html) 和 [审批接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_approval_join_request_member_openid.post.html) 权限。在已有 `[management]` 段配置 `enabled = true`，将同一群 OpenID 放入 `groups` 和 `review_groups`，重启后才会额外订阅 `GROUP_MEMBER_EVENT`。未配置规则时全部留给人工处理。
+
+1. `/a qq pending 群ID [页码]` 列出本地待办和 12 位申请编号。`/a qq sync 群ID` 从 QQ [分页补查](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_join_request_list.get.html)。默认每 300 秒补查一次，`sync_seconds = 0` 可关闭定时补查。
+2. `/a qq review 申请编号` 查看申请人、邀请人、验证内容和平台提示。`/a qq hold 申请编号` 停止自动处理。
+3. `/a qq approve 申请编号` 或 `/a qq decline 申请编号 [理由]` 复核并提交决定。审批超时会转为“待确认”，请先核实平台结果。若确认仍需操作，先用 `hold` 转为人工再处理。
+
+可选的 `[[management.join_rules]]` 见配置模板。按顺序使用首条匹配规则，只判断申请人的验证文字或问答中的回答。`match` 可选 `all`、`any`、`exact`，依次表示包含全部关键词、包含任一关键词或整条回答等于某个关键词。`action` 可选 `hold`、`approve`、`decline`。规则也适用于补查到的存量申请，配置前请检查现有待办。`delay_seconds` 默认为 60，后台每 10 秒检查到期项。执行前再次核对平台列表、申请人、申请 ID 和规则。机器人账号、风险提示、答案不全或规则发生变化的申请留待人工处理。审批状态在本地持久化，已结申请按 `keep_days` 清理，未决申请保留至办结。验证内容不会交给模型。
+
 ### 智能气泡
 
 默认 `smart` 在较长的回答里按句意拆分，`short` 偏好一条一句，`plain` 只遵循显式分段和长度限制。用户选择按 AppID、群和发送者保存。`[chat].bubble_style` 设置默认模式，`short_bubble_users` 可列出默认使用短句的 OpenID，`bubble_delay_ms` 控制多条消息之间的基础等待时间，0 表示立即发送。

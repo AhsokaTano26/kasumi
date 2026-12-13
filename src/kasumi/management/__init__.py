@@ -11,6 +11,7 @@ from kasumi.config import Settings
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.sessions import Store
 from kasumi.management.records import Records, short, valid
+from kasumi.management.reviews import Reviews
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +20,9 @@ groups、contacts、events、sent [页码]
 user 用户ID、group 群ID、bot 群ID
 members 群ID [页码] [段号]、member 群ID 成员ID
 send user或group 目标ID 内容、recall 消息ID
-requests [页码]、resolve 请求ID"""
+requests [页码]、resolve 请求ID
+pending 群ID [页码]、sync 群ID、review 申请编号
+hold、approve、decline 后接申请编号，拒绝时可附理由"""
 
 EVENTS = {
     "FRIEND_ADD": ("添加好友", True),
@@ -47,15 +50,22 @@ class Console:
         self.tasks: set[asyncio.Task] = set()
         self.cursors: dict[tuple[str, int], str] = {}
         self.next_cleanup = 0
-        self.members = False
+        self.reviews = Reviews(self.opts, self.records, api, self.alert)
+        self.members = self.reviews.enabled
+        self.monitor: asyncio.Task | None = None
         api.may_push = self.records.may_push
         if self.opts.enabled:
             api.on_sent = self.sent
             self.cleanup()
 
+    def start(self):
+        if self.reviews.enabled and self.monitor is None:
+            self.monitor = asyncio.create_task(self.reviews.run())
+
     def cleanup(self):
         if time.monotonic() >= self.next_cleanup:
             self.records.purge(self.opts.keep_days)
+            self.reviews.purge()
             self.next_cleanup = time.monotonic() + 3600
 
     def managed(self, group: str) -> bool:
@@ -71,6 +81,7 @@ class Console:
         if not self.opts.enabled or not isinstance(data, dict) or not isinstance(kind, str):
             return
         self.cleanup()
+        self.reviews.event(kind, data)
         if kind not in EVENTS:
             return
         group = kind.startswith("GROUP_")
@@ -158,6 +169,10 @@ class Console:
         rest = rest.strip()
         if not key or key == "help":
             return HELP
+        if key in {"pending", "review", "approve", "decline", "hold", "sync"}:
+            return await self.reviews.command(
+                key, first, rest, number(rest) if key == "pending" else 1
+            )
         if key in {"groups", "contacts", "events", "sent"}:
             return self.records.recent(key, number(params))
         if key == "requests":
@@ -247,6 +262,9 @@ class Console:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
 
     async def close(self):
+        if self.monitor:
+            self.monitor.cancel()
+            await asyncio.gather(self.monitor, return_exceptions=True)
         for task in self.tasks:
             task.cancel()
         await self.drain()

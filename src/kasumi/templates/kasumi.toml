@@ -65,6 +65,16 @@ first_contact = false
 preview_chars = 0 # 首次私聊通知携带的正文长度，默认不带
 requests = false # 是否允许访客用 /a request 登记请求
 keep_days = 30
+review_groups = [] # 需管理员权限并获准订阅 GROUP_MEMBER_EVENT
+sync_seconds = 300 # 设为 0 关闭定时补查，审批前仍会核实状态
+# 不配置规则时仅供人工处理。多条规则按顺序首次命中生效。
+# [[management.join_rules]]
+# group = "群OpenID"
+# keywords = ["人工复核"]
+# match = "all" # all、any 或 exact
+# action = "hold" # hold 保留、approve 通过、decline 拒绝
+# delay_seconds = 60
+# reason = ""
 
 [tools]
 max_rounds = 4

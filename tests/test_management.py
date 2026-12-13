@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 from contextlib import asynccontextmanager
 
 import httpx
@@ -45,12 +46,9 @@ async def server(tmp_path, management=None, endpoint=None):
         console = Console(cfg, store, api)
         app = Engine(cfg, store, model, api, console)
         gateway = Gateway(api, app.submit, on_event=console.event, members=console.members)
-        index = 0
 
         async def send(text, peer=ALICE):
-            nonlocal index
-            index += 1
-            msg = Message(peer, str(index), text)
+            msg = Message(peer, uuid.uuid4().hex, text)
             app.submit(msg)
             await app.drain()
             return "\n".join(

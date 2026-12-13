@@ -201,11 +201,25 @@ class Tools(Options):
     timeout_seconds: int = Field(10, ge=1, le=60)
 
 
+class JoinRule(Options):
+    group: OpenID
+    keywords: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    ] = Field(min_length=1, max_length=20)
+    match: Literal["any", "all", "exact"] = "all"
+    action: Literal["approve", "decline", "hold"]
+    reason: str = Field("", max_length=100)
+    delay_seconds: int = Field(60, ge=0, le=86400)
+
+
 class Management(Options):
     enabled: bool = False
     groups: list[OpenID] = []
     owner_alerts: list[OpenID] = []
     send_groups: list[OpenID] = []
+    review_groups: list[OpenID] = []
+    sync_seconds: int = Field(300, ge=0, le=86400)
+    join_rules: list[JoinRule] = []
     send_users: list[OpenID] = []
     first_contact: bool = False
     preview_chars: int = Field(0, ge=0, le=60)
@@ -214,6 +228,12 @@ class Management(Options):
 
     @model_validator(mode="after")
     def check_scope(self) -> Self:
+        if set(self.review_groups) - set(self.groups):
+            raise ValueError("审核群必须包含在 management.groups 中")
+        if any(rule.group not in self.review_groups for rule in self.join_rules):
+            raise ValueError("审核规则必须对应明确启用的审核群")
+        if 0 < self.sync_seconds < 60:
+            raise ValueError("定时补查间隔为 0 或至少 60 秒")
         if set(self.send_groups) - set(self.groups):
             raise ValueError("主动消息目标群必须包含在 management.groups 中")
         return self
