@@ -101,3 +101,30 @@ def test_activity_is_scoped_bounded_and_cleared(store):
     store.clear("p1")
     assert store.activity("p1") == []
     assert store.activity("p2") == [("different", "主线", "失败", 3)]
+
+
+def test_handoff_notes_expire_are_isolated_and_are_acknowledged_by_watermark(store, monkeypatch):
+    monkeypatch.setattr(sessions.time, "time", lambda: 100)
+    parent = store.active("a")
+    child = store.start("a", parent, promote=False)
+    store.save("a", child, "q", "r", notify=(parent, "first"))
+    bound, lines = store.notes("a", parent)
+    assert lines == ["first"] and store.notes("b", parent) == (0, [])
+    store.save("a", child, "q", "r", notify=(parent, "second"))
+    store.save("a", parent, "prompt", "reply", seen=bound)
+    assert store.notes("a", parent)[1] == ["second"]
+    new = store.start("a", parent, promote=True)
+    assert not store.notes("a", parent)[1] and store.notes("a", new)[1] == ["second"]
+    monkeypatch.setattr(sessions.time, "time", lambda: 2000)
+    assert store.notes("a", new) == (0, [])
+    store.clear("a")
+    assert store.db.execute("SELECT count(*) FROM handoffs").fetchone()[0] == 0
+
+
+def test_disabled_history_does_not_retain_branch_answers(tmp_path):
+    with closing(sessions.Store(tmp_path / "state.db", 0, 1000)) as s:
+        parent = s.active("a")
+        side = s.start("a", parent, promote=False)
+        s.save("a", side, "question", "answer", notify=(parent, "private"))
+        assert s.notes("a", parent) == (0, [])
+        assert s.db.execute("SELECT count(*) FROM handoffs").fetchone()[0] == 0

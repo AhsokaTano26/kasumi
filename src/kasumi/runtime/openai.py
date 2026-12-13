@@ -23,6 +23,8 @@ def _response_input(request: Request) -> ResponseInputParam:
     for user, assistant in request.history:
         messages.append({"role": "user", "content": user})
         messages.append({"role": "assistant", "content": assistant})
+    if request.context:
+        messages.append({"role": "user", "content": request.context})
     if request.images or request.pdf:
         content: list[ResponseInputContentParam] = [{"type": "input_text", "text": request.text}]
         for image in request.images:
@@ -44,6 +46,8 @@ def _chat_messages(request: Request) -> list[ChatCompletionMessageParam]:
     for user, assistant in request.history:
         messages.append({"role": "user", "content": user})
         messages.append({"role": "assistant", "content": assistant})
+    if request.context:
+        messages.append({"role": "user", "content": request.context})
     if request.images or request.pdf:
         content: list[ChatCompletionContentPartParam] = [{"type": "text", "text": request.text}]
         for image in request.images:

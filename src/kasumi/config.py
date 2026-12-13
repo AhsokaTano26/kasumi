@@ -59,6 +59,7 @@ class OpenAI(Options):
     timeout_seconds: float = Field(60, gt=0, le=300)
     web_search: bool = False
     router_model: ModelName | None = None
+    side_model: ModelName | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -100,6 +101,7 @@ class Access(Options):
 
 
 class Chat(Options):
+    notify_takeover: bool = False
     progress_seconds: int = Field(30, ge=0, le=900)
     debounce_ms: int = Field(900, ge=0, le=15000)
     media_debounce_ms: int = Field(1800, ge=0, le=15000)

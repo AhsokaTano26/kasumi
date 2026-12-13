@@ -31,6 +31,8 @@ class Job:
     stage: str = "等待处理"
     model: str = ""
     used: int = 0
+    report_to: str | None = None
+    seen: int = 0
 
     @property
     def elapsed(self) -> int:
@@ -41,8 +43,24 @@ class Job:
 
 
 def preview(message: Message, limit: int = 64) -> str:
-    text = re.sub(r"(?:https?://|data:)\S+", "[链接]", " ".join(message.text.split()))
-    return (text[:limit] + "…" if len(text) > limit else text) or "附件或引用"
+    return compact(message.text, limit) or "附件或引用"
+
+
+def compact(body: str, limit: int) -> str:
+    text = re.sub(r"(?i)(?:https?://|data:)\S+", "[链接]", " ".join(body.split()))
+    return text[:limit] + "…" if len(text) > limit else text
+
+
+def snapshot(job: Job | None, action: str) -> str:
+    if job is None:
+        return ""
+    current = job.current or (job.queue[0] if job.queue else None)
+    if not current:
+        return ""
+    return (
+        f"{action}时的主线快照 · {job.stage} · 已用 {job.elapsed} 秒 · 排队 {max(0, len(job.queue) - int(job.current is None))} 条"
+        f"\n原问题摘要「{preview(current, 400)}」。尚无最终结果，不要猜测执行细节或重复处理原任务。"
+    )
 
 
 @dataclass
@@ -267,6 +285,11 @@ class Engine:
                 else:
                     reply = "未找到唯一的会话，请用 /a ls 查看。"
             case "new" | "stop":
+                handoff = (
+                    snapshot(self.jobs.get(self.store.active(key)), "中断")
+                    if name == "stop" and arg
+                    else ""
+                )
                 self._stop(peer)
                 if name == "new":
                     sid = self.store.start(key)
@@ -274,7 +297,9 @@ class Engine:
                 else:
                     reply = "已停止当前聊天的任务。"
                 if arg or message.has_media:
-                    self._enqueue(replace(message, text=arg), self.store.active(key))
+                    self._enqueue(
+                        replace(message, text=arg, handoff=handoff), self.store.active(key)
+                    )
                     return
             case _:
                 if not arg and not message.has_media:
@@ -341,6 +366,8 @@ class Engine:
         if action in ("interrupt", "steer"):
             if action == "steer":
                 new = merge(active, new)
+            else:
+                new = replace(new, handoff=snapshot(job, "中断"))
             self._cancel(job)
         self._enqueue(new, job.sid)
 
@@ -350,10 +377,19 @@ class Engine:
             self._notice(message, "并行任务已满，请稍后再试。")
             return
         parent = self.store.active(peer.key)
+        old = self.jobs.get(parent)
+        message = replace(message, handoff=snapshot(old, "接管" if promote else "旁支"))
         sid = self.store.start(peer.key, parent, promote=promote)
-        if promote and parent in self.jobs:
-            self.jobs[parent].silent = True
+        if promote:
+            for job in self.jobs.values():
+                if job.peer == peer and job.report_to == parent:
+                    job.report_to = sid
+            if old:
+                old.silent = True
+                old.report_to = sid
         self._enqueue(message, sid)
+        if not promote:
+            self.jobs[sid].report_to = parent
 
     def _enqueue(self, message: Message, sid: str) -> None:
         if len(message.text) > self.config.chat.input_chars:
@@ -376,6 +412,8 @@ class Engine:
                 job.started = time.monotonic()
                 job.used = 0
                 job.model = self._model(job.peer)
+                if job.report_to and not job.silent and self.config.openai.side_model:
+                    job.model = self.config.openai.side_model
                 job.stage = "等待推理名额"
                 try:
                     result = await self._turn(job, job.current)
@@ -432,15 +470,32 @@ class Engine:
         if self.jobs.get(job.sid) is not job:
             return "已停止"
         job.delivering = True
-        job.stage = "保存回答" if job.silent else "发送回复"
+        deliver = not job.silent or self.config.chat.notify_takeover
+        job.stage = "发送回复" if deliver else "保存回答"
         parts = bubbles(
             answer, context.stickers, self.config.chat, group=bool(job.peer.group), used=job.used
         )
-        if parts and not job.silent:
+        if parts and deliver:
+            if job.silent:
+                parts = bubbles(
+                    "后台任务已完成\n" + answer,
+                    context.stickers,
+                    self.config.chat,
+                    group=bool(job.peer.group),
+                    used=job.used,
+                )
             await self.channel.send(replace(message, seq=1 + job.used), parts)
         if self.jobs.get(job.sid) is job:
-            self.store.save(job.peer.key, job.sid, prompt.text, answer)
-        return "已保存" if job.silent else ("已完成" if parts else "未回复")
+            notify = None
+            if job.report_to and parts:
+                source = "后台" if job.silent else "旁支"
+                destination = "已回复" if deliver else "已静默完成"
+                note = f"{source} {job.sid[:8]} {destination} · 问「{preview(message, 96)}」 · 答「{compact(answer, 250)}」"
+                notify = job.report_to, note
+            self.store.save(
+                job.peer.key, job.sid, prompt.text, answer, seen=job.seen, notify=notify
+            )
+        return "已保存" if not deliver else ("已完成" if parts else "未回复")
 
     async def _generate(self, job: Job, message: Message):
         peer = message.peer
@@ -471,6 +526,8 @@ class Engine:
                 text += "\n[图片未能读取，请勿推测其内容。]"
             if images:
                 text += f"\n[附图 {len(images)} 张]"
+            job.seen, notes = self.store.notes(peer.key, job.sid)
+            background = "\n".join(filter(None, [message.handoff, *notes]))
             prompt = Request(
                 job.model,
                 context.instructions,
@@ -479,6 +536,7 @@ class Engine:
                 images,
                 web_search=peer.owner(self.config.access) and self.config.openai.web_search,
                 pdf=pdf,
+                context=f"[对话背景]\n{background}" if background else "",
             )
             job.stage = "生成回答"
             answer = await self.model.generate(prompt)

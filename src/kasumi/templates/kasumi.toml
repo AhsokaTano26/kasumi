@@ -17,6 +17,7 @@ max_output_tokens = 1200
 timeout_seconds = 60
 web_search = false # 仅用于主人私聊，需支持 Responses 的模型
 # router_model = "gpt-5.4-mini" # 忙碌时额外调用一次模型来分类新消息，默认排队
+# side_model = "gpt-5.4-mini" # 旁支首轮可使用独立模型
 
 [access]
 # QQ 官方 OpenID 为字符串，可用 /a id 查询。空白名单允许所有人。
@@ -29,6 +30,7 @@ private = true
 groups = true
 
 [chat]
+notify_takeover = false  # 旧主线完成后是否向原消息回发结果
 progress_seconds = 30  # 耗时较长时报告当前步骤，0 关闭
 debounce_ms = 900
 media_debounce_ms = 1800

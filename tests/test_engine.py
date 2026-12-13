@@ -432,3 +432,72 @@ async def test_stop_cancels_progress_and_records_only_metadata(tmp_path):
         await app.drain()
         assert not chat.answer(old)
         assert "已停止" in chat.answer(jobs)[0] and "slow" not in chat.answer(jobs)[0]
+
+
+async def test_side_branch_sees_live_state_and_syncs_once_without_overwriting_main(tmp_path):
+    async with running(tmp_path, openai=OpenAI(side_model="side-tiny")) as ctx:
+        send, app, model, chat, store = ctx
+        send("slow")
+        await model.started.wait()
+        send("/a fork 进度如何")
+        await chat.wait_for(1)
+        side = model.prompts[-1]
+        assert side.model == "side-tiny"
+        assert "slow" in side.context and "生成回答" in side.context and "秒" in side.context
+        model.release.set()
+        await app.drain()
+        send("next", BOB)
+        await app.drain()
+        assert "进度如何" not in model.prompts[-1].context
+        send("failure")
+        await app.drain()
+        send("next")
+        await app.drain()
+        req = model.prompts[-1]
+        assert "旁支" in req.context and "答 进度如何" in req.context
+        assert "旁支" not in str(req.history)
+        send("again")
+        await app.drain()
+        assert "进度如何" not in model.prompts[-1].context
+
+
+async def test_takeover_handoff_and_deferred_result_use_new_main(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        old = send("slow")
+        await model.started.wait()
+        send("/a takeover 新内容")
+        await chat.wait_for(1)
+        assert "slow" in model.prompts[-1].context and "接管" in model.prompts[-1].context
+        model.release.set()
+        await app.drain()
+        assert not chat.answer(old)
+        send("继续")
+        await app.drain()
+        assert "后台" in model.prompts[-1].context and "答 slow" in model.prompts[-1].context
+        assert "答 slow" not in str(model.prompts[-1].history)
+
+
+async def test_pending_snapshot_redacts_links_and_replacement_carries_progress(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        send("look https://example.test/private?code=value")
+        send("/a fork follow")
+        await app.drain()
+        side = next(r for r in model.prompts if r.text == "follow")
+        assert "look" in side.context and "private" not in side.context
+        send("slow")
+        await model.started.wait()
+        send("/a stop replacement")
+        await app.drain()
+        assert "中断" in model.prompts[-1].context and "slow" in model.prompts[-1].context
+
+
+async def test_takeover_can_report_to_original_request_when_enabled(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        app.config.chat.notify_takeover = True
+        old = send("slow")
+        await model.started.wait()
+        send("/a takeover new")
+        await chat.wait_for(1)
+        model.release.set()
+        await app.drain()
+        assert "后台" in chat.answer(old)[0] and "答 slow" in str(chat.answer(old))

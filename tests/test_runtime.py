@@ -230,3 +230,14 @@ async def test_pdf_inline_payload_does_not_need_upload_or_server_side_file_id(pr
         assert payloads[0]["input"][-1]["content"][-1] == {"type": "input_file", **pdf}
     else:
         assert payloads[0]["messages"][-1]["content"][-1] == {"type": "file", "file": pdf}
+
+
+@pytest.mark.parametrize("encode", [ai._response_input, ai._chat_messages])
+def test_branch_context_is_unprivileged_and_precedes_question(encode):
+    prompt = request(context="分支消息")
+    body = encode(prompt)
+    assert body[-2:] == [
+        {"role": "user", "content": "分支消息"},
+        {"role": "user", "content": "问题"},
+    ]
+    assert "分支消息" not in prompt.instructions and prompt.history == [("上次", "回答")]

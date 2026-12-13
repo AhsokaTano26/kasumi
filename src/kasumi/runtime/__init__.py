@@ -15,6 +15,7 @@ class Request:
     images: tuple[str, ...] = ()
     web_search: bool = False
     pdf: str | None = None
+    context: str = ""
 
 
 class ModelError(Exception):

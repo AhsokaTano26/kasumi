@@ -45,6 +45,12 @@ class Store:
                 role TEXT NOT NULL, result TEXT NOT NULL, elapsed INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS by_chat ON turn_log(peer, id);
+            CREATE TABLE IF NOT EXISTS handoffs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, peer TEXT NOT NULL, sid TEXT NOT NULL,
+                body TEXT NOT NULL, expires INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS by_target ON handoffs(peer,sid,id);
+            CREATE INDEX IF NOT EXISTS by_expiry ON handoffs(expires);
         """)
         self.next_cleanup = 0
 
@@ -56,6 +62,7 @@ class Store:
         with self.db:
             if now >= self.next_cleanup:
                 self.db.execute("DELETE FROM received WHERE ts < ?", (now - 86400,))
+                self.db.execute("DELETE FROM handoffs WHERE expires <= ?", (now,))
                 self.next_cleanup = now + 3600
             result = self.db.execute(
                 "INSERT OR IGNORE INTO received VALUES (?,?,?)", (peer, message_id, now)
@@ -96,6 +103,10 @@ class Store:
                 )
                 if not copied.rowcount:
                     raise ValueError("会话不存在")
+                if promote:
+                    self.db.execute(
+                        "UPDATE handoffs SET sid=? WHERE peer=? AND sid=?", (sid, peer, parent)
+                    )
             else:
                 self.db.execute("INSERT INTO sessions VALUES (?,?,0,'[]','')", (sid, peer))
             if promote:
@@ -144,7 +155,25 @@ class Store:
         ).fetchone()
         return self._trim(json.loads(row[0])) if row else []
 
-    def save(self, peer: str, sid: str, question: str, answer: str) -> None:
+    def notes(self, peer: str, sid: str) -> tuple[int, list[str]]:
+        if not self.turns:
+            return 0, []
+        rows = self.db.execute(
+            "SELECT id,body FROM handoffs WHERE peer=? AND sid=? AND expires>? ORDER BY id",
+            (peer, sid, int(time.time())),
+        ).fetchall()
+        return (rows[-1][0], [row[1] for row in rows]) if rows else (0, [])
+
+    def save(
+        self,
+        peer: str,
+        sid: str,
+        question: str,
+        answer: str,
+        *,
+        seen: int = 0,
+        notify: tuple[str, str] | None = None,
+    ) -> None:
         history = self._trim([*self.history(peer, sid), (question, answer)])
         title = " ".join(question.split())[:24] if history else ""
         with self.db:
@@ -154,6 +183,24 @@ class Store:
             )
             if not result.rowcount:
                 raise ValueError("会话不存在")
+            # A branch can finish while its parent is awaiting the provider.
+            # Acknowledge only the notes actually read by this successful turn.
+            if seen:
+                self.db.execute(
+                    "DELETE FROM handoffs WHERE peer=? AND sid=? AND id<=?", (peer, sid, seen)
+                )
+            if notify and self.turns:
+                target, body = notify
+                self.db.execute(
+                    "INSERT INTO handoffs(peer,sid,body,expires) SELECT peer,id,?,? FROM sessions "
+                    "WHERE peer=? AND id=?",
+                    (body[:480], int(time.time()) + 1800, peer, target),
+                )
+                self.db.execute(
+                    "DELETE FROM handoffs WHERE id IN (SELECT id FROM handoffs "
+                    "WHERE peer=? AND sid=? ORDER BY id DESC LIMIT -1 OFFSET 5)",
+                    (peer, target),
+                )
 
     def log_turn(self, peer: str, sid: str, role: str, result: str, elapsed: int) -> None:
         # Keep no message content in the activity log, even when history is enabled.
@@ -176,6 +223,7 @@ class Store:
 
     def clear(self, peer: str) -> None:
         with self.db:
+            self.db.execute("DELETE FROM handoffs WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM turn_log WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM sessions WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM chats WHERE peer=?", (peer,))
