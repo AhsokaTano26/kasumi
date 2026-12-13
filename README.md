@@ -110,6 +110,20 @@ groups = ["允许查询该仓库的群OpenID"]
 
 前台和独立后台任务均可使用 [OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)。`[tools]` 默认每次回答最多 4 轮、6 次本地工具调用，每次最多返回 4000 字符，单次工具超时 10 秒，整轮仍受模型超时限制。多轮调用会产生额外模型用量。工具返回值不单独写入历史，回答可能引用这些内容。模型没有终端、文件写入或提交权限。
 
+网页和哔哩哔哩工具使用同样的 `owner`、`users` 和 `groups` 授权方式。示例只向主人和本地终端开放。
+
+```toml
+[tools.pages]
+hosts = ["docs.example.org"]
+
+[tools.bilibili]
+executable = "/usr/local/bin/bili"
+```
+
+网页阅读仅提供用户本轮正文中明确给出的 HTTPS 地址。域名必须完全匹配，不接受用户信息、查询串或片段，不跟随跳转。每轮最多提供 4 个链接，只下载公开地址返回的有限文本内容，每页最多 1 MB，不执行脚本。
+
+哔哩哔哩工具需要自行安装与 [Madoka 所用命令](https://github.com/majmadoka/madoka/blob/53396f5f51548194d1556d1c2d426571da8b8057/scripts/core/biliscope) 兼容的 `bili`。支持公开视频信息、字幕、评论、站内摘要、相关视频、搜索、用户与投稿、热门及排行。仅允许固定子命令，视频号、UID 或搜索词必须出自本次提问。没有账号登录、下载音频或写入站点操作。外部程序会在临时目录中运行，请使用可信的可执行文件。临时目录和精简环境变量不能替代操作系统隔离。
+
 ### 智能气泡
 
 默认 `smart` 在较长的回答里按句意拆分，`short` 偏好一条一句，`plain` 只遵循显式分段和长度限制。用户选择按 AppID、群和发送者保存。`[chat].bubble_style` 设置默认模式，`short_bubble_users` 可列出默认使用短句的 OpenID，`bubble_delay_ms` 控制多条消息之间的基础等待时间，0 表示立即发送。

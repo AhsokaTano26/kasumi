@@ -173,7 +173,24 @@ class Repository(Scope):
         return str(path)
 
 
+class PageReader(Scope):
+    hosts: list[Annotated[str, StringConstraints(pattern=r"^[a-z0-9.-]{1,253}$")]] = []
+
+
+class Bilibili(Scope):
+    executable: str = Field(min_length=1)
+
+    @field_validator("executable")
+    @classmethod
+    def absolute(cls, value: str) -> str:
+        if not Path(value).is_absolute():
+            raise ValueError("请填写 bili 的绝对路径")
+        return value
+
+
 class Tools(Options):
+    pages: PageReader = PageReader()
+    bilibili: Bilibili | None = None
     repositories: dict[OpenID, Repository] = {}
     max_rounds: int = Field(4, ge=1, le=12)
     max_calls: int = Field(6, ge=1, le=24)

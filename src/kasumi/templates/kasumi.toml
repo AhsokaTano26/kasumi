@@ -57,6 +57,16 @@ max_rounds = 4
 max_calls = 6
 output_chars = 4000
 timeout_seconds = 10
+# [tools.pages]
+# hosts = ["docs.example.org"]
+# owner = true
+# groups = []
+# users = []
+# [tools.bilibili]
+# executable = "/usr/local/bin/bili"
+# owner = true
+# groups = []
+# users = []
 # 可重复添加仓库。用户和群分开授权，路径只在本机使用。
 # [tools.repositories.music]
 # path = "/srv/public/music"

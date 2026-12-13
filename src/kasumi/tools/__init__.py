@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from kasumi.config import Scope, Settings, Tools
 from kasumi.core.conversation import Peer
-from kasumi.tools import repository
+from kasumi.tools import bilibili, repository, web
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +56,38 @@ class Toolbox:
                 schema,
                 "查询代码仓库",
                 query,
+            )
+        pages = cfg.tools.pages
+        if allowed(pages) and (urls := web.extract(question, pages.hosts)):
+            web_schema = web.Query.model_json_schema()
+            web_schema["properties"]["url"]["enum"] = urls
+
+            async def read_page(args):
+                url = web.Query.model_validate(args).url
+                if url not in urls:
+                    raise ValueError
+                return await web.read(url)
+
+            box.functions["read_page"] = Function(
+                "读取当前提问中明确提供的公开 HTTPS 网页，返回标题、页面类型和可见正文。",
+                web_schema,
+                "读取指定网页",
+                read_page,
+            )
+        bili = cfg.tools.bilibili
+        if bili and allowed(bili):
+
+            async def read_bili(args):
+                return await bilibili.run(
+                    bili.executable, bilibili.Query.model_validate(args), question
+                )
+
+            box.functions["bilibili"] = Function(
+                "查询哔哩哔哩公开内容。视频操作的 target 填原问题中的 BV 或 av 号，"
+                "用户操作填数字 UID，search 填原问题中的搜索词，hot 和 rank 填空字符串。",
+                bilibili.Query.model_json_schema(),
+                "查询哔哩哔哩",
+                read_bili,
             )
         return box if box.functions else None
 
