@@ -9,6 +9,8 @@ from pathlib import Path
 
 from kasumi.config import ConfigError, Settings, initialize, load
 from kasumi.core import stickers
+from kasumi.core.background import deadline
+from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
 
@@ -49,12 +51,47 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
     return 0
 
 
+def enqueue_wake(settings: Settings, user: str, after: str, prompt: str) -> str:
+    try:
+        peer = Peer(settings.qq.app_id, user) if user else Peer("terminal", "local")
+        due = deadline(after) if after else 0
+        if not (
+            settings.background.enabled
+            and peer.owner(settings.access)
+            and peer.allowed(settings.access)
+        ):
+            raise ConfigError("未开启后台任务或该用户未获授权。")
+        if len(prompt) > settings.chat.input_chars:
+            raise ConfigError("任务文字过长。")
+        with closing(
+            Store(settings.database, settings.chat.history_turns, settings.chat.history_chars)
+        ) as store:
+            model = store.model(peer.key)
+            if model not in settings.openai.available_models:
+                model = settings.openai.model
+            return store.background.submit(
+                peer,
+                store.active(peer.key),
+                "",
+                model,
+                prompt.split("||"),
+                max_pending=settings.background.max_pending,
+                due=due,
+            )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="kasumi", description="Kasumi · QQ 官方机器人和 OpenAI")
     parser.add_argument("--config", type=Path, help="指定本地 TOML 配置文件")
     parser.add_argument("--check", action="store_true", help="离线检查配置和凭证是否齐全")
     actions = parser.add_subparsers(dest="action")
     stickers.commands(actions)
+    wake = actions.add_parser("wake", help="向本地队列写入任务，默认绑定终端会话")
+    wake.add_argument("--user", default="", help="目标主人私聊的用户 OpenID")
+    wake.add_argument("--after", default="", help="延时，例如 15m 或 2h")
+    wake.add_argument("prompt")
     actions.add_parser("init", help="初始化私有目录，保留已有文件")
     actions.add_parser("run", help="连接 QQ WebSocket（默认）")
     chat = actions.add_parser("chat", help="仅在终端对话，不连接 QQ")
@@ -66,6 +103,10 @@ def main() -> int:
         logging.getLogger(name).setLevel(logging.WARNING)
     try:
         settings = load(args.config)
+        if args.action == "wake":
+            gid = enqueue_wake(settings, args.user, args.after, args.prompt)
+            print(f"已登记任务组 {gid}，由对应的 Kasumi 进程领取。")
+            return 0
         if args.action == "stickers":
             stickers.manage(settings.home / "stickers", args)
             return 0

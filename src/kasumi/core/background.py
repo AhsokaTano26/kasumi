@@ -1,5 +1,6 @@
 """Durable private batches. Only a worker holding the current lease can publish a result."""
 
+import re
 import secrets
 import sqlite3
 import time
@@ -8,6 +9,19 @@ from dataclasses import dataclass
 from kasumi.core.conversation import Peer
 
 LEASE = 90
+
+
+def deadline(value: str) -> int:
+    matched = re.fullmatch(r"([1-9][0-9]{0,6})([smhd])", value)
+    if (
+        not matched
+        or (seconds := int(matched[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[matched[2]])
+        > 30 * 86400
+    ):
+        raise ValueError("时间使用 10s、5m、2h 或 1d 格式，最长 30 天。")
+    return int(time.time()) + seconds
+
+
 LABELS = {
     "queued": "等待中",
     "running": "运行中",
@@ -28,6 +42,16 @@ class Task:
     prompt: str
 
 
+@dataclass(frozen=True)
+class Wake:
+    gid: str
+    peer: Peer
+    sid: str
+    msg: str
+    created: int
+    body: str
+
+
 class Queue:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
@@ -40,6 +64,10 @@ class Queue:
                 FOREIGN KEY(sid) REFERENCES sessions(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS job_owner ON job_groups(peer,finished,due);
+            CREATE TABLE IF NOT EXISTS job_wakes(
+                gid TEXT PRIMARY KEY REFERENCES job_groups(gid) ON DELETE CASCADE,
+                delivery TEXT NOT NULL DEFAULT '待通知'
+            );
             CREATE TABLE IF NOT EXISTS job_parts(
                 gid TEXT NOT NULL REFERENCES job_groups(gid) ON DELETE CASCADE,
                 part INTEGER NOT NULL,prompt TEXT NOT NULL,state TEXT NOT NULL,
@@ -93,8 +121,13 @@ class Queue:
             "AND NOT EXISTS(SELECT 1 FROM job_parts WHERE gid=? AND state IN ('queued','running'))",
             (now, gid, gid),
         )
+        self.db.execute(
+            "INSERT OR IGNORE INTO job_wakes(gid) SELECT gid FROM job_groups "
+            "WHERE gid=? AND finished IS NOT NULL",
+            (gid,),
+        )
 
-    def claim(self, peer: Peer) -> Task | None:
+    def claim(self, peer: Peer, *, busy: bool = False) -> Task | None:
         now = int(time.time())
         with self.db:
             # A write transaction avoids two processes observing the same queued part.
@@ -103,9 +136,10 @@ class Queue:
                 item = self.db.execute(
                     "SELECT gid,part,sid,model,prompt,attempts FROM job_groups JOIN job_parts USING(gid) "
                     "WHERE peer=? AND finished IS NULL AND due<=? AND "
+                    "(?=0 OR (msg<>'' AND due=created)) AND "
                     "(state='queued' OR (state='running' AND lease<=?)) "
                     "ORDER BY due,created,job_groups.rowid,part LIMIT 1",
-                    (peer.key, now, now),
+                    (peer.key, now, busy, now),
                 ).fetchone()
                 if not item:
                     return None
@@ -189,6 +223,7 @@ class Queue:
             ).rowcount:
                 return False
             now = int(time.time())
+            self.db.execute("DELETE FROM job_wakes WHERE gid=?", (gid,))
             self.db.execute(
                 "UPDATE job_groups SET finished=NULL,created=?,due=?,msg=? WHERE gid=?",
                 (now, now, msg, gid),
@@ -232,10 +267,36 @@ class Queue:
         rows = self.parts(peer, gid)
         if not rows:
             return "没有找到该后台任务。"
-        lines = [f"任务组 {gid}"]
+        row = self.db.execute("SELECT delivery FROM job_wakes WHERE gid=?", (gid,)).fetchone()
+        lines = [f"任务组 {gid}" + (f" · {row[0]}" if row else "")]
         for part, prompt, state, answer, phase in rows:
             title = " ".join(prompt.split())[:80]
             lines.append(f"{part}. {LABELS[state]} {phase} · {title}")
             if answer:
                 lines.append(answer)
         return "\n".join(lines)
+
+    def pending(self, peer: Peer) -> Wake | None:
+        row = self.db.execute(
+            "SELECT gid,sid,msg,created FROM job_groups JOIN job_wakes USING(gid) "
+            "WHERE peer=? AND delivery='待通知' ORDER BY finished,job_groups.rowid LIMIT 1",
+            (peer.key,),
+        ).fetchone()
+        if not row:
+            return None
+        gid, sid, msg, created = row
+        rows = self.parts(peer, gid)
+        size = 700 // len(rows)
+        lines = [f"后台任务 {gid} 已结束"]
+        for part, prompt, state, answer, _ in rows:
+            brief = f"{part}. {LABELS[state]} · {prompt[:30]}\n{answer}"
+            lines.append(brief if len(brief) <= size else brief[: size - 1] + "…")
+        lines.append(f"全文 /a job {gid}")
+        return Wake(gid, peer, sid, msg, created, "\n".join(lines))
+
+    def delivered(self, wake: Wake, result: str) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE job_wakes SET delivery=? WHERE gid=? AND delivery='送达未知'",
+                (result, wake.gid),
+            )

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from kasumi.core.background import Queue
+from kasumi.core.background import Queue, Wake
 from kasumi.core.memory import Notebook
 
 
@@ -215,16 +215,32 @@ class Store:
                 )
             if notify and self.turns:
                 target, body = notify
-                self.db.execute(
-                    "INSERT INTO handoffs(peer,sid,body,expires) SELECT peer,id,?,? FROM sessions "
-                    "WHERE peer=? AND id=?",
-                    (body[:480], int(time.time()) + 1800, peer, target),
-                )
-                self.db.execute(
-                    "DELETE FROM handoffs WHERE id IN (SELECT id FROM handoffs "
-                    "WHERE peer=? AND sid=? ORDER BY id DESC LIMIT -1 OFFSET 5)",
-                    (peer, target),
-                )
+                self._handoff(peer, target, body)
+
+    def _handoff(self, peer: str, sid: str, body: str, seconds: int = 1800) -> None:
+        self.db.execute(
+            "INSERT INTO handoffs(peer,sid,body,expires) SELECT peer,id,?,? FROM sessions "
+            "WHERE peer=? AND id=?",
+            (body[:900], int(time.time()) + seconds, peer, sid),
+        )
+        self.db.execute(
+            "DELETE FROM handoffs WHERE id IN (SELECT id FROM handoffs "
+            "WHERE peer=? AND sid=? ORDER BY id DESC LIMIT -1 OFFSET 5)",
+            (peer, sid),
+        )
+
+    def reserve_wake(self, wake: Wake) -> bool:
+        # Mark before network I/O. A process crash after QQ accepted a message must not replay it.
+        with self.db:
+            if not self.db.execute(
+                "UPDATE job_wakes SET delivery='送达未知' WHERE gid=? "
+                "AND delivery='待通知' AND EXISTS(SELECT 1 FROM job_groups WHERE gid=? AND peer=? AND sid=? AND msg=? AND created=?)",
+                (wake.gid, wake.gid, wake.peer.key, wake.sid, wake.msg, wake.created),
+            ).rowcount:
+                return False
+            if self.turns and self.chars:
+                self._handoff(wake.peer.key, wake.sid, wake.body, 86400)
+            return True
 
     def log_turn(self, peer: str, sid: str, role: str, result: str, elapsed: int) -> None:
         # Keep no message content in the activity log, even when history is enabled.

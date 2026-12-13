@@ -3,9 +3,10 @@
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 
 from kasumi.config import Settings
-from kasumi.core.background import LEASE, Queue, Task
+from kasumi.core.background import LEASE, Queue, Task, Wake, deadline
 from kasumi.core.bubbles import clean_reply
 from kasumi.core.conversation import Channel, Message, Peer, persona
 from kasumi.core.sessions import Store
@@ -15,7 +16,14 @@ log = logging.getLogger(__name__)
 
 
 class Workers:
-    def __init__(self, cfg: Settings, store: Store, model: Backend, channel: Channel):
+    def __init__(
+        self,
+        cfg: Settings,
+        store: Store,
+        model: Backend,
+        channel: Channel,
+        busy: Callable[[Peer], bool],
+    ):
         self.cfg = cfg
         self.opts = cfg.background
         self.store = store
@@ -23,6 +31,9 @@ class Workers:
         self.model = model
         self.channel = channel
         self.tasks: dict[Task, asyncio.Task] = {}
+        self.busy = busy
+        self.notifications: dict[Peer, asyncio.Task] = {}
+        self.acks: set[tuple[Peer, str]] = set()
         self.poller: asyncio.Task | None = None
         self.bot = ""
         self.closing = False
@@ -54,11 +65,16 @@ class Workers:
         if msg.has_media:
             return "后台任务目前只接收文字。", False
         try:
-            if name == "bg":
+            if name in ("bg", "after"):
+                due = 0
+                if name == "after":
+                    delay, _, arg = arg.partition(" ")
+                    due = deadline(delay)
                 parts = arg.split("||")
                 gid = self.queue.submit(
-                    peer, sid, msg.id, model, parts, max_pending=self.opts.max_pending
+                    peer, sid, msg.id, model, parts, max_pending=self.opts.max_pending, due=due
                 )
+                self.acks.add((peer, msg.id))
                 return (
                     f"已登记任务组 {gid}，共 {len(parts)} 项。\n/a job {gid} 查看进度和结果。",
                     True,
@@ -72,6 +88,7 @@ class Workers:
                 return "没有可取消的任务。", False
             if op == "retry":
                 if self.queue.retry(peer, gid, max_pending=self.opts.max_pending, msg=msg.id):
+                    self.acks.add((peer, msg.id))
                     return f"正在重试 {gid} 中失败的任务。", True
                 return "没有可重试的任务，请等任务组结束后再试。", False
             if not gid or (op and not (op.isdecimal() and len(op) < 5)):
@@ -93,6 +110,7 @@ class Workers:
         try:
             await self.channel.send(msg, [reply])
         finally:
+            self.acks.discard((msg.peer, msg.id))
             if not self.bot:
                 self.bot = msg.peer.bot
             self.pump()
@@ -106,12 +124,36 @@ class Workers:
         peers = self.peers()
         while len(self.tasks) < self.opts.concurrency:
             for peer in peers:
-                if item := self.queue.claim(peer):
+                if item := self.queue.claim(peer, busy=self.busy(peer)):
                     self.tasks[item] = asyncio.create_task(self._run(item))
                     self.tasks[item].add_done_callback(self._complete)
                     break
             else:
                 break
+        for peer in peers:
+            if peer in self.notifications or self.busy(peer):
+                continue
+            if (wake := self.queue.pending(peer)) and (peer, wake.msg) not in self.acks:
+                task = self.notifications[peer] = asyncio.create_task(self._notify(wake))
+                task.add_done_callback(self._complete)
+
+    async def _notify(self, wake: Wake):
+        peer = wake.peer
+        if self.busy(peer) or not self.allowed(peer) or not self.store.reserve_wake(wake):
+            return
+        result = "待领取"
+        try:
+            if self.opts.notify:
+                if peer.bot == "terminal" or (wake.msg and 0 <= time.time() - wake.created < 3500):
+                    await self.channel.send(Message(peer, wake.msg, "", seq=2), [wake.body])
+                    result = "已回复"
+                elif self.opts.active_notifications:
+                    await self.channel.push(peer, wake.body)
+                    result = "已主动通知"
+        except Exception as exc:
+            log.warning("独立任务通知未确认 %s", type(exc).__name__)
+            return
+        self.queue.delivered(wake, result)
 
     async def _poll(self):
         while True:
@@ -122,6 +164,12 @@ class Workers:
                 log.error("轮询后台任务失败 %s", type(error).__name__)
 
     def _complete(self, task: asyncio.Task):
+        for peer, notice in list(self.notifications.items()):
+            if notice is task:
+                del self.notifications[peer]
+                if not task.cancelled() and (error := task.exception()) is not None:
+                    log.error("任务唤醒异常 %s", type(error).__name__)
+                break
         for item, worker in list(self.tasks.items()):
             if task is worker:
                 del self.tasks[item]
@@ -176,19 +224,24 @@ class Workers:
             await asyncio.gather(heartbeat, return_exceptions=True)
 
     def stop(self, peer: Peer, gid: str = ""):
+        if not gid and peer in self.notifications:
+            self.notifications[peer].cancel()
         for item, task in self.tasks.items():
             if item.peer == peer and (not gid or gid == item.gid):
                 task.cancel()
 
     async def wait(self):
-        while self.tasks:
-            await asyncio.gather(*tuple(self.tasks.values()), return_exceptions=True)
+        while self.tasks or self.notifications:
+            # gather() may finish synchronously on already-completed tasks. Let
+            # the callbacks retire them and schedule dependent notifications.
+            await asyncio.wait([*self.tasks.values(), *self.notifications.values()])
+            await asyncio.sleep(0)
 
     async def close(self):
         self.closing = True
         if self.poller:
             self.poller.cancel()
             await asyncio.gather(self.poller, return_exceptions=True)
-        for task in self.tasks.values():
+        for task in (*self.tasks.values(), *self.notifications.values()):
             task.cancel()
         await self.wait()

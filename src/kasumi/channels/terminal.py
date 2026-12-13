@@ -9,6 +9,9 @@ from kasumi.core.engine import Engine
 class Terminal:
     """A local conversation with its own history. It cannot send QQ messages."""
 
+    async def push(self, peer: Peer, text: str) -> None:
+        print(text, flush=True)
+
     async def typing(self, message: Message, seconds: int) -> None:
         pass
 

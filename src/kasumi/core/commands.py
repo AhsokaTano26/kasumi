@@ -10,6 +10,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a status  查看阶段、耗时和排队数
 /a jobs  查看运行中和最近结束的任务
 /a bg 任务一 || 任务二  主人私聊后台运行
+/a after 10m 任务  延时后台运行
 /a job 任务组ID [页码|cancel|retry]
 /a stop [问题]  停止当前聊天的任务
 /a fork 问题  并行回答，不切换主会话
@@ -32,6 +33,7 @@ _COMMANDS = {
     "stop",
     "jobs",
     "job",
+    "after",
     "fork",
     "takeover",
     "queue",

@@ -14,7 +14,7 @@ import httpx
 from kasumi.channels.elements import decode as decode
 from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
-from kasumi.core.conversation import Attachment, Bubble, Message
+from kasumi.core.conversation import Attachment, Bubble, Message, Peer
 
 API = "https://api.bot.qq.com"
 log = logging.getLogger(__name__)
@@ -161,6 +161,12 @@ class QQClient(AbstractAsyncContextManager):
                 "input_notify": {"input_type": 1, "input_second": seconds},
             },
         )
+
+    async def push(self, peer: Peer, text: str) -> None:
+        if peer.bot != self.config.app_id:
+            raise QQError("无法跨应用发送消息")
+        target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
+        await self._request(target + "/messages", {"msg_type": 0, "content": text})
 
     async def send(self, message: Message, parts: list[Bubble]) -> list[str]:
         references = []

@@ -147,6 +147,8 @@ class Memory(Options):
 
 class Background(Options):
     enabled: bool = True
+    notify: bool = True
+    active_notifications: bool = False
     concurrency: int = Field(2, ge=1, le=8)
     max_pending: int = Field(6, ge=1, le=12)
     keep_days: int = Field(7, ge=1, le=365)

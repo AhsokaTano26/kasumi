@@ -45,6 +45,8 @@ summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
 
 [background]
 enabled = true # 仅主人私聊和本地终端
+notify = true # 在有效窗口内被动回复任务结果
+active_notifications = false # 需要平台主动消息权限，仅用于主人私聊的过期或外部任务
 concurrency = 2
 max_pending = 6 # 每位主人最多同时保留的未结束任务组
 keep_days = 7

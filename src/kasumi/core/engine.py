@@ -91,7 +91,7 @@ class Engine:
     def __init__(self, config: Settings, store: Store, model: Backend, channel: Channel):
         self.config, self.store, self.model, self.channel = config, store, model, channel
         self.groups = GroupContext(config.chat)
-        self.workers = Workers(config, store, model, channel)
+        self.workers = Workers(config, store, model, channel, self._busy)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
         self.jobs: dict[str, Job] = {}
         self.waiting: dict[Peer, Pending] = {}
@@ -114,7 +114,15 @@ class Engine:
 
     async def drain(self) -> None:
         while self.tasks:
-            await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+            await asyncio.wait(tuple(self.tasks))
+            await asyncio.sleep(0)
+
+    def _busy(self, peer: Peer) -> bool:
+        return (
+            peer in self.waiting
+            or peer in self.routing
+            or any(job.peer == peer for job in self.jobs.values())
+        )
 
     def start(self, bot: str) -> None:
         self.workers.start(bot)
@@ -310,7 +318,7 @@ class Engine:
                     reply += f"\n群 OpenID {peer.group}"
             case "status" | "jobs":
                 reply = self._status(peer, history=name == "jobs")
-            case "bg" | "job":
+            case "bg" | "job" | "after":
                 reply, started = self.workers.command(
                     message, self.store.active(key), self._model(peer), name, arg
                 )
@@ -495,6 +503,7 @@ class Engine:
         finally:
             if self.jobs.get(job.sid) is job:
                 del self.jobs[job.sid]
+            self.workers.pump()
 
     async def _report_progress(self, job: Job, message: Message) -> None:
         interval = self.config.chat.progress_seconds
