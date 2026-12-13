@@ -13,6 +13,7 @@ from kasumi.core.background import deadline
 from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
+from kasumi.service import Health, backup, serve
 
 
 async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
@@ -46,12 +47,15 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                     if task and sys.platform != "win32":
                         loop.add_signal_handler(signal.SIGTERM, task.cancel)
                     try:
-                        engine.start(settings.qq.app_id)
-                        await Gateway(
-                            api, engine.submit, on_event=console.event, members=console.members
-                        ).run()
+                        await serve(
+                            engine,
+                            Gateway(
+                                api, engine.submit, on_event=console.event, members=console.members
+                            ),
+                        )
                     finally:
-                        await engine.close()
+                        if task and sys.platform != "win32":
+                            loop.remove_signal_handler(signal.SIGTERM)
     return 0
 
 
@@ -92,6 +96,10 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="离线检查配置和凭证是否齐全")
     actions = parser.add_subparsers(dest="action")
     stickers.commands(actions)
+    save = actions.add_parser("backup", help="在线备份本机 SQLite 数据库，不覆盖旧备份")
+    save.add_argument("destination", type=Path)
+    health = actions.add_parser("health", help="读取本机 QQ 连接健康状态")
+    health.add_argument("--idle", action="store_true", help="任务仍在运行时返回 3")
     wake = actions.add_parser("wake", help="向本地队列写入任务，默认绑定终端会话")
     wake.add_argument("--user", default="", help="目标主人私聊的用户 OpenID")
     wake.add_argument("--after", default="", help="延时，例如 15m 或 2h")
@@ -107,6 +115,19 @@ def main() -> int:
         logging.getLogger(name).setLevel(logging.WARNING)
     try:
         settings = load(args.config)
+        if args.action == "backup":
+            try:
+                backup(settings, args.destination)
+            except FileExistsError:
+                raise ConfigError("备份目标已经存在，请指定新文件。") from None
+            except FileNotFoundError:
+                raise ConfigError("当前配置没有可备份的本地数据库。") from None
+            print(f"备份已完成并通过 SQLite 完整性检查 · {args.destination}")
+            return 0
+        if args.action == "health":
+            status, info = Health(settings).check(args.idle)
+            print(info)
+            return status
         if args.action == "wake":
             gid = enqueue_wake(settings, args.user, args.after, args.prompt)
             print(f"已登记任务组 {gid}，由对应的 Kasumi 进程领取。")

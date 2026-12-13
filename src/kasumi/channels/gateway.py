@@ -148,6 +148,7 @@ class Gateway:
                 log.warning("QQ 连接异常 %s", type(exc).__name__)
             if self.ready:
                 backoff = 1
+            self.ready = False
             delay = backoff + random.random()
             log.info("将在 %.1f 秒后重连 QQ", delay)
             await asyncio.sleep(delay)

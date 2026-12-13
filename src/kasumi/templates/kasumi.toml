@@ -55,6 +55,9 @@ max_pending = 6 # 每位主人最多同时保留的未结束任务组
 keep_days = 7
 poll_seconds = 5
 
+[service]
+shutdown_seconds = 60 # 停止接收新事件后等待已接收任务的最长时间
+
 [management]
 enabled = false
 groups = [] # 可查询、管理的群 OpenID，空名单不管理任何群

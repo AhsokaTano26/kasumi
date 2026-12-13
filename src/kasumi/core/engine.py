@@ -141,6 +141,14 @@ class Engine:
         if self.admin:
             self.admin.start()
 
+    async def settle(self) -> None:
+        for peer in set(self.waiting) | set(self.routing):
+            self._flush(peer)
+        await self.drain()
+        await self.workers.wait()
+        if self.admin:
+            await self.admin.drain()
+
     async def close(self) -> None:
         await self.workers.close()
         self.jobs.clear()

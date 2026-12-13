@@ -247,6 +247,10 @@ class Management(Options):
         return self
 
 
+class Service(Options):
+    shutdown_seconds: float = Field(60, ge=0, le=600)
+
+
 class Settings(Options):
     home: Path = Path.home() / ".kasumi"
     state_dir: Path | None = None
@@ -258,6 +262,7 @@ class Settings(Options):
     background: Background = Background()
     tools: Tools = Tools()
     management: Management = Management()
+    service: Service = Service()
 
     @model_validator(mode="after")
     def validate_owners(self) -> Self:

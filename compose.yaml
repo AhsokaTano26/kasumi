@@ -3,6 +3,13 @@ services:
     build: .
     init: true
     restart: unless-stopped
+    stop_grace_period: 90s
+    healthcheck:
+      test: ["CMD", "kasumi", "health"]
+      interval: 20s
+      timeout: 8s
+      start_period: 45s
+      retries: 3
     environment:
       QQ_BOT_ID: ${QQ_BOT_ID:-}
       QQ_BOT_SECRET: ${QQ_BOT_SECRET:-}
@@ -15,7 +22,7 @@ services:
       - kasumi-data:/var/lib/kasumi
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=256m,mode=1777
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
