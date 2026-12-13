@@ -588,3 +588,19 @@ async def test_scoped_markdown_retrieval_hot_reload_and_no_symlink_leak(tmp_path
         send("音乐节安排", GROUP)
         await app.drain()
         assert "改期了" not in model.prompts[-1].context
+
+
+async def test_bubble_preference_survives_session_change_and_is_peer_scoped(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        send("/a bubbles short")
+        x = send("/a new 你好呀！晚上好。")
+        await app.drain()
+        assert len(chat.answer(x)) == 2 and len(model.prompts) == 1
+        y = send("你好呀！晚上好。", GROUP)
+        last = send("/a last")
+        await app.drain()
+        assert len(chat.answer(y)) == 1 and len(chat.answer(last)) == 2
+        send("/a bubbles reset")
+        z = send("你好呀！晚上好。")
+        await app.drain()
+        assert len(chat.answer(z)) == 1

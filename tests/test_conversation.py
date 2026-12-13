@@ -85,3 +85,41 @@ def test_progress_leaves_room_for_final_text():
     parts = chat.bubbles("a[[split]]b[[split]]c", {}, Chat(), used=2)
     assert parts == ["a", "b\nc"]
     assert chat.bubbles("answer", {}, Chat(max_bubbles=1), used=1) == []
+
+
+def test_smart_bubbles_short_mode_urls_brackets_and_markup():
+    short = Chat(bubble_style="short", bubble_chars=96)
+    url = "https://example.org/music?id=42&list=abc"
+    first = "先看看（真的？好呀！）这个链接 " + url + "。"
+    message = first + "然后再告诉我结果！"
+    pieces = chat.bubbles(message, {}, short)
+    assert pieces == [first, "然后再告诉我结果！"]
+    assert chat.bubbles(message, {}, Chat(bubble_style="plain")) == [message]
+    assert chat.bubbles(" **好的**！[[split]]收到。", {}, short) == ["好的！", "收到。"]
+    assert chat.bubbles(" <think>隐藏内容</think> 明白", {}, short) == ["明白"]
+    assert chat.bubbles("[[NOREPLY]]。", {}, short) == []
+    assert chat.bubbles("有正文。\n[[noreply]]！", {}, Chat()) == ["有正文。"]
+    assert chat.bubbles("```python\nprint(1)\n```", {}, short) == ["print(1)"]
+
+
+def test_smart_bubbles_do_not_lose_text_to_stickers_or_short_breaks(tmp_path):
+    short = Chat(bubble_style="short", bubble_chars=64, max_bubbles=2)
+    msg = "第一句话。" * 18
+    parts = chat.bubbles(msg, {}, short)
+    assert len(parts) <= 2 and "".join(parts).replace("\n", "") == msg
+    parts = chat.bubbles("[sticker:happy][sticker:happy]重要信息", {"happy": tmp_path / "s"}, short)
+    assert "重要信息" in str(parts)
+    link = "https://example.org/" + "x" * 44
+    parts = chat.bubbles("看看这个 " + link + " 好用", {}, Chat(bubble_chars=64))
+    assert link in parts
+
+
+def test_long_punctuation_and_incomplete_thought_dont_leak():
+    assert chat.bubbles("你好<think>private", {}, Chat()) == ["你好"]
+    assert chat.bubbles("<analysis>private</analysis>正文", {}, Chat()) == ["正文"]
+    assert (
+        chat.bubbles("链接 https://example.org/" + "a" * 100 + "。", {}, Chat(bubble_chars=64))[
+            0
+        ].find("https://")
+        < 0
+    )

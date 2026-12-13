@@ -48,3 +48,6 @@ queue_size = 5
 max_per_minute = 20
 bubble_chars = 900
 max_bubbles = 4
+bubble_style = "smart" # smart 自动断句，short 短句，plain 仅显式拆分和硬长度限制
+short_bubble_users = []
+bubble_delay_ms = 250 # 多段回复的基础间隔，0 关闭

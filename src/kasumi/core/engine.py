@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kasumi.config import Settings
+from kasumi.core.bubbles import clean_reply
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import Channel, Message, Peer, bubbles, persona
 from kasumi.core.memory import recall
@@ -151,12 +152,27 @@ class Engine:
         # Operational replies are plain text, never interpreted as model markup.
         await self.channel.send(message, [text])
 
+    def _style(self, peer: Peer) -> str:
+        opts = self.config.chat
+        return self.store.bubble_style(peer.key) or (
+            "short" if peer.user in opts.short_bubble_users else opts.bubble_style
+        )
+
     async def _repeat(self, message: Message, answer: str) -> None:
         context = await asyncio.to_thread(
             persona, self.config.home, message.peer, self.config.access
         )
-        parts = bubbles(answer, context.stickers, self.config.chat, group=bool(message.peer.group))
-        await self.channel.send(message, parts or ["上一轮没有可显示的回答。"])
+        parts = bubbles(
+            answer,
+            context.stickers,
+            self.config.chat,
+            group=bool(message.peer.group),
+            style=self._style(message.peer),
+        )
+        await self.channel.send(
+            replace(message, pause_ms=self.config.chat.bubble_delay_ms),
+            parts or ["上一轮没有可显示的回答。"],
+        )
 
     def _debounce(self, message: Message) -> None:
         peer = message.peer
@@ -272,6 +288,13 @@ class Engine:
                 reply = "当前会话没有可以重发的回答。"
             case "model":
                 reply = self._model_command(peer, arg)
+            case "bubbles":
+                if arg and arg not in ("short", "smart", "plain", "reset"):
+                    reply = "用法 /a bubbles smart、short、plain 或 reset"
+                else:
+                    if arg:
+                        self.store.set_bubble_style(key, arg)
+                    reply = f"当前气泡模式 {self._style(peer)}"
             case "memory" | "remember" | "forget":
                 if peer.group:
                     reply = "笔记只在私聊中使用。"
@@ -480,19 +503,20 @@ class Engine:
         job.delivering = True
         deliver = not job.silent or self.config.chat.notify_takeover
         job.stage = "发送回复" if deliver else "保存回答"
+        answer = clean_reply(answer)
+        displayed = "后台任务已完成\n" + answer if deliver and job.silent and answer else answer
         parts = bubbles(
-            answer, context.stickers, self.config.chat, group=bool(job.peer.group), used=job.used
+            displayed,
+            context.stickers,
+            self.config.chat,
+            group=bool(job.peer.group),
+            used=job.used,
+            style=self._style(job.peer),
         )
         if parts and deliver:
-            if job.silent:
-                parts = bubbles(
-                    "后台任务已完成\n" + answer,
-                    context.stickers,
-                    self.config.chat,
-                    group=bool(job.peer.group),
-                    used=job.used,
-                )
-            await self.channel.send(replace(message, seq=1 + job.used), parts)
+            await self.channel.send(
+                replace(message, seq=1 + job.used, pause_ms=self.config.chat.bubble_delay_ms), parts
+            )
         if self.jobs.get(job.sid) is job:
             notify = None
             if job.report_to and parts:
@@ -571,9 +595,12 @@ class Engine:
                     ],
                 )
             )
+            instructions = context.instructions
+            if self._style(peer) == "short":
+                instructions += "\n对方喜欢短句。每句话只讲一件事，尽量用简短的口语回答。"
             prompt = Request(
                 job.model,
-                context.instructions,
+                instructions,
                 self.store.history(peer.key, job.sid),
                 text.strip(),
                 images,

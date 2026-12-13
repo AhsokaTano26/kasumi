@@ -53,6 +53,9 @@ class Store:
             );
             CREATE INDEX IF NOT EXISTS by_target ON handoffs(peer,sid,id);
             CREATE INDEX IF NOT EXISTS by_expiry ON handoffs(expires);
+            CREATE TABLE IF NOT EXISTS bubble_preferences(
+                peer TEXT PRIMARY KEY, style TEXT NOT NULL
+            );
         """)
         self.memory = Notebook(self.db)
         self.next_cleanup = 0
@@ -234,9 +237,25 @@ class Store:
             (peer,),
         ).fetchall()
 
+    def bubble_style(self, peer: str) -> str | None:
+        row = self.db.execute(
+            "SELECT style FROM bubble_preferences WHERE peer=?", (peer,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_bubble_style(self, peer: str, style: str) -> None:
+        with self.db:
+            if style == "reset":
+                self.db.execute("DELETE FROM bubble_preferences WHERE peer=?", (peer,))
+            else:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO bubble_preferences VALUES (?,?)", (peer, style)
+                )
+
     def clear(self, peer: str) -> None:
         with self.db:
             self.memory.clear(peer)
+            self.db.execute("DELETE FROM bubble_preferences WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM handoffs WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM turn_log WHERE peer=?", (peer,))
             self.db.execute("DELETE FROM sessions WHERE peer=?", (peer,))

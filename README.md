@@ -62,6 +62,7 @@ uv run kasumi chat
 | `/a queue 问题` | 明确排在当前会话后面 |
 | `/a last` | 重新显示当前会话最后一条保留的回答，可用于取回旧分支结果 |
 | `/a model`、`/a model switch 名称` | 查看或切换当前聊天允许的模型 |
+| `/a bubbles [smart 或 short 或 plain 或 reset]` | 查看或切换当前聊天的分段方式，reset 恢复配置默认值 |
 | `/a remember 内容` | 私聊保存一条跨会话笔记，最多 320 字符、100 条 |
 | `/a memory [关键词]` | 列出或搜索笔记。用 `/a memory page 2` 翻页 |
 | `/a forget 编号` | 删除自己的笔记。`/a forget all confirm` 清空全部私聊笔记 |
@@ -74,6 +75,12 @@ uv run kasumi chat
 `/a fork 进展如何` 可参考主任务的问题、阶段、耗时和排队数。快照不包含未生成的答案。`[openai].side_model` 可指定旁支模型。`[chat].notify_takeover` 默认关闭，打开后旧任务完成时还会向原消息回复结果。默认静默时，可通过 `/a jobs` 查看旧会话 ID，在任务完成后切换回去用 `/a last` 查看全文。
 
 同步摘要只发给同一聊天的对应主线，最多保留 5 条、有效期 30 分钟。主线成功使用后清除，`history_turns = 0` 时不保存同步摘要。`/a stop 新问题` 会把被中断任务的进度带给新一轮。
+
+### 智能气泡
+
+默认 `smart` 在较长的回答里按句意拆分，`short` 偏好一条一句，`plain` 只遵循显式分段和长度限制。用户选择按 AppID、群和发送者保存。`[chat].bubble_style` 设置默认模式，`short_bubble_users` 可列出默认使用短句的 OpenID，`bubble_delay_ms` 控制多条消息之间的基础等待时间，0 表示立即发送。
+
+断句尽量保留括号和网址，超过单条长度的网址会用提示替代。回复额度不足时会合并段落，优先保留文字，超出剩余额度的部分给出截断提示。
 
 ## 配置和私人数据
 

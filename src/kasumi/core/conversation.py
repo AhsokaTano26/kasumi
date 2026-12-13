@@ -6,9 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-from kasumi.config import TEMPLATES, Access, Chat
-
-type Bubble = str | Path
+from kasumi.config import TEMPLATES, Access
+from kasumi.core.bubbles import Bubble as Bubble
+from kasumi.core.bubbles import bubbles as bubbles
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,7 @@ class Message:
     pdf: str | None = None
     seq: int = 1
     handoff: str = ""
+    pause_ms: int = 0
 
     @property
     def has_media(self) -> bool:
@@ -119,37 +120,3 @@ def persona(home: Path, peer: Peer, access: Access, *, include_memory: bool = Tr
     if stickers:
         lines.append("可选用一个表情，写成 [sticker:ID]。可用 ID 有 " + "、".join(stickers))
     return Persona("\n\n".join(lines), stickers)
-
-
-def bubbles(
-    text: str, stickers: dict[str, Path], chat: Chat, *, group: bool = False, used: int = 0
-) -> list[Bubble]:
-    """Apply the passive QQ reply budget. Preserve text over extra breaks and stickers."""
-    limit = min(chat.max_bubbles, 5 if group else 4) - used
-    if limit <= 0:
-        return []
-    size = chat.bubble_chars
-    parts: list[Bubble] = []
-    tokens = re.split(r"(\[\[split\]\]|\[sticker:[^\]\n]*\])", text.replace("[[noreply]]", ""))
-    for token in tokens:
-        if token.startswith("[sticker:"):
-            if image := stickers.get(token[9:-1]):
-                parts.append(image)
-        elif token != "[[split]]" and (body := token.strip()):
-            while len(body) > size:
-                cut = max(body.rfind("\n", 0, size), body.rfind(" ", 0, size))
-                if cut < size // 2:
-                    cut = size
-                parts.append(body[:cut].rstrip())
-                body = body[cut:].lstrip()
-            if body:
-                parts.append(body)
-    if len(parts) <= limit:
-        return parts
-    tail = "\n".join(p for p in parts[limit - 1 :] if isinstance(p, str))
-    if not tail:
-        return parts[:limit]
-    suffix = "\n…（已截断，可请我继续）"
-    if len(tail) > size:
-        tail = tail[: size - len(suffix)] + suffix
-    return [*parts[: limit - 1], tail]

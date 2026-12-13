@@ -1,0 +1,122 @@
+"""Turn a model's plain text into bounded, readable QQ messages."""
+
+import re
+from pathlib import Path
+
+from kasumi.config import Chat
+
+type Bubble = str | Path
+
+_URL = re.compile(r"https?://[^\s，。！？；、（）【】《》「」“”<>]+", re.I)
+_CONTROL = re.compile(r"(\[\[split\]\]|\[sticker:[^\]\n]*\])")
+_THOUGHT = re.compile(r"<(think|thinking|analysis)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S)
+_OPEN = "（([【《「『“‘"
+_CLOSE = "）)]】》」』”’"
+_END = "？！。!?…"
+_SUFFIX = "\n…（已截断，可请我继续）"
+
+
+def clean_reply(text: str) -> str:
+    text = _THOUGHT.sub("", text).strip()
+    text = re.sub(r"(?im)^[ \t`\"'“”]*\[\[noreply\]\][ \t`\"'“”。.！!]*$", "", text)
+    text = re.sub(r"(?i)\[\[noreply\]\]", "", text)
+    text = re.sub(r"(?m)^[ \t]*```[\w.+-]*[ \t]*$", "", text)
+    return re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text).strip()
+
+
+def _cut(text: str, start: int, size: int, style: str) -> int:
+    """Choose a readable cut without breaking a URL or a short parenthesis."""
+    end = min(len(text), start + size)
+    target = 1 if style == "short" else min(100, size // 2)
+    if end == len(text) and (style == "plain" or style == "smart" and end - start <= target):
+        return end
+    depth = 0
+    previous = 0
+    i = start
+    while i < end:
+        if url := _URL.match(text, i):
+            if url.end() > end:
+                return i if i > start else end
+            i = url.end()
+            previous = i
+            continue
+        ch = text[i]
+        i += 1
+        if ch in _OPEN:
+            depth += 1
+        elif ch in _CLOSE:
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            strong = ch in _END or ch == "\n" or (ch == "." and i < len(text) and text[i].isspace())
+            if strong:
+                while i < end and text[i] in _END + _CLOSE:
+                    i += 1
+                if style != "plain" and i - start >= target:
+                    return i
+            if strong or ch.isspace() or ch in "，、；,;":
+                previous = i
+    if end == len(text):
+        return end
+    return previous if previous > start else end
+
+
+def _wrap(body: str, size: int, style: str) -> list[str]:
+    body = _URL.sub(lambda m: m[0] if len(m[0]) <= size else "（链接过长，已省略）", body)
+    pieces = []
+    start = 0
+    while start < len(body):
+        stop = _cut(body, start, size, style)
+        if chunk := body[start:stop].strip():
+            pieces.append(chunk)
+        start = stop
+    return pieces
+
+
+def _fit(parts: list[Bubble], size: int, limit: int) -> list[Bubble]:
+    if len(parts) <= limit:
+        return parts
+    tail = "\n".join(item for item in parts[limit - 1 :] if isinstance(item, str))
+    if len(tail) <= size:
+        return [*parts[: limit - 1], tail] if tail else parts[:limit]
+    # Fall back to the hard character budget before dropping any text.
+    merged = "\n".join(item for item in parts if isinstance(item, str))
+    chunks = _wrap(merged, size, "plain")
+    if len(chunks) <= limit:
+        return list(chunks)
+    end = chunks[limit - 1]
+    cut = min(len(end), size - len(_SUFFIX))
+    for url in _URL.finditer(end):
+        if url.start() < cut < url.end():
+            cut = url.start()
+            break
+    return [*chunks[: limit - 1], end[:cut].rstrip() + _SUFFIX]
+
+
+def bubbles(
+    text: str,
+    stickers: dict[str, Path],
+    chat: Chat,
+    *,
+    group: bool = False,
+    used: int = 0,
+    style: str | None = None,
+) -> list[Bubble]:
+    limit = min(chat.max_bubbles, 5 if group else 4) - used
+    if limit <= 0:
+        return []
+    size = chat.bubble_chars
+    tokens = _CONTROL.split(clean_reply(text))
+    parts: list[Bubble] = []
+    for token in tokens:
+        if token.startswith("[sticker:"):
+            if image := stickers.get(token[9:-1]):
+                parts.append(image)
+        elif token != "[[split]]" and token.strip():
+            parts.extend(_wrap(token.strip(), size, style or chat.bubble_style))
+    if (
+        len(parts) > limit
+        and sum(len(s) + 1 for s in parts[limit - 1 :] if isinstance(s, str)) > size + 1
+    ):
+        # Reflow the original text without adding newlines at soft breaks.
+        parts = _wrap(_CONTROL.sub("\n", clean_reply(text)).strip(), size, "plain")
+    return _fit(parts, size, limit)

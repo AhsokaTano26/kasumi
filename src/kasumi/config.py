@@ -114,6 +114,9 @@ class Chat(Options):
     max_per_minute: int = Field(20, ge=1, le=300)
     bubble_chars: int = Field(900, ge=64, le=1500)
     max_bubbles: int = Field(4, ge=1, le=5)
+    bubble_style: Literal["smart", "short", "plain"] = "smart"
+    short_bubble_users: list[OpenID] = []
+    bubble_delay_ms: int = Field(250, ge=0, le=5000)
 
     @model_validator(mode="after")
     def check_debounce(self) -> Self:

@@ -235,6 +235,9 @@ class QQClient(AbstractAsyncContextManager):
         peer = message.peer
         target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
         for seq, part in enumerate(parts, message.seq):
+            if seq > message.seq and message.pause_ms:
+                length = len(part) if isinstance(part, str) else 10
+                await asyncio.sleep(message.pause_ms / 1000 * (1 + min(1, length / 100)))
             data: dict[str, Any] = {"msg_id": message.id, "msg_seq": seq}
             if isinstance(part, Path):
                 try:
