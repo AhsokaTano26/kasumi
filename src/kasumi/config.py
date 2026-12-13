@@ -129,6 +129,8 @@ class Chat(Options):
     group_context_chars: int = Field(2000, ge=128, le=8000)
     group_context_seconds: int = Field(1800, ge=60, le=86400)
     reply_to_bot: bool = True
+    group_repeat_limit: int = Field(3, ge=0, le=100)
+    group_max_debounce_ms: int = Field(3000, ge=0, le=30000)
 
     @model_validator(mode="after")
     def check_debounce(self) -> Self:

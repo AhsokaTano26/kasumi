@@ -47,6 +47,8 @@ summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
 group_context = {} # 如 { "群OpenID" = 12 }，允许共享本群最近 12 条发言
 group_context_chars = 2000
 group_context_seconds = 1800
+group_repeat_limit = 3 # 相同群成员短时重复同一文本的容许次数，0 关闭
+group_max_debounce_ms = 3000 # 群消息合并额外上限
 reply_to_bot = true  # 全量模式且开启共享上下文时，回复可识别的机器人消息也能唤起
 notify_takeover = false  # 旧主线完成后是否向原消息回发结果
 progress_seconds = 30  # 耗时较长时报告当前步骤，0 关闭

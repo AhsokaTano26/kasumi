@@ -1,5 +1,6 @@
 """Explicitly enabled, bounded context for events visible in one QQ group."""
 
+import hashlib
 import re
 import time
 from collections import OrderedDict, deque
@@ -34,7 +35,30 @@ class GroupContext:
         self.chat = chat
         self.rooms: dict[tuple[str, str], deque[Line]] = {}
         self.cursors: OrderedDict[tuple[str, str], int] = OrderedDict()
+        self.repeats: OrderedDict[tuple[Peer, bytes], deque[float]] = OrderedDict()
+        self.direct: OrderedDict[tuple[Peer, str], Line] = OrderedDict()
         self.serial = 0
+
+    def repeated(self, msg: Message) -> bool:
+        """Throttle only repetitions, independent of the shared conversation buffer."""
+        if not msg.peer.group or not self.chat.group_repeat_limit or msg.has_media or not msg.text:
+            return False
+        body = " ".join(msg.text.casefold().split())
+        key = (msg.peer, hashlib.blake2s(body.encode(), digest_size=12).digest())
+        entries = self.repeats.setdefault(key, deque(maxlen=self.chat.group_repeat_limit + 3))
+        self.repeats.move_to_end(key)
+        if len(self.repeats) > 4096:
+            self.repeats.popitem(last=False)
+        now = time.monotonic()
+        while entries and entries[0] < now - 60:
+            entries.popleft()
+        # Allow normal corrections, then back off for sustained echoes of the same text.
+        limit = self.chat.group_repeat_limit
+        block = len(entries) >= limit and now - entries[-1] < (
+            60 if len(entries) > limit + 1 else 15
+        )
+        entries.append(now)
+        return block
 
     def _room(self, peer: Peer) -> deque[Line] | None:
         group = peer.group
@@ -68,30 +92,60 @@ class GroupContext:
 
     def add(self, msg: Message, *, reply: str = "", index: str = "") -> Message:
         lines = self._room(msg.peer)
-        if lines is None:
+        refidx = index if reply else msg.index
+        if lines is None and (
+            msg.peer.group
+            or not refidx
+            or not self.chat.history_turns
+            or not self.chat.history_chars
+        ):
             return msg
         text = plain(reply or msg.text, 400) or "[附件或引用]"
         label = "Kasumi" if reply else plain(msg.sender, 40) or f"群友…{msg.peer.user[-6:]}"
         self.serial += 1
-        lines.append(
-            Line(
-                self.serial,
-                time.monotonic(),
-                msg.peer.user,
-                label,
-                text,
-                index if reply else msg.index,
-                msg.ref if not reply else "",
-                bool(reply),
-                msg.ambient,
-            )
+        line = Line(
+            self.serial,
+            time.monotonic(),
+            msg.peer.user,
+            label,
+            text,
+            refidx,
+            msg.ref if not reply else "",
+            bool(reply),
+            msg.ambient,
         )
+        if lines is None:
+            self.direct[msg.peer, refidx] = line
+            self.direct.move_to_end((msg.peer, refidx))
+            cutoff = line.at - self.chat.group_context_seconds
+            while self.direct and (
+                len(self.direct) > 2048 or next(iter(self.direct.values())).at < cutoff
+            ):
+                self.direct.popitem(last=False)
+        else:
+            lines.append(line)
         return replace(msg, position=self.serial)
+
+    def _direct_reference(self, msg: Message) -> str:
+        if msg.peer.group or not msg.ref or msg.quote:
+            return ""
+        ref = msg.ref
+        seen = set()
+        rows = []
+        while ref and ref not in seen and len(rows) < 3:
+            entry = self.direct.get((msg.peer, ref))
+            if not entry or time.monotonic() - entry.at >= self.chat.group_context_seconds:
+                break
+            label = "Kasumi" if entry.bot else "对方"
+            rows.append(f"[引用 {len(rows) + 1}] {label} · {entry.body}")
+            seen.add(ref)
+            ref = entry.ref
+        return "\n".join(rows)[: self.chat.group_context_chars]
 
     def context(self, msg: Message, sid: str) -> tuple[int, str]:
         lines = self._room(msg.peer)
         if lines is None:
-            return 0, ""
+            return 0, self._direct_reference(msg)
         key = (msg.peer.key, sid)
         seen = self.cursors.get(key, 0)
         before = [line for line in lines if not msg.position or line.number < msg.position]
@@ -138,6 +192,10 @@ class GroupContext:
             self.cursors.popitem(last=False)
 
     def clear(self, peer: Peer) -> None:
+        for cache in (self.direct, self.repeats):
+            for key in list(cache):
+                if key[0] == peer:
+                    del cache[key]
         if peer.group and (lines := self._room(peer)):
             self.rooms[peer.bot, peer.group] = deque(
                 (entry for entry in lines if entry.user != peer.user), maxlen=lines.maxlen

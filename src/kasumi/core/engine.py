@@ -144,10 +144,10 @@ class Engine:
             if command or peer.group not in self.config.chat.group_context:
                 return
             if not self.groups.is_reply(message):
-                if self.store.accept(peer.key, message.id):
+                if self.store.accept(peer.key, message.id, message.index):
                     self.groups.add(message)
                 return
-        if not self.store.accept(peer.key, message.id):
+        if not self.store.accept(peer.key, message.id, message.index):
             return
         stop_only = command == ("stop", "") and not message.has_media
         if not stop_only and not self._within_rate(peer):
@@ -156,7 +156,7 @@ class Engine:
             self._notice(message, "消息太长了，请分段发送。")
         elif command:
             self._command(message, command)
-        else:
+        elif not self.groups.repeated(message):
             self._debounce(self.groups.add(message))
 
     def _notice(self, message: Message, text: str) -> None:
@@ -201,7 +201,12 @@ class Engine:
             else:
                 self._dispatch(pending.message)
         delay = opts.media_debounce_ms if message.has_media else opts.debounce_ms
-        remaining = min(delay / 1000, start + opts.max_debounce_ms / 1000 - now)
+        cap = (
+            min(opts.max_debounce_ms, opts.group_max_debounce_ms)
+            if peer.group
+            else opts.max_debounce_ms
+        )
+        remaining = min(delay / 1000, start + cap / 1000 - now)
         if remaining <= 0:
             self._dispatch(message)
         else:

@@ -136,3 +136,47 @@ def test_expiry_reference_depth_and_clear(monkeypatch):
     g.add(Message(A, "1", "早", index="a", ref="b"))
     now[0] = 62
     assert not g.context(probe, "sid")[1]
+
+
+async def test_group_repeat_fuse_is_per_peer_and_recovers(tmp_path, monkeypatch):
+    from test_engine import running
+
+    from kasumi.core import groups
+
+    now = [10]
+    monkeypatch.setattr(groups, "time", type("Time", (), {"monotonic": lambda: now[0]}))
+    async with running(tmp_path) as (send, app, model, chat, _):
+        for _ in range(6):
+            send("重复的问题", A)
+            await app.drain()
+        assert len(model.prompts) == 3
+        send("重复的问题", B)
+        send("新问题", A)
+        status = send("/a status", A)
+        await app.drain()
+        assert len(model.prompts) == 5 and chat.answer(status)
+        now[0] += 90
+        send("重复的问题", A)
+        await app.drain()
+        assert len(model.prompts) == 6
+
+
+async def test_private_reference_indices_are_private_and_idempotent(tmp_path):
+    from test_engine import ALICE, BOB, running
+
+    async with running(tmp_path) as (send, app, model, chat, _):
+        app.submit(Message(ALICE, "one", "先学吉他", index="idx"))
+        await app.drain()
+        app.submit(Message(ALICE, "retry", "先学吉他", index="idx"))
+        await app.drain()
+        assert len(model.prompts) == 1
+        app.submit(Message(BOB, "two", "为什么", ref="idx"))
+        await app.drain()
+        assert "先学吉他" not in str(model.prompts[-1])
+        app.submit(Message(ALICE, "three", "为什么", ref="idx"))
+        await app.drain()
+        assert "吉他" in model.prompts[-1].context
+        send("/a clear confirm")
+        app.submit(Message(ALICE, "four", "为什么", ref="idx"))
+        await app.drain()
+        assert "先学吉他" not in str(model.prompts[-1])

@@ -88,7 +88,9 @@ uv run kasumi chat
 
 若应用已开通 [QQ 接收所有群消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)，还可在 `[qq]` 设置 `full_groups = ["群OpenID"]`。仅当该群也启用上下文时，普通发言才进入缓存。普通发言不调用模型。回复缓存中可识别的机器人消息时可唤起，`[chat].reply_to_bot = false` 可关闭此行为。群命令仍需 @。
 
-`[qq].quote_replies = true` 会在首个气泡引用当前消息。模型可选择引用原文、本条或不显示引用。引用依赖 QQ 提供的消息索引，原文只取事件自带内容或本群缓存。转发、分享卡片和语音转写当作背景资料处理。
+`[qq].quote_replies = true` 会在首个气泡引用当前消息。模型可选择引用原文、本条或不显示引用。原文优先取事件自带内容，也可按 QQ 的消息索引在同一群的共享缓存或同一私聊近期消息中回溯最多三层。私聊回查需要开启对话历史，索引缓存在内存，时限沿用 `group_context_seconds`。转发、分享卡片和语音转写当作背景资料处理。
+
+群内同一成员短时间内重复发送相同文字时，默认允许 3 次，随后暂停回应这种重复内容 15 秒，连续重发时延长到 60 秒。不同问题和命令仍按常规规则处理。可用 `[chat].group_repeat_limit = 0` 关闭。群内连续消息合并额外受 `group_max_debounce_ms` 限制，默认 3 秒。
 
 ## 配置和私人数据
 

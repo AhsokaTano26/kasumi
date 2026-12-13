@@ -63,7 +63,7 @@ class Store:
     def close(self) -> None:
         self.db.close()
 
-    def accept(self, peer: str, message_id: str) -> bool:
+    def accept(self, peer: str, message_id: str, index: str = "") -> bool:
         now = int(time.time())
         with self.db:
             if now >= self.next_cleanup:
@@ -73,7 +73,13 @@ class Store:
             result = self.db.execute(
                 "INSERT OR IGNORE INTO received VALUES (?,?,?)", (peer, message_id, now)
             )
-            return bool(result.rowcount)
+            if not result.rowcount or not index:
+                return bool(result.rowcount)
+            return bool(
+                self.db.execute(
+                    "INSERT OR IGNORE INTO received VALUES (?,?,?)", (peer, "\0index:" + index, now)
+                ).rowcount
+            )
 
     def active(self, peer: str) -> str:
         row = self.db.execute("SELECT active FROM chats WHERE peer=?", (peer,)).fetchone()
