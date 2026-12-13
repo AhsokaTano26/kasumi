@@ -191,6 +191,8 @@ groups = false
 
 ### OpenAI 与附件
 
+- `[openai].stream = true` 启用内部[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。进度可显示检索、准备工具参数或撰写回答，只有完整回复会发送、保存。`stream_idle_seconds` 默认 30 秒，`timeout_seconds` 默认 60 秒并覆盖全部工具轮次。`retry_transient` 默认 0，可设 1 或 2，仅在连接建立失败或尚未收到流式内容就返回 HTTP 5xx 时重试当前请求。已执行的工具不会随之重跑。
+
 - 默认用 [Responses API](https://developers.openai.com/api/docs/quickstart) 和 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。可通过 `OPENAI_MODEL`、`OPENAI_BASE_URL`、`OPENAI_PROTOCOL` 覆盖，根地址通常以 `/v1` 结尾。仅支持 Chat Completions 的服务改用 `chat_completions`。不会自动跨接口重试。
 - `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。`web_search = true` 仅为主人私聊和本地终端启用 Responses 的联网搜索，可能产生额外费用。
 - 默认接收 QQ 图片，使用配置中允许的 HTTPS 主机下载 PNG、JPEG、WebP，每轮最多 3 张、单张最多 4 MB。可设 `[qq].images = false`。引用与嵌套转发里的文字只作为聊天上下文。

@@ -65,6 +65,9 @@ class OpenAI(Options):
     models: list[ModelName] = []
     max_output_tokens: int = Field(1200, ge=32, le=32768)
     timeout_seconds: float = Field(60, gt=0, le=300)
+    stream: bool = False
+    stream_idle_seconds: float = Field(30, gt=0, le=300)
+    retry_transient: int = Field(0, ge=0, le=2)
     web_search: bool = False
     router_model: ModelName | None = None
     side_model: ModelName | None = None
