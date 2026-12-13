@@ -1,0 +1,40 @@
+[project]
+name = "kasumi"
+version = "0.1.0"
+description = "A private-by-default QQ chat companion powered by the OpenAI API"
+requires-python = ">=3.12"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+  "httpx>=0.28,<1",
+  "openai>=2.15,<3",
+  "pydantic>=2.11,<3",
+  "python-dotenv>=1.1,<2",
+  "websockets>=15,<17",
+]
+
+[project.scripts]
+kasumi = "kasumi.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.13"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=8.4,<10", "pytest-asyncio>=1.1,<2", "ruff>=0.14", "pytest-cov>=6,<9"]
+
+[tool.uv.build-backend]
+source-include = [".env.example", "docs/*.md", "tests/*.py", "uv.lock"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ASYNC", "RUF006"]

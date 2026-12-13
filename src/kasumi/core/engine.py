@@ -1,0 +1,406 @@
+"""One event loop owns the session registry. submit() never waits for network I/O."""
+
+import asyncio
+import logging
+import time
+from collections import deque
+from collections.abc import Coroutine
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from kasumi.config import Settings
+from kasumi.core.commands import HELP, Command, parse
+from kasumi.core.conversation import Channel, Message, Peer, bubbles, persona
+from kasumi.core.sessions import Store
+from kasumi.runtime import Backend, ModelError, Request
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Job:
+    sid: str
+    peer: Peer
+    queue: deque[Message] = field(default_factory=deque)
+    current: Message | None = None
+    task: asyncio.Task | None = None
+    silent: bool = False
+    delivering: bool = False
+
+
+@dataclass
+class Pending:
+    message: Message
+    started: float
+    task: asyncio.Task
+
+
+def merge(first: Message, last: Message) -> Message:
+    return replace(
+        last,
+        text="\n".join(filter(None, (first.text, last.text))),
+        quote="\n".join(filter(None, (first.quote, last.quote)))[:3000],
+        pdf=last.pdf or first.pdf,
+        images=tuple(dict.fromkeys(first.images + last.images))[:6],
+    )
+
+
+class Engine:
+    def __init__(self, config: Settings, store: Store, model: Backend, channel: Channel):
+        self.config, self.store, self.model, self.channel = config, store, model, channel
+        self.slots = asyncio.Semaphore(config.chat.concurrency)
+        self.jobs: dict[str, Job] = {}
+        self.waiting: dict[Peer, Pending] = {}
+        self.routing: dict[Peer, Pending] = {}
+        self.tasks: set[asyncio.Task] = set()
+        self.rates: dict[tuple[str, str], deque[float]] = {}
+        self.next_cleanup = 0.0
+        self.failed_turns = 0
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self._done)
+        return task
+
+    def _done(self, task: asyncio.Task) -> None:
+        self.tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()):
+            log.error("任务异常 %s", type(error).__name__)
+
+    async def drain(self) -> None:
+        while self.tasks:
+            await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+
+    async def close(self) -> None:
+        self.jobs.clear()
+        self.waiting.clear()
+        self.routing.clear()
+        for task in self.tasks:
+            task.cancel()
+        await self.drain()
+
+    def _within_rate(self, peer: Peer) -> bool:
+        now = time.monotonic()
+        if now >= self.next_cleanup:
+            self.rates = {k: v for k, v in self.rates.items() if v and now - v[-1] < 60}
+            self.next_cleanup = now + 60
+        times = self.rates.setdefault((peer.bot, peer.user), deque())
+        while times and now - times[0] >= 60:
+            times.popleft()
+        if len(times) >= self.config.chat.max_per_minute:
+            return False
+        times.append(now)
+        return True
+
+    def submit(self, message: Message) -> None:
+        peer = message.peer
+        if not peer.allowed(self.config.access) or not self.store.accept(peer.key, message.id):
+            return
+        command = parse(message.text)
+        stop_only = command == ("stop", "") and not message.has_media
+        if not stop_only and not self._within_rate(peer):
+            return
+        if len(message.text) > self.config.chat.input_chars:
+            self._notice(message, "消息太长了，请分段发送。")
+        elif command:
+            self._command(message, command)
+        else:
+            self._debounce(message)
+
+    def _notice(self, message: Message, text: str) -> None:
+        self._spawn(self._send_text(message, text))
+
+    async def _send_text(self, message: Message, text: str) -> None:
+        # Operational replies are plain text, never interpreted as model markup.
+        await self.channel.send(message, [text])
+
+    async def _repeat(self, message: Message, answer: str) -> None:
+        context = await asyncio.to_thread(
+            persona, self.config.home, message.peer, self.config.access
+        )
+        parts = bubbles(answer, context.stickers, self.config.chat, group=bool(message.peer.group))
+        await self.channel.send(message, parts or ["上一轮没有可显示的回答。"])
+
+    def _debounce(self, message: Message) -> None:
+        peer = message.peer
+        now = time.monotonic()
+        start = now
+        opts = self.config.chat
+        if pending := self.waiting.pop(peer, None):
+            pending.task.cancel()
+            combined = merge(pending.message, message)
+            if len(combined.text) <= opts.input_chars and not (pending.message.pdf and message.pdf):
+                start, message = pending.started, combined
+            else:
+                self._dispatch(pending.message)
+        delay = opts.media_debounce_ms if message.has_media else opts.debounce_ms
+        remaining = min(delay / 1000, start + opts.max_debounce_ms / 1000 - now)
+        if remaining <= 0:
+            self._dispatch(message)
+        else:
+            task = self._spawn(self._flush_after(peer, remaining))
+            self.waiting[peer] = Pending(message, start, task)
+
+    async def _flush_after(self, peer: Peer, delay: float) -> None:
+        await asyncio.sleep(delay)
+        self._dispatch(self.waiting.pop(peer).message)
+
+    def _flush(self, peer: Peer) -> None:
+        for bucket in (self.routing, self.waiting):
+            if pending := bucket.pop(peer, None):
+                pending.task.cancel()
+                self._enqueue(pending.message, self.store.active(peer.key))
+
+    def _cancel(self, job: Job) -> None:
+        self.jobs.pop(job.sid, None)
+        if job.task:
+            job.task.cancel()
+
+    def _stop(self, peer: Peer) -> None:
+        for bucket in (self.waiting, self.routing):
+            if pending := bucket.pop(peer, None):
+                pending.task.cancel()
+        for job in list(self.jobs.values()):
+            if job.peer == peer:
+                self._cancel(job)
+
+    def _model(self, peer: Peer) -> str:
+        cfg = self.config.openai
+        selected = self.store.model(peer.key)
+        return selected if selected in cfg.available_models else cfg.model
+
+    def _model_command(self, peer: Peer, arg: str) -> str:
+        choices = self.config.openai.available_models
+        if arg:
+            values = arg.split(maxsplit=1)
+            if len(values) != 2 or values[0].lower() != "switch" or values[1] not in choices:
+                return "用法 /a model switch 模型名\n可选模型 " + "、".join(choices)
+            self.store.set_model(peer.key, values[1])
+        return f"当前模型 {self._model(peer)}\n可选模型 " + "、".join(choices)
+
+    def _status(self, peer: Peer) -> str:
+        active = self.store.active(peer.key)
+        status = [f"当前会话 {active} · {self._model(peer)}"]
+        if peer in self.waiting:
+            status.append("正在合并消息")
+        if peer in self.routing:
+            status.append("正在判断跟进方式")
+        for job in self.jobs.values():
+            if job.peer == peer:
+                label = "后台" if job.silent else ("主线" if job.sid == active else "分支")
+                status.append(f"{label} {job.sid[:8]} 运行中，排队 {len(job.queue)}")
+        if len(status) == 1:
+            status.append("空闲")
+        return "\n".join(status)
+
+    def _command(self, message: Message, command: Command) -> None:
+        name, arg = command
+        peer = message.peer
+        key = peer.key
+        match name:
+            case "help":
+                reply = HELP
+            case "id":
+                reply = f"用户 OpenID {peer.user}"
+                if peer.group:
+                    reply += f"\n群 OpenID {peer.group}"
+            case "status" | "jobs":
+                reply = self._status(peer)
+            case "ls":
+                active = self.store.active(key)
+                reply = "\n".join(
+                    f"{'*' if s.id == active else ' '}{i}. {s.id} · {s.turns} 轮 {s.title}"
+                    for i, s in enumerate(self.store.recent(key), 1)
+                )
+            case "last":
+                history = self.store.history(key, self.store.active(key))
+                if history:
+                    self._spawn(self._repeat(message, history[-1][1]))
+                    return
+                reply = "当前会话没有可以重发的回答。"
+            case "model":
+                reply = self._model_command(peer, arg)
+            case "clear":
+                if arg == "confirm":
+                    self._stop(peer)
+                    self.store.clear(key)
+                    reply = "已清除你在当前聊天中的会话和模型选择。"
+                else:
+                    reply = "发送 /a clear confirm 会删除你在当前聊天中的全部会话和模型选择。"
+            case "switch":
+                if self.store.switch(key, arg):
+                    self._stop(peer)
+                    reply = f"已切换到会话 {self.store.active(key)}"
+                else:
+                    reply = "未找到唯一的会话，请用 /a ls 查看。"
+            case "new" | "stop":
+                self._stop(peer)
+                if name == "new":
+                    sid = self.store.start(key)
+                    reply = f"已新建会话 {sid}"
+                else:
+                    reply = "已停止当前聊天的任务。"
+                if arg or message.has_media:
+                    self._enqueue(replace(message, text=arg), self.store.active(key))
+                    return
+            case _:
+                if not arg and not message.has_media:
+                    self._notice(message, f"用法 /a {name} 问题")
+                    return
+                self._flush(peer)
+                prompt = replace(message, text=arg)
+                if name in ("fork", "takeover"):
+                    self._branch(prompt, promote=name == "takeover")
+                elif name == "queue":
+                    self._enqueue(prompt, self.store.active(key))
+                else:
+                    self._dispatch(prompt)
+                return
+        self._notice(message, reply)
+
+    def _dispatch(self, message: Message) -> None:
+        peer = message.peer
+        sid = self.store.active(peer.key)
+        job = self.jobs.get(sid)
+        if peer in self.routing:
+            self._flush(peer)
+        if (
+            self.config.openai.router_model
+            and job
+            and job.current
+            and not job.delivering
+            and not job.queue
+        ):
+            task = self._spawn(self._route(job, job.current, message))
+            self.routing[peer] = Pending(message, time.monotonic(), task)
+        else:
+            self._enqueue(message, sid)
+
+    async def _route(self, job: Job, active: Message, new: Message) -> None:
+        try:
+            async with asyncio.timeout(5), self.slots:
+                action = await self.model.route(active.text, new.text)
+        except (TimeoutError, ModelError):
+            action = "queue"
+        pending = self.routing.get(new.peer)
+        if not pending or pending.task is not asyncio.current_task():
+            return
+        del self.routing[new.peer]
+        # The model might finish during classification. Never interrupt the next turn.
+        if (
+            self.jobs.get(job.sid) is not job
+            or job.current is not active
+            or job.delivering
+            or job.queue
+            or (
+                action == "steer"
+                and (
+                    active.pdf
+                    and new.pdf
+                    or len(active.text) + len(new.text) + 1 > self.config.chat.input_chars
+                )
+            )
+        ):
+            action = "queue"
+        if action in ("fork_side", "fork_takeover"):
+            self._branch(new, promote=action == "fork_takeover")
+            return
+        if action in ("interrupt", "steer"):
+            if action == "steer":
+                new = merge(active, new)
+            self._cancel(job)
+        self._enqueue(new, job.sid)
+
+    def _branch(self, message: Message, *, promote: bool) -> None:
+        peer = message.peer
+        if sum(j.peer == peer for j in self.jobs.values()) >= 1 + self.config.chat.queue_size:
+            self._notice(message, "并行任务已满，请稍后再试。")
+            return
+        parent = self.store.active(peer.key)
+        sid = self.store.start(peer.key, parent, promote=promote)
+        if promote and parent in self.jobs:
+            self.jobs[parent].silent = True
+        self._enqueue(message, sid)
+
+    def _enqueue(self, message: Message, sid: str) -> None:
+        if len(message.text) > self.config.chat.input_chars:
+            self._notice(message, "合并后消息太长了，请分段发送。")
+            return
+        job = self.jobs.get(sid)
+        if job is None:
+            job = self.jobs[sid] = Job(sid, message.peer)
+            job.task = self._spawn(self._work(job))
+        elif len(job.queue) >= self.config.chat.queue_size + (job.current is None):
+            self._notice(message, "队列已满，请稍后再试。")
+            return
+        job.queue.append(message)
+
+    async def _work(self, job: Job) -> None:
+        try:
+            while self.jobs.get(job.sid) is job and job.queue:
+                job.current = job.queue.popleft()
+                job.delivering = False
+                try:
+                    await self._turn(job, job.current)
+                except Exception as error:
+                    self.failed_turns += 1
+                    log.error("处理消息失败 %s", type(error).__name__)
+        finally:
+            if self.jobs.get(job.sid) is job:
+                del self.jobs[job.sid]
+
+    async def _turn(self, job: Job, message: Message) -> None:
+        peer = message.peer
+        try:
+            async with self.slots:
+                context = await asyncio.to_thread(
+                    persona, self.config.home, peer, self.config.access
+                )
+                pdf = None
+                if message.pdf:
+                    pdf_scope = self.config.qq.pdf
+                    if pdf_scope == "off" or (
+                        pdf_scope == "owner" and not peer.owner(self.config.access)
+                    ):
+                        raise ModelError("当前聊天没有开启 PDF 阅读。")
+                    pdf = await self.channel.load_pdf(message.pdf)
+                    if not pdf:
+                        raise ModelError("没能读取这份 PDF，请检查文件大小和格式。")
+                images = await self.channel.load_images(message.images) if message.images else ()
+                text = message.text
+                if message.quote:
+                    text += f"\n\n[引用的聊天内容]\n{message.quote}"
+                if pdf:
+                    text += "\n[已附 PDF 文档]"
+                if message.images and not images:
+                    if not text.strip():
+                        raise ModelError("没能读取图片，请直接发送一张较小的 PNG 或 JPEG 图片。")
+                    text += "\n[图片未能读取，请勿推测其内容。]"
+                if images:
+                    text += f"\n[附图 {len(images)} 张]"
+                prompt = Request(
+                    self._model(peer),
+                    context.instructions,
+                    self.store.history(peer.key, job.sid),
+                    text.strip(),
+                    images,
+                    web_search=peer.owner(self.config.access) and self.config.openai.web_search,
+                    pdf=pdf,
+                )
+                answer = await self.model.generate(prompt)
+        except ModelError as error:
+            self.failed_turns += 1
+            if self.jobs.get(job.sid) is job and not job.silent:
+                job.delivering = True
+                await self._send_text(message, str(error))
+            return
+        # Re-check ownership after awaiting I/O, even for a cancellation-resistant backend.
+        if self.jobs.get(job.sid) is not job:
+            return
+        job.delivering = True
+        parts = bubbles(answer, context.stickers, self.config.chat, group=bool(peer.group))
+        if parts and not job.silent:
+            await self.channel.send(message, parts)
+        if self.jobs.get(job.sid) is job:
+            self.store.save(peer.key, job.sid, prompt.text, answer)

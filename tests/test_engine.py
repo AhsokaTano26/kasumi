@@ -1,0 +1,347 @@
+import asyncio
+import itertools
+from contextlib import asynccontextmanager
+
+import pytest
+
+from kasumi.config import Access, Chat, OpenAI, Settings
+from kasumi.core import engine
+from kasumi.core.conversation import Message, Peer
+from kasumi.core.sessions import Store
+from kasumi.runtime import ModelError
+
+ALICE = Peer("123", "alice")
+BOB = Peer("123", "bob")
+GROUP = Peer("123", "alice", "g1")
+
+
+class LocalChat:
+    def __init__(self):
+        self.messages = []
+        self.sent = asyncio.Event()
+        self.downloaded = []
+
+    async def send(self, msg, parts):
+        self.messages.append((msg.id, parts))
+        self.sent.set()
+
+    async def wait_for(self, count):
+        while len(self.messages) < count:
+            self.sent.clear()
+            await self.sent.wait()
+
+    async def load_images(self, urls):
+        self.downloaded.extend(urls)
+        return tuple("data:image/png;base64,AA" for url in urls if url == "ok")
+
+    def answer(self, msgid):
+        return next((parts for mid, parts in self.messages if mid == msgid), [])
+
+
+class ControlledModel:
+    """A slow provider used only where a deterministic cancellation point is needed."""
+
+    def __init__(self):
+        self.prompts = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.action = "queue"
+        self.cancelled = asyncio.Event()
+
+    async def generate(self, request):
+        self.prompts.append(request)
+        if request.text == "slow" or request.text == "ignore cancel":
+            self.started.set()
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                if request.text == "slow":
+                    raise
+        if request.text == "failure":
+            raise ModelError("服务不可用")
+        if request.text == "silence":
+            return "[[noreply]]"
+        return "答 " + request.text
+
+    async def route(self, active, incoming):
+        return self.action
+
+
+@asynccontextmanager
+async def running(tmp_path, *, access=None, chat=None, openai=None):
+    cfg = Settings(
+        home=tmp_path,
+        chat=chat or Chat(debounce_ms=0, media_debounce_ms=0),
+        access=access or Access(),
+        openai=openai or OpenAI(),
+    )
+    store = Store(cfg.database, 16, 10000)
+    model, channel = ControlledModel(), LocalChat()
+    app = engine.Engine(cfg, store, model, channel)
+    number = itertools.count(1)
+
+    def send(text, peer=ALICE, *, images=(), mid=None, quote=""):
+        message = Message(peer, mid or str(next(number)), text, images, quote)
+        app.submit(message)
+        return message.id
+
+    try:
+        async with asyncio.timeout(5):
+            yield send, app, model, channel, store
+    finally:
+        await app.close()
+        store.close()
+
+
+async def test_inactive_and_invalid_commands_never_make_paid_requests(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        ids = [
+            send(t)
+            for t in (
+                "/a",
+                "/a id",
+                "/a status",
+                "/a jobs",
+                "/a ls",
+                "/a fork",
+                "/a queue",
+                "/a model",
+                "/a model switch unknown",
+                "/a 99",
+                "/a stop",
+            )
+        ]
+        await app.drain()
+        assert all(chat.answer(i) for i in ids)
+        assert not model.prompts and store.model(ALICE.key) is None
+        assert "alice" in chat.answer(ids[1])[0]
+        assert "/a new" in chat.answer(ids[0])[0]
+
+
+async def test_access_rate_limit_and_duplicate_gate_precede_download_and_billing(tmp_path):
+    access = Access(allowed_users=["alice"], allowed_groups=["g1"], ignored_users=["muted"])
+    async with running(tmp_path, access=access, chat=Chat(debounce_ms=0, max_per_minute=2)) as ctx:
+        send, app, model, chat, _ = ctx
+        for peer in (BOB, Peer("123", "alice", "bad"), Peer("123", "muted", "g1")):
+            send("not allowed", peer, images=("ok",))
+        send("one", mid="same")
+        send("one", mid="same")
+        send("two")
+        send("three")
+        await app.drain()
+        assert not chat.downloaded
+        assert [req.text for req in model.prompts] == ["one", "two"]
+        assert chat.answer("same") == ["答 one"]
+
+
+async def test_merge_keeps_image_and_last_event_and_cannot_execute_quoted_commands(tmp_path):
+    opts = Chat(debounce_ms=20, media_debounce_ms=50)
+    async with running(tmp_path, chat=opts) as (send, app, model, chat, _):
+        first = send("早", images=("ok",))
+        second = send("安", quote="/a stop")
+        await app.drain()
+        assert len(model.prompts) == 1
+        req = model.prompts[0]
+        assert "早\n安" in req.text and "/a stop" in req.text and req.images
+        assert not chat.answer(first) and chat.answer(second)
+        fail = send("", images=("unavailable",))
+        await app.drain()
+        assert "图片" in chat.answer(fail)[0] and len(model.prompts) == 1
+
+
+async def test_owner_context_images_and_urls_are_not_in_group_or_saved_in_db(tmp_path):
+    async with running(
+        tmp_path, access=Access(owners=["alice"]), openai=OpenAI(web_search=True)
+    ) as ctx:
+        send, app, model, chat, store = ctx
+        send("private", images=("ok",))
+        await app.drain()
+        assert model.prompts[-1].web_search and model.prompts[-1].images
+        send("group", GROUP)
+        await app.drain()
+        assert not model.prompts[-1].web_search and not model.prompts[-1].history
+        send("other", Peer("123", "bob", "g1"))
+        await app.drain()
+        assert not model.prompts[-1].history
+        send("follow-up")
+        await app.drain()
+        assert "private" in str(model.prompts[-1].history)
+        assert "group" not in str(model.prompts[-1].history)
+        assert "data:image/" not in str(model.prompts[-1].history)
+        assert b"data:image/" not in (tmp_path / "state" / "kasumi.sqlite3").read_bytes()
+
+
+async def test_stop_cancels_active_and_queued_even_if_provider_ignores_cancel(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        old = send("ignore cancel")
+        await model.started.wait()
+        send("/a queue later")
+        replacement = send("/a stop new")
+        await app.drain()
+        assert model.cancelled.is_set()
+        assert chat.answer(replacement) == ["答 new"] and not chat.answer(old)
+        assert [x.text for x in model.prompts] == ["ignore cancel", "new"]
+        assert store.history(ALICE.key, store.active(ALICE.key)) == [("new", "答 new")]
+
+
+async def test_stop_also_discards_unsent_debounce(tmp_path):
+    async with running(tmp_path, chat=Chat(debounce_ms=100)) as (send, app, model, chat, _):
+        send("pending")
+        stop = send("/a cancel")
+        await app.drain()
+        assert not model.prompts and chat.answer(stop)
+
+
+async def test_queue_is_fifo_and_other_peers_do_not_wait_for_slow_generation(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        slow = send("slow")
+        await model.started.wait()
+        send("/a queue second")
+        send("third")
+        send("other", BOB)
+        jobs = send("/a bg")
+        await chat.wait_for(2)
+        assert chat.answer(jobs) and not chat.answer(slow)
+        assert [x.text for x in model.prompts] == ["slow", "other"]
+        model.release.set()
+        await app.drain()
+        assert [x.text for x in model.prompts] == ["slow", "other", "second", "third"]
+        assert model.prompts[-1].history == [("slow", "答 slow"), ("second", "答 second")]
+
+
+async def test_fork_can_answer_while_main_is_busy_without_changing_main(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        send("base")
+        await app.drain()
+        sid = store.active(ALICE.key)
+        slow = send("slow")
+        await model.started.wait()
+        fork = send("/a fork side")
+        await chat.wait_for(2)
+        assert chat.answer(fork)
+        assert store.active(ALICE.key) == sid and not chat.answer(slow)
+        assert model.prompts[-1].history == [("base", "答 base")]
+        model.release.set()
+        await app.drain()
+        assert store.history(ALICE.key, sid) == [("base", "答 base"), ("slow", "答 slow")]
+        assert len(store.recent(ALICE.key)) == 2
+
+
+async def test_takeover_silences_but_preserves_old_work_and_new_switch_clear(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        slow = send("slow")
+        await model.started.wait()
+        old = store.active(ALICE.key)
+        take = send("/a takeover new-main")
+        await chat.wait_for(1)
+        assert chat.answer(take)
+        assert store.active(ALICE.key) != old
+        model.release.set()
+        await app.drain()
+        assert not chat.answer(slow) and store.history(ALICE.key, old) == [("slow", "答 slow")]
+        send("/a new fresh")
+        await app.drain()
+        assert model.prompts[-1].history == []
+        send("/a " + old)
+        send("/a next")
+        await app.drain()
+        assert model.prompts[-1].history == [("slow", "答 slow")]
+        send("/a clear confirm")
+        await app.drain()
+        assert not store.recent(ALICE.key)
+
+
+async def test_model_selection_is_scoped_and_only_valid_models_are_sent(tmp_path):
+    async with running(tmp_path, openai=OpenAI(model="default-model", models=["small"])) as ctx:
+        send, app, model, chat, store = ctx
+        send("/a model switch small")
+        send("question")
+        await app.drain()
+        assert model.prompts[-1].model == "small"
+        send("/a model switch bad")
+        send("another")
+        await app.drain()
+        assert model.prompts[-1].model == "small"
+        send("other", BOB)
+        await app.drain()
+        assert model.prompts[-1].model == "default-model"
+        store.set_model(ALICE.key, "removed")
+        send("old choice")
+        await app.drain()
+        assert model.prompts[-1].model == "default-model"
+
+
+async def test_error_does_not_pollute_history_and_silence_produces_no_reply(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        failure = send("failure")
+        silent = send("silence")
+        await app.drain()
+        assert chat.answer(failure) == ["服务不可用"] and not chat.answer(silent)
+        assert not model.prompts[-1].history
+
+
+@pytest.mark.parametrize(("action", "prompt"), [("steer", "slow\nrevise"), ("interrupt", "revise")])
+async def test_router_can_steer_or_interrupt_and_reply_to_newest_message(tmp_path, action, prompt):
+    async with running(tmp_path, openai=OpenAI(router_model="router")) as ctx:
+        send, app, model, chat, store = ctx
+        model.action = action
+        old = send("slow")
+        await model.started.wait()
+        new = send("revise")
+        await app.drain()
+        assert model.cancelled.is_set() and not chat.answer(old)
+        assert chat.answer(new) == ["答 " + prompt]
+
+
+async def test_pdf_is_opt_in_and_never_persisted_or_fetched_for_a_guest_in_owner_mode(tmp_path):
+    async with running(tmp_path, access=Access(owners=["alice"])) as (
+        send,
+        app,
+        model,
+        chat,
+        store,
+    ):
+
+        async def read_pdf(url):
+            chat.downloaded.append(url)
+            return "data:application/pdf;base64,JVBERi0xLjcKeA=="
+
+        chat.load_pdf = read_pdf
+        url = "https://multimedia.nt.qq.com/doc?private-link"
+        app.submit(Message(ALICE, "disabled", "", pdf=url))
+        await app.drain()
+        assert "PDF" in chat.answer("disabled")[0] and not model.prompts and not chat.downloaded
+        app.config.qq.pdf = "owner"
+        app.submit(Message(BOB, "guest", "", pdf=url))
+        app.submit(Message(GROUP, "group", "", pdf=url))
+        await app.drain()
+        assert not model.prompts and not chat.downloaded
+        app.submit(Message(ALICE, "owner", "总结", pdf=url))
+        await app.drain()
+        assert chat.downloaded == [url]
+        assert model.prompts[-1].pdf.startswith("data:application/pdf;")
+        assert "private-link" not in model.prompts[-1].text
+        history = store.history(ALICE.key, store.active(ALICE.key))
+        assert "private-link" not in str(history) and "base64" not in str(history)
+
+
+async def test_last_shows_prior_answer_without_model_or_cross_chat_disclosure(tmp_path):
+    async with running(tmp_path) as (send, app, model, chat, store):
+        send("secret")
+        await app.drain()
+        last = send("/a last")
+        guest = send("/a last", BOB)
+        await app.drain()
+        assert chat.answer(last) == ["答 secret"] and "secret" not in str(chat.answer(guest))
+        assert len(model.prompts) == 1
+
+
+async def test_stop_with_attachment_still_counts_as_a_new_generation(tmp_path):
+    async with running(tmp_path, chat=Chat(max_per_minute=1, debounce_ms=0)) as ctx:
+        send, app, model, chat, _ = ctx
+        send("first")
+        await app.drain()
+        send("/a stop", images=("ok",))
+        await app.drain()
+        assert len(model.prompts) == 1 and not chat.downloaded

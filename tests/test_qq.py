@@ -1,0 +1,245 @@
+import asyncio
+import base64
+import json
+
+import httpx
+import pytest
+
+from kasumi.channels import qq
+from kasumi.config import QQ
+from kasumi.core.conversation import Message, Peer
+
+TOKEN = "https://api.bot.qq.com/app/getAppAccessToken"
+AUTH = QQ(app_id="1234", secret="local-secret")
+PNG = b"\x89PNG\r\n\x1a\n" + b"TEST"
+
+
+def event():
+    return {
+        "op": 0,
+        "s": 3,
+        "id": "outer-event",
+        "t": "GROUP_AT_MESSAGE_CREATE",
+        "d": {
+            "id": "msg",
+            "author": {"member_openid": "sender", "id": "other"},
+            "content": "  /a status  ",
+            "group_openid": "my_group",
+        },
+    }
+
+
+def test_only_the_real_event_body_is_used_for_commands_and_routing():
+    frame = event()
+    frame["d"]["message_scene"] = {"ext": ["auth_token=secret"]}
+    frame["d"]["msg_elements"] = [
+        {"content": "do not execute", "msg_elements": [{"content": "/a stop"}]}
+    ]
+    msg = qq.decode("1234", frame)
+    assert msg.peer == Peer("1234", "sender", "my_group") and msg.id == "msg"
+    assert msg.text == "/a status" and "/a stop" in msg.quote and "secret" not in msg.quote
+    frame["d"]["content"] = " "
+    frame["d"]["attachments"] = [{"content_type": "image/jpeg", "url": "https://gchat.qpic.cn/a"}]
+    assert qq.decode("1234", frame).images == ("https://gchat.qpic.cn/a",)
+    frame["t"] = "C2C_MESSAGE_CREATE"
+    frame["d"]["author"] = {"id": "ignored", "user_openid": "alice"}
+    assert qq.decode("1234", frame).peer == Peer("1234", "alice")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"op": 11},
+        {"t": "GROUP_MESSAGE_CREATE"},
+        {"t": "MESSAGE_CREATE"},
+        {"t": "READY"},
+        {"d": None},
+        {"d": {"author": {"member_openid": "bob"}, "id": "7", "content": "no group"}},
+        {"d": {**event()["d"], "author": {"bot": True, "id": "qqbot"}}},
+        {"d": {**event()["d"], "author": {"id": "../room"}}},
+        {"d": {**event()["d"], "id": ""}},
+        {"d": {**event()["d"], "content": 123}},
+        {"d": {**event()["d"], "content": "  "}},
+    ],
+)
+def test_ignore_non_at_bot_malformed_and_empty_events(change):
+    assert qq.decode("1234", {**event(), **change}) is None
+
+
+async def test_token_refresh_is_shared_and_gateway_is_authenticated():
+    requests = []
+
+    async def http(req):
+        requests.append(req)
+        if str(req.url) == TOKEN:
+            await asyncio.sleep(0)
+            return httpx.Response(200, json={"access_token": "TEST", "expires_in": "7200"})
+        return httpx.Response(200, json={"url": "wss://api.bot.qq.com/websocket"})
+
+    async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
+        assert await asyncio.gather(*(api.token() for _ in range(8))) == ["TEST"] * 8
+        assert await api.gateway() == "wss://api.bot.qq.com/websocket"
+    assert len(requests) == 2
+    assert json.loads(requests[0].content) == {"appId": "1234", "clientSecret": "local-secret"}
+    assert requests[1].method == "GET" and requests[1].url.path == "/gateway"
+    assert requests[1].headers["authorization"] == "QQBot TEST"
+
+
+@pytest.mark.parametrize(
+    ("group", "endpoint"), [(None, "/v2/users/who"), ("where", "/v2/groups/where")]
+)
+async def test_send_passive_messages_in_sequence_using_peer_specific_upload(
+    tmp_path, group, endpoint
+):
+    calls = []
+
+    async def http(req):
+        if str(req.url) == TOKEN:
+            return httpx.Response(200, json={"access_token": "T", "expires_in": 7200})
+        calls.append((req.url.path, json.loads(req.content)))
+        if req.url.path.endswith("/files"):
+            return httpx.Response(200, json={"file_info": "picture", "ttl": 60})
+        return httpx.Response(200, json={"id": "sent"})
+
+    image = tmp_path / "smile.png"
+    image.write_bytes(PNG)
+    msg = Message(Peer("1234", "who", group), "message-id", "hello")
+    async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
+        await api.send(msg, ["one", image, "two"])
+    assert calls == [
+        (
+            endpoint + "/messages",
+            {"msg_type": 0, "msg_id": "message-id", "msg_seq": 1, "content": "one"},
+        ),
+        (
+            endpoint + "/files",
+            {"file_type": 1, "srv_send_msg": False, "file_data": base64.b64encode(PNG).decode()},
+        ),
+        (
+            endpoint + "/messages",
+            {
+                "msg_type": 7,
+                "msg_id": "message-id",
+                "msg_seq": 2,
+                "media": {"file_info": "picture"},
+            },
+        ),
+        (
+            endpoint + "/messages",
+            {"msg_type": 0, "msg_id": "message-id", "msg_seq": 3, "content": "two"},
+        ),
+    ]
+
+
+async def test_refresh_once_on_401_and_do_not_blindly_retry_rejected_delivery():
+    auth, attempts = [], []
+
+    async def http(req):
+        if str(req.url) == TOKEN:
+            auth.append(True)
+            return httpx.Response(
+                200, json={"access_token": f"token{len(auth)}", "expires_in": 300}
+            )
+        attempts.append(req.headers["authorization"])
+        if len(attempts) == 1:
+            return httpx.Response(401)
+        return httpx.Response(200, json={"err_code": 40034005, "message": "internal-data"})
+
+    async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
+        with pytest.raises(qq.QQError, match="40034005") as exc:
+            await api.send(Message(Peer("1234", "x"), "1", "问"), ["答", "二"])
+        assert "internal-data" not in str(exc.value)
+    assert attempts == ["QQBot token1", "QQBot token2"]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"code": 11243, "message": "local-secret"},
+        {},
+        {"access_token": ""},
+        {"expires_in": 10},
+    ],
+)
+async def test_token_payload_errors_are_sanitized(response):
+    async with qq.QQClient(
+        AUTH, transport=httpx.MockTransport(lambda req: httpx.Response(200, json=response))
+    ) as api:
+        with pytest.raises(qq.QQError) as exc:
+            await api.token()
+        assert "local-secret" not in str(exc.value)
+
+
+async def test_images_are_fetched_only_from_qq_cdn_without_credentials_and_with_a_size_limit():
+    paths = []
+
+    async def http(req):
+        assert "authorization" not in req.headers
+        paths.append(req.url.path)
+        if req.url.path == "/large":
+            return httpx.Response(200, content=PNG + b"x" * 1024)
+        if req.url.path == "/other":
+            return httpx.Response(200, content=b"not-an-image")
+        if req.url.path == "/redirect":
+            return httpx.Response(302, headers={"Location": "https://example.com/"})
+        return httpx.Response(200, content=PNG)
+
+    async with qq.QQClient(
+        QQ(max_image_bytes=1024, max_images=6), transport=httpx.MockTransport(http)
+    ) as api:
+        result = await api.load_images(
+            (
+                "https://example.org/bad",
+                "https://gchat.qpic.cn/large",
+                "https://gchat.qpic.cn/other",
+                "https://gchat.qpic.cn/redirect",
+                "https://multimedia.nt.qq.com.cn/download?rkey=tmp",
+                "https://gchat.qpic.cn.evil.test/no",
+            )
+        )
+    assert result == ("data:image/png;base64," + base64.b64encode(PNG).decode(),)
+    assert sorted(paths) == ["/download", "/large", "/other", "/redirect"]
+
+
+async def test_pdf_only_events_must_pass_type_bytes_and_size_checks():
+    frame = event()
+    frame["d"]["content"] = ""
+    frame["d"]["attachments"] = [
+        {
+            "content_type": "file",
+            "filename": "private.PDF",
+            "url": "https://multimedia.nt.qq.com/doc?temporary=1",
+        }
+    ]
+    msg = qq.decode("1234", frame)
+    assert msg and msg.pdf == "https://multimedia.nt.qq.com/doc?temporary=1"
+
+    def http(req):
+        data = {"/doc": b"%PDF-1.7\nx", "/fake": PNG, "/large": b"%PDF-1.7\n" + b"x" * 2048}
+        return httpx.Response(200, content=data[req.url.path])
+
+    async with qq.QQClient(
+        QQ(pdf="owner", max_pdf_bytes=1024), transport=httpx.MockTransport(http)
+    ) as api:
+        assert await api.load_pdf(msg.pdf) == "data:application/pdf;base64,JVBERi0xLjcKeA=="
+        assert await api.load_pdf("https://multimedia.nt.qq.com/fake") is None
+        assert await api.load_pdf("https://multimedia.nt.qq.com/large") is None
+        assert await api.load_pdf("https://example.org/doc") is None
+
+
+async def test_reauthentication_on_qq_token_error_inside_successful_http_response():
+    token_calls = []
+
+    def http(req):
+        if str(req.url) == TOKEN:
+            token_calls.append(1)
+            return httpx.Response(
+                200, json={"access_token": f"t{len(token_calls)}", "expires_in": 7200}
+            )
+        if req.headers["authorization"] == "QQBot t1":
+            return httpx.Response(200, json={"err_code": 11243})
+        return httpx.Response(200, json={"url": "wss://api.bot.qq.com/websocket/"})
+
+    async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
+        assert await api.gateway() == "wss://api.bot.qq.com/websocket/"
+    assert len(token_calls) == 2

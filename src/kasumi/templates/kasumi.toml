@@ -1,0 +1,41 @@
+# Kasumi 本地配置。凭证放在环境变量或启动目录的 .env 中。
+[qq]
+# PDF 会将原文件发送给模型。off 关闭，owner 只允许主人私聊，all 对所有已获准的聊天开启。
+pdf = "off"
+max_pdf_bytes = 4000000
+images = true
+max_images = 3
+max_image_bytes = 4000000
+image_hosts = ["multimedia.nt.qq.com", "multimedia.nt.qq.com.cn", "gchat.qpic.cn", "c2cpicdw.qpic.cn"]
+
+[openai]
+protocol = "responses" # 可改成 "chat_completions"
+model = "gpt-5.4-mini"
+models = ["gpt-4.1-mini"] # 允许在聊天中切换的额外模型
+max_output_tokens = 1200
+timeout_seconds = 60
+web_search = false # 仅用于主人私聊，需支持 Responses 的模型
+# router_model = "gpt-5.4-mini" # 忙碌时额外调用一次模型来分类新消息，默认排队
+
+[access]
+# QQ 官方 OpenID 为字符串，可用 /a id 查询。空白名单允许所有人。
+# owners 仅授予私聊权限，主人在群里仍使用公开人格。
+owners = []
+allowed_users = []  # 仅限制私聊
+allowed_groups = []
+ignored_users = []  # 优先于其他名单
+private = true
+groups = true
+
+[chat]
+debounce_ms = 900
+media_debounce_ms = 1800
+max_debounce_ms = 4500
+history_turns = 16
+history_chars = 18000
+input_chars = 8000
+concurrency = 4
+queue_size = 5
+max_per_minute = 20
+bubble_chars = 900
+max_bubbles = 4

@@ -1,1 +1,139 @@
-# kasumi
+# Kasumi
+
+Kasumi（香澄）是一个使用 **QQ 官方机器人 WebSocket** 和 **OpenAI API** 的聊天机器人。私聊直接发送消息，群里 @机器人。程序主动连接 QQ 网关，无需开放入站端口。
+
+Kasumi 参考 [Madoka](https://github.com/majmadoka/madoka)，用 Python 3.12+ 独立实现。聊天渠道使用 QQ OpenAPI v2，推理由 OpenAI 官方 Python SDK 完成。运行环境无需 OneBot、Kovi、Antigravity 或本地模型。具体功能差异见[与 Madoka 的源码对照](docs/madoka-comparison.md)。
+
+## 快速启动
+
+准备 [uv](https://docs.astral.sh/uv/)、[QQ 开放平台](https://q.qq.com/) 的 AppID 和 AppSecret，以及 [OpenAI API 密钥](https://platform.openai.com/api-keys)。QQ 应用需要开通 WebSocket 接入及单聊、群聊 @ 事件权限。
+
+```bash
+uv sync --locked
+uv run kasumi init
+cp -n .env.example .env
+chmod 600 .env
+```
+
+打开启动目录的 `.env`，填写下面三个值。已有文件可直接编辑，不要把密钥提交到 Git。
+
+```dotenv
+QQ_BOT_ID=
+QQ_BOT_SECRET=
+OPENAI_API_KEY=
+```
+
+```bash
+uv run kasumi --check
+uv run kasumi run
+```
+
+`--check` 离线检查配置和必要变量，实际登录后日志会显示“QQ WebSocket 已就绪”。在 QQ 中发送 `/a help` 检查收发，再发普通消息检查模型。停止服务用 Ctrl+C。请只启动一个连接同一 AppID 的实例。
+
+**注意调用费用**　示例配置允许所有能联系机器人的用户私聊、在群里 @机器人。公开运行前建议用 `/a id` 查到自己的 OpenID，在 `~/.kasumi/kasumi.toml` 限制用户和群。每位发送者默认每分钟最多 20 条消息，全局最多 4 个并发推理请求。
+
+### 只试 OpenAI
+
+仅需 `OPENAI_API_KEY`。终端使用独立的本地会话，加载主人私聊人格，不连接 QQ。
+
+```bash
+uv run kasumi chat "你是谁？"
+uv run kasumi chat
+```
+
+交互模式输入 `/exit` 退出。输入 `/a new` 可换一个新话题。没有密钥也可以用 `uv run pytest -q` 跑本机模拟测试。
+
+## 使用方式
+
+私聊直接说话，群聊需 @机器人。连续输入的短消息会自动合并。命令也可以用 `/k` 代替 `/a`。
+
+| 命令 | 行为 |
+| --- | --- |
+| `/a` 或 `/a help` | 列出帮助 |
+| `/a id` | 显示当前的用户 OpenID 和群 OpenID |
+| `/a ls` | 列出当前聊天最新创建的 10 个会话，星号标出主会话 |
+| `/a 2` 或 `/a <会话ID>` | 按列表序号、完整 ID 或至少 8 位的唯一前缀切换 |
+| `/a new [问题]` | 开新会话，可直接提问 |
+| `/a status`、`/a jobs`、`/a bg` | 查看活动会话、当前模型、并发任务和队列 |
+| `/a stop [问题]` | 取消本聊天中尚未发出的任务和队列，可立刻改问另一个问题 |
+| `/a fork 问题` | 从已完成的上下文开并行分支，主会话不变 |
+| `/a takeover 问题` | 开新分支并切为主会话，旧主线继续静默完成 |
+| `/a queue 问题` | 明确排在当前会话后面 |
+| `/a last` | 重新显示当前会话最后一条保留的回答，可用于取回旧分支结果 |
+| `/a model`、`/a model switch 名称` | 查看或切换当前聊天允许的模型 |
+| `/a clear confirm` | 清除当前聊天的全部会话和模型选择，保留人工编写的记忆文件 |
+
+`new` 和切换会话会停止当前聊天未完成的任务。想保留旧任务，请用 `takeover`。命令、历史和任务按 **AppID × 群或私聊 × 发送者** 分开，群成员无法操作另一位成员的会话。群内输出对群成员可见。
+
+## 配置和私人数据
+
+`uv run kasumi init` 只补齐缺少的模板。默认目录为 `~/.kasumi`，可用 `KASUMI_HOME` 修改。配置查找顺序为 `--config 路径`、`KASUMI_CONFIG`、启动目录的 `kasumi.toml`、私有目录的 `kasumi.toml`，全部缺省时使用内置默认值。进程变量优先于启动目录的 `.env`，二者覆盖对应的 TOML 选项。修改配置后重启，修改人格、记忆和表情后下一轮生效。
+
+| 文件 | 用途 |
+| --- | --- |
+| [kasumi.toml 模板](src/kasumi/templates/kasumi.toml) | 模型、权限、合并延迟、并发、图片和 PDF 设置 |
+| [SOUL.md](src/kasumi/templates/SOUL.md) | 主人私聊和本地终端人格 |
+| [SOUL_LIGHT.md](src/kasumi/templates/SOUL_LIGHT.md) | 普通私聊和全部群聊人格 |
+| `memory/<AppID>/<用户OpenID>.md` | 只在对应账号的私聊中读取，最多 4000 字符。终端使用 `memory/terminal/local.md` |
+| `stickers/smile.png` | 可公开发送的表情，建议使用 PNG 或 JPEG，单个不超过 4 MB。模型可用 `[sticker:smile]` 发送 |
+| `state/kasumi.sqlite3` | 本地会话、模型选择和去重记录。可用 `KASUMI_STATE_DIR` 指定目录 |
+
+只在私聊启用主人权限。QQ 官方的 OpenID 是字符串，和个人 QQ 号码不同。示例中关闭群聊，只允许主人和指定好友私聊。请直接修改已有的 `[access]` 段。
+
+```toml
+[access]
+owners = ["你的私聊OpenID"]
+allowed_users = ["好友的私聊OpenID"]
+allowed_groups = []
+ignored_users = []
+private = true
+groups = false
+```
+
+`allowed_users` 只限制私聊。`allowed_groups` 只限制群，群内按成员分开对话。空白名单表示不限，`ignored_users` 优先。主人在群内使用公开人格。
+
+### OpenAI 与附件
+
+- 默认用 [Responses API](https://developers.openai.com/api/docs/quickstart) 和 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。可通过 `OPENAI_MODEL`、`OPENAI_BASE_URL`、`OPENAI_PROTOCOL` 覆盖，根地址通常以 `/v1` 结尾。仅支持 Chat Completions 的服务改用 `chat_completions`。不会自动跨接口重试。
+- `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。`web_search = true` 仅为主人私聊和本地终端启用 Responses 的联网搜索，可能产生额外费用。
+- 默认接收 QQ 图片，使用配置中允许的 HTTPS 主机下载 PNG、JPEG、WebP，每轮最多 3 张、单张最多 4 MB。可设 `[qq].images = false`。引用与嵌套转发里的文字只作为聊天上下文。
+- [PDF 输入](https://developers.openai.com/api/docs/guides/file-inputs) 默认关闭。`[qq].pdf` 设为 `"owner"` 只允许主人私聊，`"all"` 允许全部获准聊天。每条消息读取第一份直接附带的 PDF，默认最多 4 MB。启用会将原文档交给模型，页数多时可能消耗较多输入额度。
+- 每次推理会将当前内容、适用的人格、私聊记忆及有限历史发给配置的服务。两种协议均设置 `store=false`。附件通过内联数据传输，不向模型传递临时下载地址，不在本地持久化原始附件。服务端另有自己的数据处理规则。
+- SQLite 按会话保存最近 16 轮且总计不超过 18000 个字符的问答，明文存储。将 `history_turns` 设为 0 可不再保留新问答正文。请保护私有目录及备份。模型不具备本机终端、任意文件读写或代用户主动发送 QQ 消息的权限。
+
+## Docker Compose
+
+准备好启动目录的 `.env` 后执行下列命令。服务以非 root 用户运行，不映射端口，私有目录保存在 `kasumi-data` 命名卷中。
+
+```bash
+docker compose build
+docker compose run --rm kasumi init
+docker compose run --rm kasumi --check
+docker compose up -d
+docker compose logs -f kasumi
+```
+
+如果需要在宿主机编辑配置，可先把 `kasumi.example.toml` 复制成 `kasumi.toml`，然后在本地 `compose.override.yaml` 中追加只读挂载。
+
+```yaml
+services:
+  kasumi:
+    volumes:
+      - ./kasumi.toml:/app/kasumi.toml:ro
+```
+
+## 开发与验证
+
+```bash
+uv sync --locked
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q
+uv build --no-sources
+```
+
+测试使用临时私有目录和本机模拟服务器，不需要 QQ/OpenAI 凭证。详见 [架构和验证说明](docs/architecture.md)。本项目使用 [MIT 许可证](LICENSE)。
+
+## 致谢
+
+感谢 [@majmadoka](https://github.com/majmadoka) 和 [Madoka](https://github.com/majmadoka/madoka) 的所有贡献者将项目开源。Kasumi 借鉴了 Madoka 对渠道、会话和模型的分层设计，也从它的 `/a` 命令、连续消息合并、并行分支和会话接管机制中获得了灵感。

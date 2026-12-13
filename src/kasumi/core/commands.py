@@ -1,0 +1,56 @@
+"""Parse a command before merging chat text or expanding quoted messages."""
+
+import re
+from typing import NamedTuple
+
+HELP = """Kasumi · 私聊直接发消息，群里请 @我。
+/a new [问题]  开新会话
+/a ls · /a 序号或ID  列出、切换会话
+/a last  重新显示上次回答
+/a status · /a jobs  查看状态、任务
+/a stop [问题]  停止当前聊天的任务
+/a fork 问题  并行回答，不切换主会话
+/a takeover 问题  切到新分支，旧任务静默完成
+/a queue 问题  排在当前任务后
+/a model · /a model switch 模型名
+/a id  查看当前 OpenID
+/a clear  查看清除历史的方法
+也可以用 /k 代替 /a。"""
+
+_COMMANDS = {
+    "help",
+    "id",
+    "ls",
+    "last",
+    "status",
+    "new",
+    "stop",
+    "jobs",
+    "fork",
+    "takeover",
+    "queue",
+    "model",
+    "clear",
+}
+_ALIASES = {"bg": "jobs", "cancel": "stop", "side": "fork", "帮助": "help"}
+
+
+class Command(NamedTuple):
+    name: str
+    argument: str
+
+
+def parse(text: str) -> Command | None:
+    parts = text.strip().split(maxsplit=1)
+    if not parts or parts[0] not in {"/a", "/k"}:
+        return None
+    if len(parts) == 1:
+        return Command("help", "")
+    body = parts[1]
+    if re.fullmatch(r"(?:[0-9]{1,7}|[a-fA-F0-9]{8,16})", body):
+        return Command("switch", body)
+    key, *rest = body.split(maxsplit=1)
+    key = _ALIASES.get(key.lower(), key.lower())
+    if key in _COMMANDS:
+        return Command(key, rest[0] if rest else "")
+    return Command("ask", body)

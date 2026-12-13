@@ -1,0 +1,58 @@
+import os
+import subprocess
+import sys
+
+
+def cli(path, *args, env=None, stdin=""):
+    environment = {
+        k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "KASUMI_", "QQ_"))
+    }
+    return subprocess.run(
+        [sys.executable, "-m", "kasumi", *args],
+        cwd=path,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        input=stdin,
+        env={**environment, "KASUMI_HOME": str(path / "state"), **(env or {})},
+    )
+
+
+def test_init_and_offline_check_do_not_open_a_gateway_or_print_credentials(tmp_path):
+    result = cli(tmp_path, "init")
+    assert result.returncode == 0 and (tmp_path / "state" / "kasumi.toml").is_file()
+    bad = cli(tmp_path, "--check")
+    assert bad.returncode == 2 and "QQ_BOT_SECRET" in bad.stderr and "OPENAI_API_KEY" in bad.stderr
+    good = cli(
+        tmp_path,
+        "--check",
+        env={"QQ_BOT_ID": "42", "QQ_BOT_SECRET": "not-shown", "OPENAI_API_KEY": "secret-value"},
+    )
+    assert good.returncode == 0
+    assert "WebSocket" in good.stdout and "responses" in good.stdout
+    assert (
+        "not-shown" not in good.stdout + good.stderr
+        and "secret-value" not in good.stdout + good.stderr
+    )
+    assert not (tmp_path / "state" / "state" / "kasumi.sqlite3").exists()
+
+
+def test_qq_and_terminal_have_separate_credential_requirements(tmp_path):
+    no_qq = cli(tmp_path, env={"OPENAI_API_KEY": "local-key"})
+    assert no_qq.returncode == 2 and "QQ_BOT_ID" in no_qq.stderr
+    prompt = cli(
+        tmp_path, "chat", "/a model", env={"OPENAI_API_KEY": "local-key", "OPENAI_MODEL": "small"}
+    )
+    assert prompt.returncode == 0 and "small" in prompt.stdout
+    assert "local-key" not in prompt.stdout + prompt.stderr
+    session = cli(
+        tmp_path, "chat", env={"OPENAI_API_KEY": "local-key"}, stdin="/a help\n/a status\n/exit\n"
+    )
+    assert session.returncode == 0 and "/a new" in session.stdout and "空闲" in session.stdout
+
+
+def test_bad_config_exits_cleanly_without_traceback(tmp_path):
+    (tmp_path / "bad.toml").write_text("[chat]\nqueue_size=0")
+    result = cli(tmp_path, "--config", "bad.toml", "--check")
+    assert result.returncode == 2 and "queue_size" in result.stderr
+    assert "Traceback" not in result.stderr

@@ -1,0 +1,156 @@
+"""Snapshot small, bounded conversations in SQLite. All mutations are synchronous
+and transactional; the orchestrator serializes turns for a given session.
+"""
+
+import json
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+
+class Session(NamedTuple):
+    id: str
+    turns: int
+    title: str
+
+
+type History = list[tuple[str, str]]
+
+
+class Store:
+    def __init__(self, path: Path, turns: int, chars: int):
+        self.turns, self.chars = turns, chars
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.touch(mode=0o600, exist_ok=True)
+        self.db = sqlite3.connect(path, timeout=3)
+        self.db.executescript("""
+            PRAGMA secure_delete=ON;
+            CREATE TABLE IF NOT EXISTS chats (
+                peer TEXT PRIMARY KEY, active TEXT, model TEXT
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY, peer TEXT NOT NULL,
+                turns INTEGER NOT NULL, history TEXT NOT NULL, title TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS by_peer ON sessions(peer);
+            CREATE TABLE IF NOT EXISTS received (
+                peer TEXT NOT NULL, msg_id TEXT NOT NULL, ts INTEGER NOT NULL,
+                PRIMARY KEY(peer,msg_id)
+            );
+            CREATE INDEX IF NOT EXISTS by_time ON received(ts);
+        """)
+        self.next_cleanup = 0
+
+    def close(self) -> None:
+        self.db.close()
+
+    def accept(self, peer: str, message_id: str) -> bool:
+        now = int(time.time())
+        with self.db:
+            if now >= self.next_cleanup:
+                self.db.execute("DELETE FROM received WHERE ts < ?", (now - 86400,))
+                self.next_cleanup = now + 3600
+            result = self.db.execute(
+                "INSERT OR IGNORE INTO received VALUES (?,?,?)", (peer, message_id, now)
+            )
+            return bool(result.rowcount)
+
+    def active(self, peer: str) -> str:
+        row = self.db.execute("SELECT active FROM chats WHERE peer=?", (peer,)).fetchone()
+        return row[0] if row and row[0] else self.start(peer)
+
+    def model(self, peer: str) -> str | None:
+        row = self.db.execute("SELECT model FROM chats WHERE peer=?", (peer,)).fetchone()
+        return row[0] if row else None
+
+    def set_model(self, peer: str, model: str | None) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO chats(peer,model) VALUES (?,?) ON CONFLICT(peer) "
+                "DO UPDATE SET model=excluded.model",
+                (peer, model),
+            )
+
+    def _activate(self, peer: str, sid: str) -> None:
+        self.db.execute(
+            "INSERT INTO chats(peer,active) VALUES (?,?) ON CONFLICT(peer) "
+            "DO UPDATE SET active=excluded.active",
+            (peer, sid),
+        )
+
+    def start(self, peer: str, parent: str | None = None, *, promote: bool = True) -> str:
+        sid = secrets.token_hex(8)
+        with self.db:
+            if parent:
+                copied = self.db.execute(
+                    "INSERT INTO sessions SELECT ?,peer,turns,history,'' FROM sessions "
+                    "WHERE peer=? AND id=?",
+                    (sid, peer, parent),
+                )
+                if not copied.rowcount:
+                    raise ValueError("会话不存在")
+            else:
+                self.db.execute("INSERT INTO sessions VALUES (?,?,0,'[]','')", (sid, peer))
+            if promote:
+                self._activate(peer, sid)
+        return sid
+
+    def recent(self, peer: str) -> list[Session]:
+        rows = self.db.execute(
+            "SELECT id,turns,title FROM sessions WHERE peer=? ORDER BY rowid DESC LIMIT 10", (peer,)
+        )
+        return [Session(*row) for row in rows]
+
+    def switch(self, peer: str, token: str) -> bool:
+        if token.isdecimal() and len(token) < 8:
+            recent = self.recent(peer)
+            if not 1 <= int(token) <= len(recent):
+                return False
+            sid = recent[int(token) - 1].id
+        else:
+            if len(token) < 8:
+                return False
+            rows = self.db.execute(
+                "SELECT id FROM sessions WHERE peer=? AND substr(id,1,?)=? LIMIT 2",
+                (peer, len(token), token.lower()),
+            ).fetchall()
+            if len(rows) != 1:
+                return False
+            sid = rows[0][0]
+        with self.db:
+            self._activate(peer, sid)
+        return True
+
+    def _trim(self, history: History) -> History:
+        kept = []
+        remaining = self.chars
+        for question, answer in reversed(history):
+            remaining -= len(question) + len(answer)
+            if len(kept) >= self.turns or remaining < 0:
+                break
+            kept.append((question, answer))
+        return kept[::-1]
+
+    def history(self, peer: str, sid: str) -> History:
+        row = self.db.execute(
+            "SELECT history FROM sessions WHERE peer=? AND id=?", (peer, sid)
+        ).fetchone()
+        return self._trim(json.loads(row[0])) if row else []
+
+    def save(self, peer: str, sid: str, question: str, answer: str) -> None:
+        history = self._trim([*self.history(peer, sid), (question, answer)])
+        title = " ".join(question.split())[:24] if history else ""
+        with self.db:
+            result = self.db.execute(
+                "UPDATE sessions SET turns=turns+1,history=?,title=? WHERE peer=? AND id=?",
+                (json.dumps(history, ensure_ascii=False), title, peer, sid),
+            )
+            if not result.rowcount:
+                raise ValueError("会话不存在")
+
+    def clear(self, peer: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM sessions WHERE peer=?", (peer,))
+            self.db.execute("DELETE FROM chats WHERE peer=?", (peer,))

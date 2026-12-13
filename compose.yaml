@@ -1,0 +1,24 @@
+services:
+  kasumi:
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      QQ_BOT_ID: ${QQ_BOT_ID:-}
+      QQ_BOT_SECRET: ${QQ_BOT_SECRET:-}
+      QQ_USE_WEBSOCKET: ${QQ_USE_WEBSOCKET:-true}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_PROTOCOL: ${OPENAI_PROTOCOL:-}
+    volumes:
+      - kasumi-data:/var/lib/kasumi
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  kasumi-data:

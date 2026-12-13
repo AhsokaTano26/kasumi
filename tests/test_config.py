@@ -1,0 +1,92 @@
+from pathlib import Path
+
+import pytest
+
+from kasumi import config
+
+
+def test_only_local_env_is_read_and_process_values_win(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "persona"
+    home.mkdir()
+    (tmp_path / ".env").write_text("QQ_BOT_ID=1234\nQQ_BOT_SECRET=qq-local\nOPENAI_API_KEY=local\n")
+    (home / "kasumi.toml").write_text('[openai]\nmodel="home"\n')
+    (tmp_path / "kasumi.toml").write_text('[openai]\nmodel="project"\n')
+    cfg = config.load(env={"KASUMI_HOME": str(home), "OPENAI_API_KEY": "env-key"})
+    assert cfg.openai.model == "project"
+    assert cfg.qq.app_id == "1234"
+    assert cfg.qq.secret.get_secret_value() == "qq-local"
+    assert cfg.openai.api_key.get_secret_value() == "env-key"
+    assert "env-key" not in repr(cfg) and "qq-local" not in repr(cfg)
+    assert cfg.home == home
+    assert not cfg.missing()
+    alt = config.load(home / "kasumi.toml", env={"OPENAI_MODEL": "override"})
+    assert alt.openai.model == "override"
+    assert config.load(home / "kasumi.toml", env={}).openai.model == "home"
+
+
+def test_init_creates_private_templates_without_overwriting(tmp_path):
+    home = tmp_path / "kasumi"
+    config.initialize(home)
+    soul = home / "SOUL.md"
+    assert "Kasumi" in soul.read_text()
+    soul.write_text("custom")
+    config.initialize(home)
+    assert soul.read_text() == "custom"
+    assert (home / "SOUL_LIGHT.md").is_file()
+    assert (home / "memory").is_dir() and (home / "stickers").is_dir()
+    assert home.stat().st_mode & 0o077 == 0
+    settings = config.load(home / "kasumi.toml", env={"KASUMI_HOME": str(home)})
+    assert set(settings.missing()) == {"QQ_BOT_ID", "QQ_BOT_SECRET", "OPENAI_API_KEY"}
+    assert settings.missing(terminal=True) == ["OPENAI_API_KEY"]
+
+
+@pytest.mark.parametrize(
+    "toml",
+    [
+        "[chat]\ndebounce_ms=2000\nmax_debounce_ms=100",
+        "[chat]\nhistory_turns=-1",
+        '[openai]\nmodel="   "',
+        '[openai]\nbase_url="file:///tmp/api"',
+        '[openai]\nprotocol="other"',
+        '[access]\nallowed_group=["x"]',
+        '[access]\nowners=["../foo"]',
+        '[access]\nallowed_users="*"',
+        "[qq]\nuse_websocket=false",
+        "not valid toml",
+    ],
+)
+def test_reject_invalid_configuration(tmp_path, toml):
+    path = tmp_path / "conf.toml"
+    path.write_text(toml)
+    with pytest.raises(config.ConfigError):
+        config.load(path, env={})
+
+
+def test_explicit_missing_file_and_blank_credentials_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(config.ConfigError):
+        config.load(Path("typo.toml"), env={})
+    cfg = config.load(env={"KASUMI_HOME": str(tmp_path), "OPENAI_API_KEY": "  ", "QQ_BOT_ID": "1"})
+    assert set(cfg.missing()) == {"QQ_BOT_SECRET", "OPENAI_API_KEY"}
+
+
+def test_env_rejects_legacy_webhook_setting_and_does_not_log_invalid_secret(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(config.ConfigError, match="QQ_USE_WEBSOCKET"):
+        config.load(env={"QQ_USE_WEBSOCKET": "false"})
+    with pytest.raises(config.ConfigError) as exc:
+        config.load(env={"OPENAI_BASE_URL": "https://test:key@invalid", "QQ_BOT_SECRET": "abc123"})
+    assert "abc123" not in str(exc.value)
+    assert "test:key" not in str(exc.value)
+
+
+def test_reject_a_mistyped_api_url_before_startup(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for url in [
+        "https://a b.com/v1",
+        "https://api.example.org/v1/responses",
+        "https://provider.test/v1/chat/completions",
+    ]:
+        with pytest.raises(config.ConfigError):
+            config.load(env={"OPENAI_BASE_URL": url})

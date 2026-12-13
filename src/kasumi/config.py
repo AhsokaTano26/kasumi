@@ -1,0 +1,192 @@
+"""Local-only settings. Only explicitly named environment variables are consumed."""
+
+import os
+import tomllib
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
+
+from dotenv import dotenv_values
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+TEMPLATES = Path(__file__).with_name("templates")
+OpenID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
+ModelName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:/-]{1,160}$")]
+
+
+class ConfigError(ValueError):
+    """Safe to show on stderr, without interpolating credentials."""
+
+
+class Options(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+
+class QQ(Options):
+    app_id: str = Field("", pattern=r"^\d*$")
+    secret: SecretStr = SecretStr("")
+    pdf: Literal["off", "owner", "all"] = "off"
+    max_pdf_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
+    images: bool = True
+    max_images: int = Field(3, ge=1, le=6)
+    max_image_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
+    image_hosts: list[str] = [
+        "multimedia.nt.qq.com",
+        "multimedia.nt.qq.com.cn",
+        "gchat.qpic.cn",
+        "c2cpicdw.qpic.cn",
+    ]
+
+
+class OpenAI(Options):
+    api_key: SecretStr = SecretStr("")
+    base_url: str = "https://api.openai.com/v1"
+    model: ModelName = "gpt-5.4-mini"
+    protocol: Literal["responses", "chat_completions"] = "responses"
+    models: list[ModelName] = []
+    max_output_tokens: int = Field(1200, ge=32, le=32768)
+    timeout_seconds: float = Field(60, gt=0, le=300)
+    web_search: bool = False
+    router_model: ModelName | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        url = urlsplit(value)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or any(c.isspace() for c in value)
+            or url.path.rstrip("/").endswith(("/responses", "/chat/completions"))
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or url.port == 0
+        ):
+            raise ValueError(
+                "请填写 HTTP(S) API 根地址，如 https://api.openai.com/v1，不要附加接口名、凭证或查询参数"
+            )
+        return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def validate_tools(self) -> Self:
+        if self.web_search and self.protocol != "responses":
+            raise ValueError("web_search 需要使用 responses")
+        return self
+
+    @property
+    def available_models(self) -> list[str]:
+        return list(dict.fromkeys([self.model, *self.models]))
+
+
+class Access(Options):
+    owners: list[OpenID] = []
+    allowed_users: list[OpenID] = []
+    allowed_groups: list[OpenID] = []
+    ignored_users: list[OpenID] = []
+    private: bool = True
+    groups: bool = True
+
+
+class Chat(Options):
+    debounce_ms: int = Field(900, ge=0, le=15000)
+    media_debounce_ms: int = Field(1800, ge=0, le=15000)
+    max_debounce_ms: int = Field(4500, ge=0, le=30000)
+    history_turns: int = Field(16, ge=0, le=200)
+    history_chars: int = Field(18000, ge=0, le=200000)
+    input_chars: int = Field(8000, ge=1, le=50000)
+    concurrency: int = Field(4, ge=1, le=64)
+    queue_size: int = Field(5, ge=1, le=30)
+    max_per_minute: int = Field(20, ge=1, le=300)
+    bubble_chars: int = Field(900, ge=64, le=1500)
+    max_bubbles: int = Field(4, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def check_debounce(self) -> Self:
+        if self.debounce_ms > self.max_debounce_ms:
+            raise ValueError("debounce_ms 不能大于 max_debounce_ms")
+        return self
+
+
+class Settings(Options):
+    home: Path = Path.home() / ".kasumi"
+    state_dir: Path | None = None
+    qq: QQ = QQ()
+    openai: OpenAI = OpenAI()
+    chat: Chat = Chat()
+    access: Access = Access()
+
+    @property
+    def database(self) -> Path:
+        return (self.state_dir or self.home / "state") / "kasumi.sqlite3"
+
+    def missing(self, *, terminal: bool = False) -> list[str]:
+        values = {"OPENAI_API_KEY": self.openai.api_key.get_secret_value()}
+        if not terminal:
+            values.update(QQ_BOT_ID=self.qq.app_id, QQ_BOT_SECRET=self.qq.secret.get_secret_value())
+        return [name for name, value in values.items() if not value.strip()]
+
+
+def initialize(home: Path) -> None:
+    for directory in [home, home / "memory", home / "stickers"]:
+        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for name in ("kasumi.toml", "SOUL.md", "SOUL_LIGHT.md"):
+        try:
+            with (home / name).open("x", encoding="utf-8") as output:
+                output.write((TEMPLATES / name).read_text(encoding="utf-8"))
+        except FileExistsError:
+            continue
+
+
+def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> Settings:
+    """Read .env only from the working directory. Never search parent projects."""
+    local = dotenv_values(".env", interpolate=False)
+    values = {
+        k: v.strip() for k, v in {**local, **(os.environ if env is None else env)}.items() if v
+    }
+    home = Path(values.get("KASUMI_HOME") or "~/.kasumi").expanduser()
+    if path is None and values.get("KASUMI_CONFIG"):
+        path = Path(values["KASUMI_CONFIG"])
+    if path is None:
+        path = next((p for p in (Path("kasumi.toml"), home / "kasumi.toml") if p.is_file()), None)
+    if values.get("QQ_USE_WEBSOCKET", "true").lower() not in {"true", "yes", "1", "on"}:
+        raise ConfigError("本程序使用 QQ WebSocket，请移除 QQ_USE_WEBSOCKET 或设置为 true")
+    try:
+        raw = tomllib.loads(path.expanduser().read_text(encoding="utf-8")) if path else {}
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"无法读取配置文件 {path}（{type(exc).__name__}）") from None
+    raw["home"] = home
+    if state := values.get("KASUMI_STATE_DIR"):
+        raw["state_dir"] = Path(state).expanduser()
+    for section, fields in {
+        "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},
+        "openai": {
+            "api_key": "OPENAI_API_KEY",
+            "base_url": "OPENAI_BASE_URL",
+            "model": "OPENAI_MODEL",
+            "protocol": "OPENAI_PROTOCOL",
+        },
+    }.items():
+        options = raw.setdefault(section, {})
+        if not isinstance(options, dict):
+            raise ConfigError(f"配置项 {section} 应为 TOML 表")
+        for key, var in fields.items():
+            if values.get(var):
+                options[key] = values[var]
+    try:
+        return Settings.model_validate(raw)
+    except ValidationError as exc:
+        issues = [
+            f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors(include_input=False)
+        ]
+        raise ConfigError("配置有误\n" + "\n".join(issues)) from None
