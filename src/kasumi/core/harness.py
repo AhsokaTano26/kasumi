@@ -149,7 +149,8 @@ class AgentHarness:
             log_id=msg.log_id,
         )
         log.info(
-            "模型输入 %s %s 历史=%d 图片=%d PDF=%d 本地工具=%d 允许联网=%s",
+            "模型输入 %s %s 历史=%d 图片=%d PDF=%d 本地工具=%d 允许联网=%s "
+            "本轮文本=%d 其中引用=%d 背景=%d",
             request.log_id,
             "后台" if turn.background else "前台",
             len(request.history),
@@ -157,6 +158,9 @@ class AgentHarness:
             bool(request.pdf),
             len(tools.functions) if tools else 0,
             request.web_search,
+            len(request.text),
+            len(msg.quote),
+            len(request.context),
         )
         answer = await self.backend.generate(request)
         check()

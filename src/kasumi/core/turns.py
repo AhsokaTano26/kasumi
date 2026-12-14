@@ -123,7 +123,7 @@ def merge(first: Message, last: Message) -> Message:
     return replace(
         last,
         text="\n".join(filter(None, (first.text, last.text))),
-        quote="\n".join(filter(None, (first.quote, last.quote)))[:3000],
+        quote="\n".join(filter(None, (first.quote, last.quote))),
         ref=last.ref or first.ref,
         attachment_present=first.attachment_present or last.attachment_present,
         pdf=last.pdf or first.pdf,

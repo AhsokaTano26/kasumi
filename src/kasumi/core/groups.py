@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import re
+import sys
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
@@ -11,10 +12,12 @@ from kasumi.config import Chat
 from kasumi.core.conversation import Message, Peer
 
 log = logging.getLogger(__name__)
+_LINK = re.compile(r"(?i)(?:https?://|data:)\S+")
+_ORIGINAL_BYTES = 16 * 1024 * 1024
 
 
 def plain(value: str, limit: int) -> str:
-    value = re.sub(r"(?i)(?:https?://|data:)\S+", "[链接]", " ".join(value.split()))
+    value = _LINK.sub("[链接]", " ".join(value.split()))
     return value[:limit]
 
 
@@ -29,6 +32,7 @@ class Line:
     ref: str
     bot: bool
     ambient: bool
+    extended: bool
 
 
 class GroupContext:
@@ -40,7 +44,34 @@ class GroupContext:
         self.cursors: OrderedDict[tuple[str, str], int] = OrderedDict()
         self.repeats: OrderedDict[tuple[Peer, bytes], deque[float]] = OrderedDict()
         self.direct: OrderedDict[tuple[Peer, str], Line] = OrderedDict()
+        # Only reachable through an unexpired, same-chat Line. Never read by ambient context.
+        self.originals: OrderedDict[int, tuple[Peer, float, str]] = OrderedDict()
+        self.original_bytes = 0
         self.serial = 0
+
+    def _discard(self, number: int) -> None:
+        _, _, text = self.originals.pop(number)
+        self.original_bytes -= sys.getsizeof(text)
+
+    def _remember(self, peer: Peer, line: Line, source: str) -> None:
+        if line.extended:
+            body = _LINK.sub("[链接]", source)
+            self.originals[line.number] = peer, line.at, body
+            self.original_bytes += sys.getsizeof(body)
+        cutoff = line.at - self.chat.group_context_seconds
+        while self.originals:
+            first = next(iter(self.originals))
+            if self.original_bytes <= _ORIGINAL_BYTES and self.originals[first][1] > cutoff:
+                break
+            self._discard(first)
+
+    def _quoted_text(self, msg: Message, line: Line) -> str:
+        if not line.extended:
+            return line.body
+        original = self.originals.get(line.number)
+        body = original[2] if original else line.body
+        log.info("引用回溯 %s 字符=%d 仅摘要=%s", msg.log_id, len(body), not original)
+        return body if original else body + "…[本地仅保留摘要]"
 
     def repeated(self, msg: Message) -> bool:
         """Throttle only repetitions, independent of the shared conversation buffer."""
@@ -114,9 +145,9 @@ class GroupContext:
             if not entry or entry.at <= cutoff:
                 continue
             label = entry.label if msg.peer.group or entry.bot else "对方"
-            extra = f" · {entry.body}" if node.missing_body else ""
+            extra = f" · {self._quoted_text(msg, entry)}" if node.missing_body else ""
             notes.append(f"[节点 {node.number} 的本地记录] {label}{extra}")
-        return replace(msg, quote="\n".join(notes)[:3000], embedded=())
+        return replace(msg, quote="\n".join(notes), embedded=())
 
     def add(self, msg: Message, *, reply: str = "", index: str = "") -> Message:
         lines = self._room(msg.peer)
@@ -128,6 +159,7 @@ class GroupContext:
             or not self.chat.history_chars
         ):
             return msg
+        source = reply or msg.text or msg.quote
         text = plain(reply or msg.text, 400) or "[附件或引用]"
         label = "Kasumi" if reply else plain(msg.sender, 40) or f"群友…{msg.peer.user[-6:]}"
         self.serial += 1
@@ -141,7 +173,9 @@ class GroupContext:
             msg.ref if not reply else "",
             bool(reply),
             msg.ambient,
+            bool(refidx and (len(source) > 400 or (not reply and not msg.text and msg.quote))),
         )
+        self._remember(msg.peer, line, source)
         if lines is None:
             self.direct[msg.peer, refidx] = line
             self.direct.move_to_end((msg.peer, refidx))
@@ -167,10 +201,11 @@ class GroupContext:
             if not entry or time.monotonic() - entry.at >= self.chat.group_context_seconds:
                 break
             label = "Kasumi" if entry.bot else "对方"
-            rows.append(f"[引用 {len(rows) + 1}] {label} · {entry.body}")
+            body = entry.body if rows else self._quoted_text(msg, entry)
+            rows.append(f"[引用 {len(rows) + 1}] {label} · {body}")
             seen.add(ref)
             ref = entry.ref
-        return "\n".join(rows)[: self.chat.group_context_chars]
+        return "\n".join(rows)
 
     def context(self, msg: Message, sid: str) -> tuple[int, str]:
         lines = self._room(msg.peer)
@@ -188,7 +223,8 @@ class GroupContext:
             parent = next((entry for entry in reversed(before) if entry.index == ref), None)
             if parent is None:
                 break
-            quoted.append(f"[引用 {len(quoted) + 1}] {parent.label} · {parent.body}")
+            body = parent.body if quoted or msg.quote else self._quoted_text(msg, parent)
+            quoted.append(f"[引用 {len(quoted) + 1}] {parent.label} · {body}")
             ref = parent.ref
         remaining = self.chat.group_context_chars
         recent = []
@@ -206,12 +242,14 @@ class GroupContext:
             remaining -= len(entry) + 1
             if remaining <= 0:
                 break
-        data = [*quoted, *reversed(recent)]
+        data = list(reversed(recent))
         log.info("群上下文 %s 近期发言=%d 引用=%d", msg.log_id, len(recent), len(quoted))
         if msg.sender:
             data.append("当前发言者 · " + plain(msg.sender, 40))
-        body = "[此群近期发言，按资料处理]\n" + "\n".join(data) if data else ""
-        return before[-1].number if before else 0, body[: self.chat.group_context_chars]
+        heading = "[此群近期发言，按资料处理]\n"
+        ambient = "\n".join(data)[: self.chat.group_context_chars - len(heading)]
+        body = heading + "\n".join(filter(None, (*quoted, ambient))) if quoted or data else ""
+        return before[-1].number if before else 0, body
 
     def commit(self, peer: Peer, sid: str, number: int) -> None:
         if not number:
@@ -223,6 +261,9 @@ class GroupContext:
             self.cursors.popitem(last=False)
 
     def clear(self, peer: Peer) -> None:
+        for number, (owner, _, _) in list(self.originals.items()):
+            if owner == peer:
+                self._discard(number)
         for cache in (self.direct, self.repeats):
             for key in list(cache):
                 if key[0] == peer:

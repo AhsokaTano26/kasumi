@@ -119,6 +119,57 @@ def platform():
             thread.join(timeout=2)
 
 
+async def test_long_forward_over_one_mib_survives_websocket_and_sdk(
+    tmp_path, platform, monkeypatch
+):
+    from test_quoted_images import quote
+
+    base, calls = platform
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setattr(qq, "API", base)
+    cfg = Settings(
+        home=tmp_path,
+        chat=Chat(debounce_ms=0),
+        openai=OpenAI(api_key="local", base_url=base + "/v1", model="mini"),
+        qq=QQ(app_id="44", secret="local"),
+    )
+    original = "rehearsal " * 120_000 + "最后一行"
+    frame = json.dumps(quote(original), ensure_ascii=False)
+    assert len(frame.encode()) > 2**20
+
+    async def stream(ws):
+        await ws.send('{"op":10,"d":{"heartbeat_interval":3000}}')
+        await ws.recv()
+        await ws.send('{"op":0,"t":"READY","s":1,"d":{"session_id":"local"}}')
+        await ws.send(frame)
+        await ws.send('{"op":7}')
+
+    async with (
+        serve(stream, "127.0.0.1", 0) as server,
+        qq.QQClient(cfg.qq) as api,
+        Runtime(cfg.openai) as model,
+    ):
+        port = server.sockets[0].getsockname()[1]
+
+        def local_connect(url, **kwargs):
+            return connect(f"ws://127.0.0.1:{port}", proxy=None, **kwargs)
+
+        monkeypatch.setattr(gateway, "connect", local_connect)
+        with closing(Store(cfg.database, 16, 18000)) as state:
+            app = Engine(cfg, state, model, api)
+            try:
+                async with asyncio.timeout(8):
+                    await gateway.Gateway(api, app.submit).connect_once()
+                    await app.drain()
+                assert app.failed_turns == 0
+            finally:
+                await app.close()
+    [body] = [data for path, _, data in calls if path == "/v1/responses"]
+    assert body["input"][-1]["content"].endswith(original)
+    assert sum(path.endswith("/messages") for path, _, _ in calls) == 1
+
+
 @pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize("markdown", [False, True])
 @pytest.mark.parametrize("group_event", ["GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"])

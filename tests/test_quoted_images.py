@@ -181,10 +181,12 @@ async def test_attachment_without_data_or_index_only_does_not_guess_or_fetch_ori
             await app.close()
 
 
-def test_forwarded_rows_resolve_before_text_truncation_but_arbitrary_links_stay_inert():
-    frame = quote("很长的正文" * 600 + "\n" + row(JPG))
+def test_forwarded_rows_after_long_text_resolve_but_arbitrary_links_stay_inert():
+    text = "很长的正文" * 15_000
+    frame = quote(text + "\n" + row(JPG))
     msg = decode("42", frame)
-    assert msg.images == (JPG,) and len(msg.quote) <= 3000
+    assert msg.images == (JPG,) and text in msg.quote
+    assert "rkey" not in msg.quote and "截断" not in msg.quote
     assert not decode("42", quote("这只是别人打的字 " + row(JPG))).images
     assert not decode("42", quote("普通网址 " + PNG)).images
     frame["d"].update(message_type=102, content=row(JPG), msg_elements=[{"content": row(PNG)}])

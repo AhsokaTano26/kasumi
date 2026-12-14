@@ -11,7 +11,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from kasumi.channels.qq import QQClient, QQError, decode
-from kasumi.core.conversation import Message
+from kasumi.core.conversation import QQ_EVENT_BYTES, Message
 
 log = logging.getLogger(__name__)
 GROUP_AND_C2C_EVENT = 1 << 25
@@ -126,7 +126,12 @@ class Gateway:
         self.ready = False
         url = await self.api.gateway()
         async with connect(
-            url, open_timeout=12, close_timeout=3, ping_interval=None, max_size=2**20
+            url,
+            open_timeout=12,
+            close_timeout=3,
+            ping_interval=None,
+            max_size=QQ_EVENT_BYTES,
+            max_queue=2,
         ) as ws:
             async with asyncio.timeout(15):
                 interval = heartbeat_seconds(json.loads(await ws.recv()))

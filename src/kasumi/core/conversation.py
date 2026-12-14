@@ -11,6 +11,9 @@ from kasumi.core.bubbles import Bubble as Bubble
 from kasumi.core.bubbles import bubbles as bubbles
 from kasumi.core.stickers import catalogue
 
+# A transport and buffering bound, independent of the selected model's tokenizer.
+QQ_EVENT_BYTES = 8 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class Peer:

@@ -361,7 +361,8 @@ def test_nested_message_boundaries_and_missing_reply_index_fallback():
     data["message_scene"] = {"ext": ["ref_msg_idx=correct"]}
     assert message().ref == "correct"
     data["msg_elements"] = [{"content": "字" * 2000} for _ in range(50)]
-    assert "截断" in message().quote and len(message().quote) <= 3000
+    forwarded = message().quote
+    assert "截断" not in forwarded and forwarded.count("字") == 100_000
     data["message_type"] = 102
     data["msg_elements"] = [{"msg_idx": "forwarded", "content": "转发"}]
     del data["message_scene"]

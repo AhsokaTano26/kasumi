@@ -28,6 +28,8 @@ CARDS = {
     "picture": "图片",
 }
 KINDS = {3: "卡片", 101: "并行消息", 102: "聊天记录", 103: "引用"}
+MAX_NODES = 4096
+MAX_DEPTH = 16
 
 
 def _string(value: object, limit: int = 200) -> str:
@@ -139,7 +141,7 @@ def _asset(item: dict, mime: str) -> Attachment | None:
 
 
 def _extract(
-    data: dict, auxiliary: bool, names: dict[str, str]
+    data: dict, auxiliary: bool, names: dict[str, str], log_id: str
 ) -> tuple[
     tuple[str, ...],
     str,
@@ -156,7 +158,8 @@ def _extract(
     embedded = []
     seen = set()
     truncated = False
-    for number in range(32):
+    raw_chars = 0
+    for number in range(MAX_NODES):
         if not todo:
             break
         obj, depth = todo.pop()
@@ -173,16 +176,14 @@ def _extract(
         forwarded: list[str] = []
         if depth or auxiliary:
             local = names | mentions(_items(obj.get("mentions"))) if depth else names
-            # Extract complete rows before shortening the quoted text. Never
-            # promote a link in the sender's own command or ordinary text.
-            raw = _string(obj.get("content"), 65536)
+            # The WebSocket bounds the event. Keep complete nodes, including
+            # attachment rows near the end, until the model checks its token limit.
+            raw = obj.get("content")
+            raw = raw.strip() if isinstance(raw, str) else ""
+            raw_chars += len(raw)
             if depth or typ in (101, 102):
                 raw = attachment_labels(raw, images=forwarded)
-            body.append(render(raw[:2000], local, nested=True))
-            if len(raw) > 2000 or (
-                isinstance(obj.get("content"), str) and len(obj["content"]) > 65536
-            ):
-                truncated = True
+            body.append(render(raw, local, nested=True))
         body.append(_card(obj))
         for item in _items(obj.get("attachments"), 6):
             mime = _string(item.get("content_type")).lower()
@@ -222,15 +223,28 @@ def _extract(
                 )
         elif text or auxiliary:
             notes.append(f"[{kind or '分享'}] {text}" if auxiliary else text)
-        if depth < 5:
-            todo.extend(
-                (node, depth + 1) for node in reversed(list(_items(obj.get("msg_elements"))))
-            )
-        elif obj.get("msg_elements"):
+        children = obj.get("msg_elements")
+        if isinstance(children, list) and depth < MAX_DEPTH:
+            remaining = MAX_NODES - number - 1
+            if len(children) > remaining:
+                truncated = True
+            todo.extend((node, depth + 1) for node in reversed(list(_items(children, remaining))))
+        elif children:
             truncated = True
     summary = "\n".join(notes)
-    if truncated or todo or len(summary) > 3000:
-        summary = summary[:2980] + "\n[部分内容已截断]"
+    if truncated or todo:
+        truncated = True
+        summary += "\n[部分内容已截断，引用层级或节点数超过上限]"
+    if summary:
+        log.log(
+            logging.WARNING if truncated else logging.INFO,
+            "引用解析 %s 节点=%d 原文=%d 整理后=%d 截断=%s",
+            log_id,
+            len(notes),
+            raw_chars,
+            len(summary),
+            truncated,
+        )
     return (
         tuple(dict.fromkeys(images))[:6],
         summary,
@@ -287,15 +301,14 @@ def decode(
         peer = Peer(app_id, user, gid)
     except ValueError:
         return filtered("发送者或群标识无效")
-    content = render(content, names)
     auxiliary = data.get("message_type") in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
-    imgs, quote, pdf, files, embedded, assets = _extract(data, auxiliary, names)
+    imgs, quote, pdf, files, embedded, assets = _extract(data, auxiliary, names, log_id)
     refs = indices(data)
     if data.get("message_type") == 103 and "ref_msg_idx" not in refs:
         parent = next(_items(data.get("msg_elements")), {}).get("msg_idx")
         if isinstance(parent, str) and INDEX.fullmatch(parent) and parent != refs.get("msg_idx"):
             refs["ref_msg_idx"] = parent
-    text = "" if auxiliary else content.strip()
+    text = "" if auxiliary else render(content, names).strip()
     if re.fullmatch(r"[\s\u200b\ufeff]+", text):
         text = ""
     bare = not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx"))

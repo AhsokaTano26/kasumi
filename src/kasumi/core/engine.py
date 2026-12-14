@@ -15,6 +15,7 @@ from kasumi.core.attachments import MOTION
 from kasumi.core.bubbles import clean_reply, has_code
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import (
+    QQ_EVENT_BYTES,
     Attachment,
     Channel,
     Message,
@@ -271,7 +272,9 @@ class Engine:
         count = len(combined.images) + sum(f.kind in MOTION for f in combined.files)
         return (
             len(combined.text) <= self.config.chat.input_chars
-            and len(first.quote) + len(last.quote) + int(bool(first.quote and last.quote)) <= 3000
+            and (
+                not first.quote or not last.quote or len(combined.quote.encode()) <= QQ_EVENT_BYTES
+            )
             and not (first.handoff and last.handoff)
             and not (first.archive_number or last.archive_number)
             and not (first.ref and last.ref and first.ref != last.ref)
