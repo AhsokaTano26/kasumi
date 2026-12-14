@@ -1,0 +1,87 @@
+"""Replay a full QQ delivery through the normal CLI wiring, SQLite and the real OpenAI SDK."""
+
+import json
+import logging
+import sqlite3
+from contextlib import closing
+
+import httpx
+from test_full_history import ambient
+from test_quoted_images import JPG, quote, row
+from test_runtime import response
+
+from kasumi import cli
+from kasumi.channels import qq
+from kasumi.config import QQ, Chat, HistoryOptions, OpenAI, Settings
+from kasumi.runtime import openai
+
+
+async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, monkeypatch, caplog):
+    cfg = Settings(
+        home=tmp_path,
+        qq=QQ(app_id="42", secret="fixture-only"),
+        openai=OpenAI(api_key="fixture-only"),
+        chat=Chat(debounce_ms=0, bubble_delay_ms=0),
+        history=HistoryOptions(record_all=True, profiles=True),
+    )
+    sent, requests, downloads = [], [], []
+
+    def respond(req):
+        if req.method == "GET":
+            downloads.append(str(req.url))
+            return httpx.Response(200, content=b"\xff\xd8\xffimage")
+        if req.url.path.endswith("/responses"):
+            requests.append(json.loads(req.content))
+            return httpx.Response(
+                200, json=response("## 看图结果\n\n**第一步**\n```text\nA -> B\n```\n\n见 [1]")
+            )
+        if req.url.path.endswith("getAppAccessToken"):
+            return httpx.Response(200, json={"access_token": "fixture", "expires_in": 360})
+        assert req.url.path == "/v2/groups/room/messages"
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"id": "sent-1"})
+
+    for module, name in ((qq, "QQClient"), (openai, "Runtime")):
+        factory = getattr(module, name)
+        monkeypatch.setattr(
+            module,
+            name,
+            lambda opts, factory=factory: factory(opts, transport=httpx.MockTransport(respond)),
+        )
+
+    async def replay(engine, gateway):
+        for user, text in (("alice", "请叫我小夏吧。"), ("bob", "我叫小冬。")):
+            frame = ambient(text, "ambient-" + user, user=user)
+            frame["d"]["group_openid"] = "room"
+            gateway._dispatch(frame)
+        photo = quote("我叫小明。\n" + row(JPG))
+        photo["t"] = "GROUP_MESSAGE_CREATE"
+        photo["d"]["mentions"] = [{"member_openid": "bot", "is_you": True, "scope": "single"}]
+        gateway._dispatch(photo)
+        await engine.drain()
+        assert engine.failed_turns == 0
+
+    monkeypatch.setattr(cli, "serve", replay)
+    caplog.set_level(logging.INFO, logger="kasumi")
+    # The second run delivers the same frames after reopening the database.
+    for _ in range(2):
+        assert await cli.run(cfg, terminal=False, prompt=None) == 0
+    assert len(requests) == len(sent) == len(downloads) == 1
+    context, question = requests[0]["input"]
+    assert "小夏" in context["content"] and "小冬" not in context["content"]
+    assert "小明" not in context["content"]
+    assert [part["type"] for part in question["content"]] == ["input_text", "input_image"]
+    assert sent[0]["msg_type"] == 2 and "> A -> B" in sent[0]["markdown"]["content"]
+    with closing(sqlite3.connect(cfg.database)) as db:
+        assert db.execute("SELECT count(*) FROM qq_history").fetchone() == (4,)
+        assert db.execute("SELECT count(*) FROM qq_portraits").fetchone() == (2,)
+        assert db.execute("SELECT body FROM qq_history WHERE sender='bot'").fetchone() == (
+            sent[0]["markdown"]["content"],
+        )
+        saved = str(db.execute("SELECT body FROM qq_history").fetchall())
+        assert "data:image" not in saved and "rkey" not in saved
+    assert "图片=1 PDF=0" in caplog.text
+    assert all(
+        item not in caplog.text
+        for item in ("小夏", "小冬", "小明", "rkey", "fixture-only", "data:image")
+    )

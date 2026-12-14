@@ -17,6 +17,18 @@ from kasumi.core.sessions import Store
 from kasumi.service import Health, backup, serve
 
 
+def qq_features(settings: Settings) -> str:
+    def flag(enabled: bool) -> str:
+        return "开" if enabled else "关"
+
+    history = settings.history
+    return (
+        f"QQ Markdown {flag(settings.qq.markdown)} · 全量长期归档 {flag(history.record_all)}"
+        f" · 个人画像 {flag(history.profiles)}"
+        f" · 模型读取画像 {flag(history.profiles and settings.memory.enabled)}"
+    )
+
+
 async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
     from kasumi.channels.gateway import Gateway
     from kasumi.channels.qq import QQClient
@@ -41,6 +53,7 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                     await engine.close()
             else:
                 async with QQClient(settings.qq) as api:
+                    logging.getLogger(__name__).info(qq_features(settings))
                     console = Console(settings, store, api)
                     engine = Engine(settings, store, model, api, console)
                     loop = asyncio.get_running_loop()
@@ -186,6 +199,8 @@ def main() -> int:
                 print(
                     f"按需联网 · 主人私聊 · 群授权 {len(set(opts.web_search_groups))} 个 · 终端 {local}"
                 )
+            if not terminal:
+                print(qq_features(settings))
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0
         return asyncio.run(run(settings, terminal=terminal, prompt=getattr(args, "prompt", None)))

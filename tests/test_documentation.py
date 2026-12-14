@@ -9,6 +9,21 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 
 
+def test_current_comparison_distinguishes_new_runtime_from_original_matrix():
+    latest = (DOCS / "madoka-current.md").read_text()
+    for page in (DOCS / "architecture.md", DOCS / "implementation.md", ROOT / "README.md"):
+        assert "madoka-current.md" in page.read_text()
+    for script in ("src/runtime/mod.rs", "src/runtime/llm_http.rs", "scripts/core/htmlscope"):
+        assert (
+            f"https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/{script}"
+            in latest
+        )
+    assert "AgentHarness" in latest and "test_harness_flow.py" in latest
+    for label in ("部分实现", "接口受限", "保留差异"):
+        count = (DOCS / "implementation.md").read_text().count(f" | {label} | ")
+        assert f"{count} 项{label}" in latest
+
+
 def test_comparison_tracks_each_original_feature_in_order_with_a_consistent_tally():
     baseline = (DOCS / "madoka-comparison.md").read_text()
     progress = (DOCS / "implementation.md").read_text()

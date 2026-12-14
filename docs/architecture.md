@@ -7,22 +7,29 @@ flowchart LR
   A -->|关系与入群事件| M[QQ 管理]
   T[本地终端] --> E
   E --> C[命令或消息合并]
+  E -->|可选长期记录| H[收发归档与个人画像]
+  H <--> S[(SQLite)]
   E -->|可选群缓存| G[增量上下文]
   C -->|主人私聊管理| M
   C --> J[前台会话与分支]
   C --> W[独立后台任务]
   G --> J
-  M <--> S[(SQLite)]
+  M <--> S
   J <--> S
   W <--> S
-  P[人格与分层记忆] --> J
-  P --> W
-  J --> R[OpenAI SDK]
-  W --> R
-  R <-->|按聊天授权| F[只读工具]
+  P[人格与分层记忆] --> K[AgentHarness]
+  H -->|本人的精简画像| K
+  J --> K
+  W --> K
+  K --> R[OpenAI SDK]
+  R <--> L[工具调用循环]
+  L <-->|按聊天授权| F[只读工具]
+  K -->|完成的答复| J
+  K -->|独立任务结果| W
   J --> B[回复额度与气泡]
   W -->|空闲时汇报| B
   B --> Q[QQ OpenAPI]
+  Q -->|有回执的气泡| H
   M --> Q
   B --> T
 ```
@@ -32,7 +39,7 @@ flowchart LR
 - [网关](../src/kasumi/channels/gateway.py)获取 WSS 地址并处理 Hello、Identify、心跳和重连。默认订阅 `GROUP_AND_C2C_EVENT`，只有显式启用入群审核的应用才另订阅 `GROUP_MEMBER_EVENT`。断线时优先以原会话和序号 Resume，登录态失效后重新 Identify。进程重启重新登录。
 - [消息解码](../src/kasumi/channels/elements.py)读取事件正文、成员、引用、分享卡片和附件，只提取允许的消息索引。聊天命令只从本条正文解析。平台参考转写、引用、文档及模型输出不能执行管理命令。
 - `GROUP_AT_MESSAGE_CREATE` 已经表明收件人。`GROUP_MESSAGE_CREATE` 先检查外层 `mentions` 是否有 `is_you = true` 的单独提及。两种直接 @ 都走相同的群准入、去重和限流流程，只有未直接 @ 的全量消息才检查 `full_groups`。没有正文、附件、卡片或引用时，解码器为纯 @ 设置独立标志。消息合并后仍为纯 @ 才本地应答，不打断推理。
-- [调度器](../src/kasumi/core/engine.py)按 AppID、群或私聊和成员隔离状态。先判断准入，再按消息 ID 和可用的消息索引去重。去重记录保留约一天。模型、下载、QQ 发送和管理请求均不在 WebSocket 读循环里等待。
+- [调度器](../src/kasumi/core/engine.py)按 AppID、群或私聊和成员隔离状态。先判断准入，再按消息 ID 和可用的消息索引去重。普通调度去重记录保留约一天。启用长期记录后，还会匹配归档中同一人消息 ID 与索引的摘要。模型、下载、QQ 发送和管理请求均不在 WebSocket 读循环里等待。
 - [群上下文](../src/kasumi/core/groups.py)仅在 `group_context` 列出的群中保存有时限的公开发言。处理普通发言还需 `full_groups` 和平台授权。无 @ 的命令不执行。可识别的引用回复能唤起机器人，连续引用会降温。群缓存和私聊引用缓存都只在内存中。
 - [管理端](../src/kasumi/management/__init__.py)只在 QQ 入口创建，默认关闭。主人权限限定在私聊。群管理、主动发送、审核、历史归档分别检查允许范围。模型没有审批、撤回或主动发送权限。
 
@@ -56,6 +63,18 @@ flowchart LR
 
 分支复制父会话已完成的历史，带上主线阶段时间线、排队数和问题摘要。`handoffs` 表按聊天和目标会话暂存结果摘要，主线只在成功提交时确认本轮实际读取的记录。执行期间新增的摘要仍留给下一轮。接管会转移未读摘要和执行中的分支目标。
 
+## Agent Harness
+
+[AgentTurn](../src/kasumi/core/harness.py) 以一轮推理为单位，包含消息、会话、已选模型、已准备的附件和回调。`Engine` 准备引用和附件、读取群上下文和分支交接，`Workers` 认领后台任务。两者共用 `AgentHarness.ask`。执行前复核聊天准入、模型和后台权限，读取人格、记忆及精简画像，构建可用工具。进度回调只接收公开阶段。任务失去租约或身份变化时中止，结果交回前再次核对权限。
+
+模型接口为 [Backend](../src/kasumi/runtime/__init__.py)。`Calls.run` 负责等待模型返回最终文本或发起下一轮工具调用，工具执行前校验整批 ID。两种 OpenAI 协议各自维护所需的续接内容。Harness 返回生成时的输入、回答与人格，交付、取消、写会话和队列状态由调用者管理。这样后台任务不会写入前台轮次，也不会消费待交接内容。见[本地回放和上游对照](madoka-current.md)。
+
+## 长期记录与画像
+
+1. `history.record_all` 独立于 `management.enabled`。未列在 `qq.full_groups` 中的普通群发言只进入长期记录，随后返回。聊天准入和忽略名单仍优先。默认未开启时沿用原有可选的限量归档。
+2. 收件在合并、问候过滤、频率限制和模型调用之前写入。`qq_history` 保存脱敏正文，`qq_history_refs` 保存 ID 摘要和附件说明，`qq_history_meta` 标明长期收录的类型。命令和操作回执不参加聊天搜索。发件取 QQ 确认的实际气泡内容，包括降级后的文本，流式发送只在最后一片确认后登记。
+3. [画像](../src/kasumi/management/portraits.py)与来信在同一 SQLite 事务更新。以 `Peer.key` 为主键，每人保留最新称呼和回答风格、至多 8 条兴趣自述，以及固定类别的话题计数。模型只接收本人当前范围的限长提示，不接收数据库行号。`memory.enabled = false` 会停止向模型提供画像，收录由 `history` 单独控制。清除当前人的归档会删除对应画像，清除整群归档会同步清除本群画像。
+
 ## 推理和发送
 
 1. [人格](../src/kasumi/core/conversation.py)按身份和场景加载。主人身份根据发送者 OpenID 和本机名单匹配，群内仍使用公开人格。主人权限由 `Peer.owner` 单独判断。[记忆检索](../src/kasumi/core/memory.py)在可见目录和私聊笔记中取限长片段。旧问答使用本地摘录。前后台共用检索策略，独立任务不会消费留给主线的消息。
@@ -70,7 +89,7 @@ flowchart LR
 ## 持久任务和运维
 
 - [任务组](../src/kasumi/core/background.py)与[执行器](../src/kasumi/core/workers.py)按原会话登记任务。SQLite 写事务和租约控制领取，旧租约不能覆盖结果。即时组可与前台并行，定时与外部唤醒等待空闲。通知前先持久标记，网络结果不明时不自动重发。
-- [入群审核](../src/kasumi/management/reviews.py)在本地持久化待办，执行前复核申请身份、风险和规则。超时后转人工核实。[归档](../src/kasumi/management/archive.py)与问答历史独立配置，按范围和保留时间清理，临时附件地址不持久化。
+- [入群审核](../src/kasumi/management/reviews.py)在本地持久化待办，执行前复核申请身份、风险和规则。超时后转人工核实。[归档](../src/kasumi/management/archive.py)与问答历史独立配置，限量记录按范围和保留时间清理，长期记录保留到主动清除。临时附件地址不持久化。
 - [服务](../src/kasumi/service.py)维护本机健康记录、优雅停服和 SQLite 在线备份。macOS 版本切换和容器自测见[运行与升级](operations.md)。配置、数据库、日志和备份都应限制读取权限。
 
 ## 验证清单

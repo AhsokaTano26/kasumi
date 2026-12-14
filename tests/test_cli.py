@@ -51,6 +51,19 @@ def test_qq_and_terminal_have_separate_credential_requirements(tmp_path):
     assert session.returncode == 0 and "/a new" in session.stdout and "空闲" in session.stdout
 
 
+def test_offline_check_reports_long_term_recording_and_context_separately(tmp_path):
+    (tmp_path / "kasumi.toml").write_text(
+        "[history]\nrecord_all=true\nprofiles=true\n[memory]\nenabled=false\n"
+    )
+    env = {"QQ_BOT_ID": "123", "QQ_BOT_SECRET": "secret-id", "OPENAI_API_KEY": "private-key"}
+    result = cli(tmp_path, "--check", env=env)
+    assert result.returncode == 0 and "长期归档" in result.stdout and "个人画像 开" in result.stdout
+    assert "模型读取画像 关" in result.stdout and "Markdown 开" in result.stdout
+    assert "secret-id" not in result.stdout and "private-key" not in result.stdout
+    assert not (tmp_path / "state" / "state" / "kasumi.sqlite3").exists()
+    assert "长期归档" not in cli(tmp_path, "--check", "chat", env=env).stdout
+
+
 def test_bad_config_exits_cleanly_without_traceback(tmp_path):
     (tmp_path / "bad.toml").write_text("[chat]\nqueue_size=0")
     result = cli(tmp_path, "--config", "bad.toml", "--check")

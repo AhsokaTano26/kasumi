@@ -4,7 +4,7 @@ Kasumi（香澄）是一个使用 **QQ 官方机器人 WebSocket** 和 **OpenAI 
 
 Kasumi 参考 [Madoka](https://github.com/majmadoka/madoka)，用 Python 3.12+ 独立实现。聊天渠道使用 QQ OpenAPI v2，推理由 OpenAI 官方 Python SDK 完成。运行环境无需 OneBot、Kovi、Antigravity 或本地模型。
 
-查看[四阶段进度和 54 项功能现状](docs/implementation.md)、[本轮 12 项补齐与 QQ 接口范围](docs/qq-coverage.md)、[最初与 Madoka 的源码对照](docs/madoka-comparison.md)、[消息处理流程](docs/architecture.md)或[部署与回滚](docs/operations.md)。
+查看[Kasumi Harness 与 Madoka 主线对照](docs/madoka-current.md)、[四阶段进度和 54 项功能现状](docs/implementation.md)、[12 项补齐与 QQ 接口范围](docs/qq-coverage.md)、[最初的源码对照](docs/madoka-comparison.md)、[消息处理流程](docs/architecture.md)或[部署与回滚](docs/operations.md)。
 
 ## 快速启动
 
@@ -40,6 +40,7 @@ uv run kasumi run
 
 ```text
 收到消息 #12 GROUP_MESSAGE_CREATE 群聊 直接 @
+模型输入 #12 前台 历史=2 图片=1 PDF=0 本地工具=0 允许联网=False
 #12 生成完成 model=mini 模型耗时=1480ms 轮次=1 用量返回=1/1 input_tokens=120 output_tokens=38 total_tokens=158 cached_tokens=0 reasoning_tokens=10 web_search_calls=0
 发送成功 #12 群聊 Markdown seq=1
 收到消息 #13 GROUP_MESSAGE_CREATE · 已过滤 未直接 @ 且群未列入 full_groups
@@ -89,7 +90,10 @@ uv run kasumi chat
 | `/a remember 内容` | 私聊保存一条跨会话笔记，最多 320 字符、100 条 |
 | `/a memory [关键词]` | 列出或搜索笔记。用 `/a memory page 2` 翻页 |
 | `/a forget 编号` | 删除自己的笔记。`/a forget all confirm` 清空全部私聊笔记 |
-| `/a clear confirm` | 清除当前聊天的会话、摘要、任务记录、私聊笔记和模型选择，保留手写的 Markdown 文件 |
+| `/a profile` | 查看本人在当前聊天的画像和自述来源。群内回复公开可见 |
+| `/a profile forget #编号` | 移除本人画像中来自该条消息的自述，保留历史 |
+| `/a profile clear confirm` | 单独清除本人的当前画像，后续发言重新积累 |
+| `/a clear confirm` | 清除本人在当前聊天的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择，保留手写的 Markdown 文件 |
 
 `new` 和切换会话会停止当前聊天未完成的会话任务。想保留旧主线，请用 `takeover`。命令、历史和任务按 **AppID × 群或私聊 × 发送者** 分开，群成员无法操作另一位成员的会话。群内输出对群成员可见。
 
@@ -170,6 +174,24 @@ audio_ids = []
 
 如果拥有下载及转写权限，可将具体 BV 号加入 `audio_ids`，并设置 `[openai].transcription_model`。仅当 `owner = true` 且主人私聊或终端在本轮提及已登记的 BV 号和“转写”等关键词时，才提供音频工具。每轮最多一次，先核对视频号和时长，超过 20 分钟或时长未知时跳过下载。下载后检查文件类型和大小，最多向转写服务提交 24 MB。文件在临时目录处理，聊天只返回文字。该功能会额外产生转写费用。耗时较长时可调整 `[tools].timeout_seconds` 和 `[openai].timeout_seconds`。
 
+### 长期归档与个人画像
+
+在启动目录的 `kasumi.toml` 中设置以下选项，运行 `uv run kasumi --check` 核对，重启后生效。模板默认关闭。启用前请告知相关聊天对象，并限制数据库和备份的读取权限。
+
+```toml
+[history]
+record_all = true
+profiles = true
+```
+
+**收录范围**　保存此 AppID 实际收到、通过 `[access]` 的私聊、群 @ 和全量推送里的普通发言。保留合并前的各条正文、引用摘要、附件清单、发言者和时间，也记录超长、限流、未回复的来信。发送端按 QQ 回执逐个保存实际发出的气泡，流式回复在最后一片确认后合为一条。未推送的旧消息无法补录，打开本地选项也不能改变 QQ 平台的接收模式。
+
+**留存与检索**　长期记录不按天数、条数或 900 字截断。链接替换为标记，附件原件、临时地址、原始帧和密钥配置不入库。无法解析的附件保留占位。管理、笔记等操作保留命令类别，跳过参数和结果正文，清除确认不重新建档。命令记录不参加搜索。私聊可用 `/a history 关键词`，长记录用 `/a history show 123 page=2`。群成员检索、模型检索和共享群上下文仍需分别授权。关闭归档会停止新增长期记录，如需移除旧记录，请先执行清除命令。长期数据会增加磁盘和备份占用。
+
+**个人画像**　`profiles` 依赖 `record_all`。画像按 AppID、群或私聊、发送者分开。统计发言次数、直接交流、附件和活跃日期。本地规则识别「以后叫我小夏」「我喜欢弹吉他」「回答简短一点」等明确自述，常聊话题按多次出现的关键词归类。新称呼和相反偏好可覆盖旧值。只读当前人的正文，引用、转发、模型回复和操作命令不作为自述。规则会漏判或误判，可按编号删除。删除画像不会修改原始聊天和会话窗口。
+
+**模型可见内容**　未 @ 的发言仅因归档不会触发下载、联网或模型调用。开启 `[memory].enabled` 时，前后台回答可参考本聊天中当前人的精简画像，最多 240 字的自述和常聊话题。画像不能授予权限。不会把全库塞入请求。`[management].profile_private` 和 `profile_groups` 只控制向 QQ 补查昵称等资料，与个人画像分开。
+
 ### QQ 管理
 
 `[management]` 默认关闭。设 `enabled = true` 并配置 `groups` 后，可在主人私聊中发送 `/a qq` 查看帮助。此处的 `groups` 是单独的管理名单，空列表表示不管理任何群。管理命令不交给模型。
@@ -200,7 +222,9 @@ audio_ids = []
 
 #### 可选的本地历史搜索
 
-归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 允许各自检索本人的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许成员在群中检索本群记录，结果所有群成员可见。收录未 @ 的普通发言还需平台开通全量接收权限并配置 `[qq].full_groups`。归档不依赖 `group_context`。
+主人还可在私聊使用 `/a qq profile 群ID 成员ID` 查看已纳管群内成员的本群画像。此命令要求 QQ 管理和个人画像均已开启，不能跨群或读取对方私聊画像。
+
+归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 允许各自检索本人的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许成员在群中检索本群记录，结果所有群成员可见。未开启全量长期归档时，收录未 @ 的普通发言还需平台开通全量接收权限并配置 `[qq].full_groups`。归档不依赖 `group_context`。
 
 要让模型通过 `qq_history` 查询当前聊天，还需配置 `history_tool_groups`（已开放群内检索的群）或 `history_tool_private = true`（已开启私聊归档）。查询结果会发给模型。两项默认关闭，工具不能切换聊天、清除记录或重新下载附件。
 
@@ -215,7 +239,7 @@ audio_ids = []
 | `/a read quoted file=2 概括` | 引用原消息并读取第 2 份附件。也可用本地编号、`id=` 或 `idx=` 代替 `quoted`。附件序号见 `history show` |
 | `/a history clear confirm` | 清除当前聊天中自己的归档和相应回答。主人可用 `/a qq history 群ID clear confirm` 清除整群归档 |
 
-仅归档实际收到的非命令正文、内嵌消息摘要、支持识别的附件清单和成功发出的模型回答，不补拉之前的历史或平台群文件目录。正文截取前 900 字并替换链接。归档用摘要匹配 [QQ 消息 ID 和引用索引](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)，旧记录仍可用本地编号。每个范围默认最多 5000 条，按 `keep_days` 清理。有 SQLite FTS5 trigram 时使用全文索引，短词或不支持时使用字面匹配。
+未开启 `[history].record_all` 时，仅归档实际收到的非命令正文、内嵌消息摘要、支持识别的附件清单和成功发出的模型回答。正文截取前 900 字并替换链接，每个范围默认最多 5000 条，按 `keep_days` 清理。两种模式均用摘要匹配 [QQ 消息 ID 和引用索引](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)，旧记录仍可用本地编号。有 SQLite FTS5 trigram 时使用全文索引，短词或不支持时使用字面匹配。清除历史会一并清除相应范围内的画像。
 
 附件清单每条最多 12 项。链接缓存在内存中，最多 256 条、10 分钟，重启即失效。`/a read` 将按当前聊天的媒体权限读取并调用模型，下载前复核记录仍有效。转发中的文档需要指定附件，重读每轮最多 3 个文件，图片遵守 `max_images`。不支持的格式、过期的链接或跨聊天的请求不会下载。
 
@@ -261,7 +285,7 @@ audio_ids = []
 
 若需要跨成员接话，在现有 `[chat]` 段填写 `group_context = { "群OpenID" = 12 }`。Kasumi 会在内存中为该群保留近期公开发言和回复，默认有效期 30 分钟，下一轮最多补入 12 条、2000 字符。模型请求成功后才推进读取位置。不会共享私聊笔记、命令参数、附件地址或模型指令。启用前应告知群成员，相关发言会随问题传给模型。
 
-若要把未 @ 的普通群消息也纳入上下文或归档，需在 QQ 开通全量接收，并在 `[qq]` 设置 `full_groups = ["群OpenID"]`。仅当该群也启用上下文时，普通发言才进入缓存。普通发言不调用模型。回复缓存中可识别的机器人消息时可唤起，`[chat].reply_to_bot = false` 可关闭此行为。群命令仍需 @。
+若要把未 @ 的普通群消息也纳入上下文，需在 QQ 开通全量接收，并在 `[qq]` 设置 `full_groups = ["群OpenID"]`。仅当该群也启用上下文时，普通发言才进入缓存。长期归档可独立收录这些发言。普通发言不调用模型。回复缓存中可识别的机器人消息时可唤起，`[chat].reply_to_bot = false` 可关闭此行为。群命令仍需 @。
 
 `[qq].quote_replies = true` 会在首个气泡引用当前消息。模型可选择引用原文、本条或不显示引用。原文优先取事件自带内容，也可按 QQ 的消息索引在同一群的共享缓存或同一私聊近期消息中回溯最多三层。私聊回查需要开启对话历史，索引缓存在内存，时限沿用 `group_context_seconds`。转发、分享卡片和语音转写当作背景资料处理。
 
@@ -287,7 +311,7 @@ audio_ids = []
 | `memory/owner/*.md` | 仅主人私聊和终端可检索的资料 |
 | `memory/shared/*.md` | **所有获准私聊和群都可检索**，只放可公开的资料 |
 | `stickers/smile.png` | 可公开发送的 PNG、JPEG、WebP 或 GIF 表情，每个不超过 4 MB。模型可用 `[sticker:smile]` 发送 |
-| `state/kasumi.sqlite3` | 本地会话、模型选择和去重记录。可用 `KASUMI_STATE_DIR` 指定目录 |
+| `state/kasumi.sqlite3` | 本地会话、模型选择、去重记录、已启用的历史和画像。可用 `KASUMI_STATE_DIR` 指定目录 |
 
 表情库可离线管理，不需要 QQ 或 OpenAI 凭证。也可以直接将图片放入 `stickers/`，用不重复的文件名作为 ID。`manifest.json` 记录描述和启用状态。每轮按文件名加载最多 64 个可用 ID，模型只能选择库内表情。GIF 保留原文件上传，实际动效取决于 QQ 客户端。上传失败会改发文字。
 
