@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from kasumi.core.attachments import attachment_labels
 from kasumi.core.background import Queue, Wake
 from kasumi.core.memory import Notebook
 
@@ -198,6 +199,10 @@ class Store:
         kept = []
         remaining = self.chars
         for question, answer in reversed(history):
+            # Pre-fix turns may contain signed download links in forwarded rows.
+            # Only reuse their labels, never try to download a historical link.
+            if "[引用的聊天内容]" in question:
+                question = attachment_labels(question)
             remaining -= len(question) + len(answer)
             if len(kept) >= self.turns or remaining < 0:
                 break

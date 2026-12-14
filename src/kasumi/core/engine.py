@@ -868,12 +868,28 @@ class Engine:
                 if not pdf:
                     raise ModelError("没能读取这份 PDF，请检查文件大小和格式。")
                 text += "\n[已附 PDF 文档]"
-        if message.images:
-            job.enter("读取图片")
-        images = await self.channel.load_images(message.images) if message.images else ()
+        images = ()
         failures = []
-        if message.images and not images:
-            failures.append("没能读取图片，请直接发送一张较小的 PNG 或 JPEG 图片。")
+        if message.images and cfg.images:
+            job.enter("读取图片")
+            images = await self.channel.load_images(message.images)
+            log.info(
+                "读取图片 %s 收到=%d 成功=%d 上限=%d",
+                message.log_id,
+                len(message.images),
+                len(images),
+                cfg.max_images,
+            )
+            if not images:
+                failures.append("没能读取图片，链接可能已过期，请直接发送较小的 PNG 或 JPEG 原图。")
+            elif len(images) < len(message.images):
+                failures.append("部分图片未能读取或超过数量限制，只能根据实际附图回答。")
+        elif message.images:
+            log.info("跳过图片 %s 图片能力已关闭", message.log_id)
+            failures.append("当前未开启图片读取。")
+        elif "[图片]" in message.quote and not any(f.kind == "gif" for f in files):
+            log.info("跳过图片 %s 引用未提供可用的图片地址", message.log_id)
+            failures.append("引用中只有图片标记，未收到原图。需要看图时请对方直接发送原图。")
         if images:
             text += f"\n[附图 {len(images)} 张]"
         excerpts = []
@@ -975,6 +991,8 @@ class Engine:
                 )
             elif message.index or message.ref:
                 instructions += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
+            if not images and message.ref:
+                instructions += "\n本轮没有可查看的图片。引用编号不等于图片，若需要看图，请对方直接发送原图，不要猜测画面。"
             prompt = Request(
                 job.model,
                 instructions,

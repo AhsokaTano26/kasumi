@@ -1,0 +1,191 @@
+"""QQ may flatten a quoted forward into attachment rows inside msg_elements."""
+
+import base64
+import json
+import logging
+from contextlib import closing
+
+import httpx
+import pytest
+from test_engine import ControlledModel, LocalChat
+from test_runtime import response
+
+from kasumi.channels.gateway import Gateway
+from kasumi.channels.qq import QQClient, decode
+from kasumi.config import QQ, Chat, OpenAI, Settings
+from kasumi.core.engine import Engine
+from kasumi.core.sessions import Store
+from kasumi.runtime.openai import Runtime
+
+JPG = "https://multimedia.nt.qq.com.cn/download?appid=1&rkey=private-jpg"
+PNG = "https://multimedia.nt.qq.com/download?appid=2&rkey=private-png"
+
+
+def row(url, ext="jpg"):
+    return f"[附件1] 类型:图片 文件名:example.{ext} 尺寸:1024x768 大小:32.8KB URL:{url}"
+
+
+def quote(content, **extra):
+    return {
+        "t": "GROUP_AT_MESSAGE_CREATE",
+        "op": 0,
+        "d": {
+            "id": "q",
+            "group_openid": "room",
+            "author": {"member_openid": "alice"},
+            "content": "看看这两张图",
+            "message_type": 103,
+            "msg_elements": [{"message_type": 0, "content": content, **extra}],
+        },
+    }
+
+
+def test_nested_attachment_rows_preserve_order_and_do_not_become_commands_or_text_links():
+    text = f"第一条\n/a stop\n{row(JPG)}\n第二条\n    {row(PNG, 'png')}"
+    msg = decode("42", quote(text))
+    assert msg.images == (JPG, PNG)
+    assert msg.text == "看看这两张图" and "/a stop" in msg.quote
+    assert "第一条" in msg.quote and "第二条" in msg.quote and "图片" in msg.quote
+    assert "rkey" not in msg.quote and "example.jpg" not in msg.quote
+    structural = [{"url": JPG, "content_type": "image/jpeg"}]
+    both = decode("42", quote(text, attachments=structural))
+    assert both.images == (JPG, PNG)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.org/download?rkey=private",
+        "https://multimedia.nt.qq.com.evil.test/download?rkey=private",
+        "http://multimedia.nt.qq.com/download?rkey=private",
+        "https://multimedia.nt.qq.com:8080/download?rkey=private",
+        "https://multimedia.nt.qq.com/other?rkey=private",
+    ],
+)
+def test_untrusted_links_are_not_promoted_to_attachments(url):
+    msg = decode("42", quote(row(url)))
+    assert not msg.images and "rkey" not in msg.quote
+    assert not decode("42", quote("网址 " + JPG)).images
+    direct = quote("")
+    direct["d"].update(content=row(JPG), message_type=0, msg_elements=[])
+    assert not decode("42", direct).images
+
+
+def test_old_session_attachment_rows_are_redacted_on_read_not_downloaded(tmp_path):
+    with closing(Store(tmp_path / "history.db", 16, 18000)) as store:
+        peer = "42:room:alice"
+        sid = store.active(peer)
+        old = "看看\n\n[引用的聊天内容]\n[第 1 层 · 节点 1 · 消息 · 群友] 转发\n    " + row(JPG)
+        with store.db:
+            store.db.execute(
+                "UPDATE sessions SET history=? WHERE id=?", (json.dumps([[old, "好呀"]]), sid)
+            )
+        history = store.history(peer, sid)
+        assert "rkey" not in str(history) and "图片" in history[0][0]
+        assert "看看" in history[0][0] and "转发" in history[0][0]
+
+
+@pytest.mark.parametrize("case", ["normal", "expired", "limited", "disabled"])
+async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_download_ticket(
+    tmp_path, caplog, case
+):
+    caplog.set_level(logging.DEBUG, logger="kasumi")
+    cfg = Settings(
+        home=tmp_path,
+        qq=QQ(
+            app_id="42",
+            secret="private-secret",
+            images=case != "disabled",
+            max_images=1 if case == "limited" else 3,
+        ),
+        chat=Chat(debounce_ms=0),
+        openai=OpenAI(api_key="private-api"),
+    )
+    downloads, requests, replies = [], [], []
+    blobs = {JPG: b"\xff\xd8\xffimage01", PNG: b"\x89PNG\r\n\x1a\nimage02"}
+
+    def handle(req):
+        if req.method == "GET":
+            assert "authorization" not in req.headers and "x-union-appid" not in req.headers
+            downloads.append(str(req.url))
+            return (
+                httpx.Response(403)
+                if case == "expired"
+                else httpx.Response(200, content=blobs[str(req.url)])
+            )
+        if req.url.path.endswith("/responses"):
+            requests.append(json.loads(req.content))
+            return httpx.Response(200, json=response("收到"))
+        if req.url.path.endswith("getAppAccessToken"):
+            return httpx.Response(200, json={"access_token": "private-qq", "expires_in": 360})
+        assert req.url.path.endswith("/messages")
+        replies.append(json.loads(req.content))
+        return httpx.Response(200, json={"id": "reply"})
+
+    async with (
+        QQClient(cfg.qq, transport=httpx.MockTransport(handle)) as qq,
+        Runtime(cfg.openai, transport=httpx.MockTransport(handle)) as model,
+    ):
+        with closing(Store(cfg.database, 16, 18000)) as store:
+            app = Engine(cfg, store, model, qq)
+            try:
+                Gateway(qq, app.submit)._dispatch(
+                    quote("转发\n" + row(JPG) + "\n    " + row(PNG, "png"))
+                )
+                await app.drain()
+                key = "42:room:alice"
+                history = store.history(key, store.active(key))
+            finally:
+                await app.close()
+    expected = [] if case == "disabled" else list(blobs)[: cfg.qq.max_images]
+    assert sorted(downloads) == sorted(expected)
+    assert len(requests) == len(replies) == len(history) == 1
+    assert "rkey" not in str((requests, replies, history, caplog.text))
+    content = requests[0]["input"][-1]["content"]
+    if case == "expired":
+        assert "没能读取图片" in content and "请勿推测" in content
+    elif case == "disabled":
+        assert "未开启图片" in content
+    else:
+        assert [item["type"] for item in content] == ["input_text"] + ["input_image"] * len(
+            expected
+        )
+        assert [base64.b64decode(item["image_url"].split(",")[1]) for item in content[1:]] == [
+            blobs[u] for u in expected
+        ]
+        if case == "limited":
+            assert "超过数量限制" in content[0]["text"]
+    assert "data:image" not in str(history) and "data:image" not in caplog.text
+
+
+async def test_attachment_without_data_or_index_only_does_not_guess_or_fetch_original(tmp_path):
+    cfg = Settings(home=tmp_path, chat=Chat(debounce_ms=0))
+    model, channel = ControlledModel(), LocalChat()
+    with closing(Store(cfg.database, 16, 18000)) as store:
+        app = Engine(cfg, store, model, channel)
+        try:
+            for i, element in enumerate(
+                (
+                    {"msg_idx": "ref1"},
+                    {"msg_idx": "ref2", "attachments": [{"content_type": "image/jpeg"}]},
+                )
+            ):
+                frame = quote("")
+                frame["d"].update(id=str(i), msg_elements=[element])
+                app.submit(decode("42", frame))
+                await app.drain()
+                prompt = model.prompts[-1]
+                assert not prompt.images and not channel.downloaded
+                assert "原图" in (prompt.instructions + prompt.text)
+        finally:
+            await app.close()
+
+
+def test_forwarded_rows_resolve_before_text_truncation_but_arbitrary_links_stay_inert():
+    frame = quote("很长的正文" * 600 + "\n" + row(JPG))
+    msg = decode("42", frame)
+    assert msg.images == (JPG,) and len(msg.quote) <= 3000
+    assert not decode("42", quote("这只是别人打的字 " + row(JPG))).images
+    assert not decode("42", quote("普通网址 " + PNG)).images
+    frame["d"].update(message_type=102, content=row(JPG), msg_elements=[{"content": row(PNG)}])
+    assert decode("42", frame).images == (JPG, PNG)

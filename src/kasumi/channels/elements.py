@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from kasumi.channels.inline import mentions, render
-from kasumi.core.attachments import DOCUMENTS
+from kasumi.core.attachments import DOCUMENTS, attachment_labels
 from kasumi.core.conversation import Attachment, Embedded, Message, Peer
 
 log = logging.getLogger(__name__)
@@ -160,10 +160,18 @@ def _extract(
         typ = obj.get("message_type")
         kind = KINDS.get(typ, "") if type(typ) is int else ""
         body = []
+        forwarded: list[str] = []
         if depth or auxiliary:
             local = names | mentions(_items(obj.get("mentions"))) if depth else names
-            body.append(render(_string(obj.get("content"), 2000), local, nested=True))
-            if isinstance(obj.get("content"), str) and len(obj["content"]) > 2000:
+            # Extract complete rows before shortening the quoted text. Never
+            # promote a link in the sender's own command or ordinary text.
+            raw = _string(obj.get("content"), 65536)
+            if depth or typ in (101, 102):
+                raw = attachment_labels(raw, images=forwarded)
+            body.append(render(raw[:2000], local, nested=True))
+            if len(raw) > 2000 or (
+                isinstance(obj.get("content"), str) and len(obj["content"]) > 65536
+            ):
                 truncated = True
         body.append(_card(obj))
         for item in _items(obj.get("attachments"), 6):
@@ -188,6 +196,10 @@ def _extract(
                     pdf = pdf or asset.url
                 elif asset.kind != "wav" or not any(f.kind == "wav" for f in files):
                     files.append(asset)
+        for url in forwarded:
+            if url not in images and len(assets) < 12:
+                images.append(url)
+                assets.append(Attachment("image", url))
         text = " ".join(filter(None, body))
         if depth:
             label = _label(obj.get("author"))
