@@ -93,6 +93,13 @@ sync_seconds = 300 # 设为 0 关闭定时补查，审批前仍会核实状态
 # delay_seconds = 60
 # reason = ""
 
+# 可按目录授权图片。使用 /a image club/海报.png，配置前请确认整个目录可分享。
+# [image_folders.club]
+# path = "/srv/kasumi/photos"
+# owner = true
+# users = []
+# groups = []
+
 [tools]
 max_rounds = 4
 max_calls = 6

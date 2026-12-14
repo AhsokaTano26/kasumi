@@ -4,11 +4,12 @@ import re
 from pathlib import Path
 
 from kasumi.config import Chat
+from kasumi.core.local_images import LocalImage, select
 
-type Bubble = str | Path
+type Bubble = str | Path | LocalImage
 
 _URL = re.compile(r"https?://[^\s，。！？；、（）【】《》「」“”<>]+", re.I)
-_CONTROL = re.compile(r"(\[\[split\]\]|\[sticker:[^\]\n]*\])")
+_CONTROL = re.compile(r"(\[\[split\]\]|\[(?:sticker|image):[^\]\n]*\])")
 _THOUGHT = re.compile(r"<(think|thinking|analysis)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S)
 _OPEN = "（([【《「『“‘"
 _CLOSE = "）)]】》」』”’"
@@ -100,6 +101,7 @@ def bubbles(
     group: bool = False,
     used: int = 0,
     style: str | None = None,
+    images: dict[str, Path] | None = None,
 ) -> list[Bubble]:
     limit = min(chat.max_bubbles, 5 if group else 4) - used
     if limit <= 0:
@@ -111,6 +113,11 @@ def bubbles(
         if token.startswith("[sticker:"):
             if image := stickers.get(token[9:-1]):
                 parts.append(image)
+        elif token.startswith("[image:"):
+            if photo := select(images or {}, token[7:-1]):
+                parts.append(photo)
+            elif images:
+                parts.append("[图片不可用]")
         elif token != "[[split]]" and token.strip():
             parts.extend(_wrap(token.strip(), size, style or chat.bubble_style))
     if (

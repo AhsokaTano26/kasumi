@@ -19,6 +19,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a queue 问题  排在当前任务后
 /a model · /a model remote · /a model switch 模型名
 /a id  查看当前 OpenID
+/a image 目录别名/文件名  发送已授权的本地图片
 /a qq  管理帮助（主人私聊）
 /a request 内容  向主人登记请求（需开启）
 /a history 关键词 · /a read 编号 问题  检索已开启的本地归档
@@ -34,6 +35,7 @@ _COMMANDS = {
     "history",
     "read",
     "id",
+    "image",
     "ls",
     "last",
     "status",

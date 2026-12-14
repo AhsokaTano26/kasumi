@@ -183,6 +183,18 @@ class Scope(Options):
     groups: list[OpenID] = []
 
 
+class ImageFolder(Scope):
+    path: Path = Field(strict=False)
+
+    @field_validator("path")
+    @classmethod
+    def directory(cls, value: Path) -> Path:
+        path = value.expanduser()
+        if not path.is_absolute() or not path.name or ".." in path.parts or path == Path.home():
+            raise ValueError("请填写专门用于分享图片的绝对目录")
+        return path
+
+
 class Repository(Scope):
     path: str = Field(min_length=1)
 
@@ -293,6 +305,7 @@ class Settings(Options):
     tools: Tools = Tools()
     management: Management = Management()
     service: Service = Service()
+    image_folders: dict[OpenID, ImageFolder] = {}
 
     @model_validator(mode="after")
     def validate_owners(self) -> Self:

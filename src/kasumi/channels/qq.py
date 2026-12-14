@@ -20,6 +20,7 @@ from kasumi.channels.inline import plain_text
 from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
 from kasumi.core.conversation import Attachment, Bubble, Message, Peer
+from kasumi.core.local_images import LocalImage
 
 API = "https://api.bot.qq.com"
 log = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ class QQClient(AbstractAsyncContextManager):
         self._token = ""
         self._expires = 0.0
         self._lock = asyncio.Lock()
+        self._uploads = asyncio.Semaphore(2)
         self.on_sent: Callable[[Peer, str], None] | None = None
         self.may_push: Callable[[Peer], bool] | None = None
 
@@ -146,16 +148,21 @@ class QQClient(AbstractAsyncContextManager):
             raise QQError("无效表情")
         return data
 
-    async def _upload(self, target: str, path: Path) -> str:
-        data = await asyncio.to_thread(self._read_sticker, path)
-        payload = {
-            "file_type": 1,
-            "srv_send_msg": False,
-            "file_data": base64.b64encode(data).decode(),
-        }
-        info = (await self._request(target + "/files", payload)).get("file_info")
+    async def _upload(self, target: str, path: Path | LocalImage) -> str:
+        async with self._uploads:
+            data = (
+                await asyncio.to_thread(path.read)
+                if isinstance(path, LocalImage)
+                else await asyncio.to_thread(self._read_sticker, path)
+            )
+            payload = {
+                "file_type": 1,
+                "srv_send_msg": False,
+                "file_data": base64.b64encode(data).decode(),
+            }
+            info = (await self._request(target + "/files", payload)).get("file_info")
         if not isinstance(info, str) or not info:
-            raise QQError("QQ 未返回表情上传结果")
+            raise QQError("QQ 未返回图片上传结果")
         return info
 
     async def typing(self, message: Message, seconds: int) -> None:
@@ -241,12 +248,15 @@ class QQClient(AbstractAsyncContextManager):
                 target_ref = message.index
             if seq == message.seq and target_ref:
                 data["message_reference"] = {"message_id": target_ref}
-            if isinstance(part, Path):
+            if isinstance(part, (Path, LocalImage)):
                 try:
                     info = await self._upload(target, part)
-                except (QQError, httpx.HTTPError, OSError):
-                    log.warning("QQ 表情上传失败，改用文字")
-                    data.update(msg_type=0, content=f"[表情 {part.stem}]")
+                except (QQError, httpx.HTTPError, OSError, ValueError):
+                    log.warning("QQ 图片上传失败，改用文字")
+                    data.update(
+                        msg_type=0,
+                        content=f"[表情 {part.stem}]" if isinstance(part, Path) else "[图片不可用]",
+                    )
                 else:
                     data.update(msg_type=7, media={"file_info": info})
             else:

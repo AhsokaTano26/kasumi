@@ -241,6 +241,24 @@ uv run kasumi stickers sync
 
 `--max-side` 仅用于静态图，会校正方向、按比例缩小并以 WebP 加入表情库，保留输入文件。`sync` 校验图片和 ID 后生成 `stickers/catalogue.md`，方便人工浏览。`uv run kasumi stickers remove wave` 会移除标注，并将图片移到 `stickers/.removed/`，命令会打印保留路径。需要恢复时可以用 `add` 再次导入。
 
+### 从指定目录发送图片
+
+默认没有开放目录。每个目录和下级目录里的图片都可能发给获准的聊天，只指定专门的分享目录。容器中需将其只读挂载到对应路径。
+
+```toml
+[image_folders.club]
+path = "/srv/kasumi/photos"
+owner = true
+users = []
+groups = []
+```
+
+在获准的 QQ 聊天里用 `/a image` 查看目录别名，`/a image club/春天/海报.png` 直接发图，不调用模型。模型回复也可以包含 `[image:club/春天/海报.png]`，共享气泡条数上限。只将别名提供给模型，回复历史中的图片标记替换为 `[图片]`。兼容目录内绝对路径，建议使用别名，避免在聊天中暴露本机路径。用户和群独立授权，群内所有能使用机器人的成员均可使用该群获准的目录。
+
+只读取普通 PNG、JPEG、WebP、GIF 文件，最多 20 MB、2400 万像素。拒绝越界、隐藏文件、符号链接和硬链接。在本地校正方向、移除元数据并转成不超过 4.9 MB 的 PNG 或 JPEG，再通过 QQ [单聊上传](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_files.post.html)或[群聊上传](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_files.post.html)发送。此处动画只取首帧，动图可使用表情库。
+
+### 聊天准入
+
 只在私聊启用主人权限。QQ 官方的 OpenID 是字符串，和个人 QQ 号码不同。示例中关闭群聊，只允许主人和指定好友私聊。请直接修改已有的 `[access]` 段。
 
 ```toml

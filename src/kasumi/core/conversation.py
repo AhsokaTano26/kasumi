@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-from kasumi.config import TEMPLATES, Access
+from kasumi.config import TEMPLATES, Access, Scope
 from kasumi.core.bubbles import Bubble as Bubble
 from kasumi.core.bubbles import bubbles as bubbles
 from kasumi.core.stickers import catalogue
@@ -29,6 +29,13 @@ class Peer:
 
     def owner(self, access: Access) -> bool:
         return not self.group and (self.bot == "terminal" or self.user in access.owners)
+
+    def permitted(self, scope: Scope, access: Access) -> bool:
+        if not self.allowed(access):
+            return False
+        if self.group:
+            return self.group in scope.groups
+        return (scope.owner and self.owner(access)) or self.user in scope.users
 
     def allowed(self, access: Access) -> bool:
         if self.bot == "terminal":

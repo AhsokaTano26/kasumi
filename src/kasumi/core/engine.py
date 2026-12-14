@@ -15,6 +15,7 @@ from kasumi.core.bubbles import clean_reply
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import Attachment, Channel, Message, Peer, bubbles, persona
 from kasumi.core.groups import GroupContext
+from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
 from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
 from kasumi.core.turns import (
@@ -354,6 +355,17 @@ class Engine:
         peer = message.peer
         key = peer.key
         match name:
+            case "image":
+                roots = folders(self.config, peer)
+                if not roots:
+                    reply = "当前聊天没有可用的本地图片目录。"
+                elif not arg:
+                    reply = "用法 /a image 目录别名/文件名\n已授权目录 " + "、".join(roots)[:600]
+                elif photo := select(roots, arg):
+                    self._spawn(self.channel.send(message, [photo]))
+                    return
+                else:
+                    reply = "图片路径无效或未获授权。"
             case "read" | "history":
                 if not self.admin:
                     reply = "请在 QQ 内使用历史归档功能。"
@@ -682,7 +694,9 @@ class Engine:
             group=bool(job.peer.group),
             used=job.used,
             style=self._style(job.peer),
+            images=folders(self.config, job.peer),
         )
+        answer = IMAGE_MARKER.sub("[图片]", answer)
         if parts and deliver:
             indices = await self.channel.send(
                 replace(
@@ -695,13 +709,16 @@ class Engine:
             )
             for i, part in enumerate(parts):
                 idx = indices[i] if indices and i < len(indices) else ""
-                if self.admin:
-                    self.admin.archive.record(
-                        message, reply=part if isinstance(part, str) else "[表情]"
-                    )
-                self.groups.add(
-                    message, reply=part if isinstance(part, str) else "[表情]", index=idx
+                body = (
+                    part
+                    if isinstance(part, str)
+                    else "[图片]"
+                    if isinstance(part, LocalImage)
+                    else "[表情]"
                 )
+                if self.admin:
+                    self.admin.archive.record(message, reply=body)
+                self.groups.add(message, reply=body, index=idx)
         if self.jobs.get(job.sid) is job:
             notify = None
             self.groups.commit(job.peer, job.sid, job.group_seen)
@@ -832,6 +849,11 @@ class Engine:
                 )
             )
             instructions = context.instructions
+            if roots := folders(self.config, peer):
+                instructions += (
+                    "\n仅当用户明确要求图片且已知文件名时，可用 [image:目录别名/相对路径] 发图。"
+                    "不要猜测文件或给出本机路径。可用目录别名 " + "、".join(roots)
+                )
             if message.ambient and message.reference == "":
                 instructions += (
                     "\n群里已经连续引用多轮，请简短收尾，不反问、不点名、不继续引用，必要时可静默。"

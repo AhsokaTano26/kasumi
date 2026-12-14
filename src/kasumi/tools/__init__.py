@@ -40,9 +40,7 @@ class Toolbox:
         box = cls(cfg.tools)
 
         def allowed(scope: Scope) -> bool:
-            if peer.group:
-                return peer.group in scope.groups
-            return (scope.owner and peer.owner(cfg.access)) or peer.user in scope.users
+            return peer.permitted(scope, cfg.access)
 
         repos = {key: repo for key, repo in cfg.tools.repositories.items() if allowed(repo)}
         if repos:
