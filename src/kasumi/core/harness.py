@@ -1,0 +1,153 @@
+"""One model turn. Scheduling, QQ delivery and committing the answer belong to the caller."""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from kasumi.config import Settings
+from kasumi.core.conversation import Message, Persona, persona, reply_guide
+from kasumi.core.local_images import folders
+from kasumi.core.memory import context_for
+from kasumi.core.sessions import Store
+from kasumi.core.turns import public_stage
+from kasumi.runtime import Backend, ModelError, Request
+from kasumi.tools import Toolbox
+
+if TYPE_CHECKING:
+    from kasumi.management import Console
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, repr=False)
+class AgentTurn:
+    message: Message
+    sid: str
+    model: str
+    background: bool = False
+    text: str | None = None  # Prepared text may include quoted material and attachment labels.
+    images: tuple[str, ...] = ()
+    pdf: str | None = None
+    context: tuple[str, ...] = ()
+    style: str = "smart"
+    progress: Callable[[str], bool | None] | None = None
+    on_text: Callable[[str], Awaitable[None]] | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class AgentReply:
+    request: Request
+    answer: str
+    persona: Persona
+
+
+class AgentHarness:
+    def __init__(
+        self, cfg: Settings, store: Store, backend: Backend, admin: "Console | None" = None
+    ):
+        self.cfg, self.store, self.backend, self.admin = cfg, store, backend, admin
+
+    def _allowed(self, turn: AgentTurn) -> bool:
+        peer, cfg = turn.message.peer, self.cfg
+        if cfg.qq.app_id and peer.bot not in ("terminal", cfg.qq.app_id):
+            return False
+        if not peer.allowed(cfg.access):
+            return False
+        if turn.background and not (cfg.background.enabled and peer.owner(cfg.access)):
+            return False
+        return turn.model in cfg.openai.available_models or (
+            not turn.background and turn.model == cfg.openai.side_model
+        )
+
+    def _guide(self, turn: AgentTurn) -> str:
+        if turn.background:
+            return "仅完成当前独立子任务。给出可供稍后领取的纯文本结果，不使用聊天控制标记。"
+        msg = turn.message
+        guide = reply_guide(group=bool(msg.peer.group), style=turn.style, markdown=msg.markdown)
+        if roots := folders(self.cfg, msg.peer):
+            guide += (
+                "\n仅当用户明确要求图片且已知文件名时，可用 [image:目录别名/相对路径] 发图。"
+                "不要猜测文件或给出本机路径。可用目录别名 " + "、".join(roots)
+            )
+        if msg.ambient and msg.reference == "":
+            guide += (
+                "\n群里已经连续引用多轮，请简短收尾，不反问、不点名、不继续引用，必要时可静默。"
+            )
+        elif msg.index or msg.ref:
+            guide += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
+        if not turn.images and msg.ref:
+            guide += "\n本轮没有可查看的图片。引用编号不等于图片，若需要看图，请对方直接发送原图，不要猜测画面。"
+        return guide
+
+    async def ask(self, turn: AgentTurn) -> AgentReply:
+        if not self._allowed(turn):
+            raise ModelError("权限或模型配置已变更。")
+        msg, cfg = turn.message, self.cfg
+        peer = msg.peer
+        owner = peer.owner(cfg.access)
+
+        def check():
+            if not self._allowed(turn) or peer.owner(cfg.access) != owner:
+                raise asyncio.CancelledError
+
+        def advance(stage: str):
+            check()
+            if turn.progress and turn.progress(public_stage(stage)) is False:
+                raise asyncio.CancelledError
+
+        async def stream(delta: str):
+            check()
+            if turn.on_text:
+                await turn.on_text(delta)
+
+        soul = await asyncio.to_thread(
+            persona, cfg.home, peer, cfg.access, include_memory=cfg.memory.enabled
+        )
+        recalled = await context_for(cfg, self.store, peer, turn.sid, msg.text)
+        # Background work cannot consume live channel tools, handoffs or reply controls.
+        channel = None if turn.background else self.admin
+        context = [recalled]
+        if channel:
+            context.append(await channel.profiles.describe(msg))
+        if not turn.background:
+            context.extend((msg.handoff, *turn.context))
+        background = "\n".join(filter(None, context))
+        advance("生成回答")
+        tools = Toolbox.build(
+            cfg,
+            peer,
+            msg.text,
+            transcribe=getattr(self.backend, "transcribe", None),
+            lookups=channel.lookups(peer) if channel else None,
+            group_name=channel.profiles.group_name if channel else None,
+        )
+        request = Request(
+            turn.model,
+            soul.instructions + "\n" + self._guide(turn),
+            self.store.history(peer.key, turn.sid),
+            msg.text if turn.text is None else turn.text,
+            turn.images,
+            pdf=turn.pdf,
+            web_search=peer.can_search(cfg),
+            markdown_citations=msg.markdown and not turn.background,
+            context=f"[对话背景]\n{background}" if background else "",
+            tools=tools,
+            progress=advance,
+            on_text=stream if turn.on_text and not turn.background else None,
+            log_id=msg.log_id,
+        )
+        log.info(
+            "模型输入 %s %s 历史=%d 图片=%d PDF=%d 本地工具=%d 允许联网=%s",
+            request.log_id,
+            "后台" if turn.background else "前台",
+            len(request.history),
+            len(request.images),
+            bool(request.pdf),
+            len(tools.functions) if tools else 0,
+            request.web_search,
+        )
+        answer = await self.backend.generate(request)
+        check()
+        return AgentReply(request, answer, soul)

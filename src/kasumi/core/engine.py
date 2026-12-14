@@ -22,12 +22,11 @@ from kasumi.core.conversation import (
     Receipt,
     bubbles,
     persona,
-    reply_guide,
 )
 from kasumi.core.groups import GroupContext
+from kasumi.core.harness import AgentHarness, AgentTurn
 from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
-from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
 from kasumi.core.turns import (
     Job,
@@ -40,8 +39,7 @@ from kasumi.core.turns import (
     status_page,
 )
 from kasumi.core.workers import Workers
-from kasumi.runtime import Backend, ModelError, Request
-from kasumi.tools import Toolbox
+from kasumi.runtime import Backend, ModelError
 
 if TYPE_CHECKING:
     from kasumi.management import Console
@@ -61,7 +59,8 @@ class Engine:
         self.config, self.store, self.model, self.channel = config, store, model, channel
         self.admin = admin
         self.groups = GroupContext(config.chat)
-        self.workers = Workers(config, store, model, channel, self._busy)
+        self.harness = AgentHarness(config, store, model, admin)
+        self.workers = Workers(config, store, self.harness, channel, self._busy)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
         self.router_slots = asyncio.Semaphore(min(4, config.chat.concurrency))
         self.jobs: dict[str, Job] = {}
@@ -746,7 +745,7 @@ class Engine:
         report = asyncio.create_task(self._report_progress(job, message))
         try:
             try:
-                prompt, answer, context = await self._generate(job, message, live)
+                reply = await self._generate(job, message, live)
             finally:
                 report.cancel()
                 await asyncio.gather(report, return_exceptions=True)
@@ -768,7 +767,7 @@ class Engine:
             await live.abort("已转入后台")
             deliver = False
         job.enter("发送回复" if deliver else "保存回答")
-        answer = clean_reply(answer, markdown=live.markdown or has_code(answer))
+        answer = clean_reply(reply.answer, markdown=live.markdown or has_code(reply.answer))
         rich = live.markdown and not has_code(answer)
         reference = None
         if message.reference == "" or "[noquote]" in answer:
@@ -781,7 +780,7 @@ class Engine:
         displayed = "后台任务已完成\n" + answer if deliver and job.silent and answer else answer
         parts = bubbles(
             displayed,
-            context.stickers,
+            reply.persona.stickers,
             self.config.chat,
             group=bool(job.peer.group),
             used=job.used,
@@ -833,7 +832,7 @@ class Engine:
             self.store.save(
                 job.peer.key,
                 job.sid,
-                prompt.text,
+                reply.request.text,
                 answer,
                 seen=job.seen,
                 notify=notify,
@@ -949,72 +948,21 @@ class Engine:
     async def _generate(self, job: Job, message: Message, live: LiveReply):
         peer = message.peer
         async with self.slots:
-            job.enter("加载人格和记忆")
-            opts = self.config.memory
-            context = await asyncio.to_thread(
-                persona, self.config.home, peer, self.config.access, include_memory=opts.enabled
-            )
-            recalled = await context_for(self.config, self.store, peer, job.sid, message.text)
-            profile = await self.admin.profiles.describe(message) if self.admin else ""
             text, images, pdf, excerpts = await self._inputs(job, message)
+            job.enter("加载人格和记忆")
             job.seen, notes = self.store.notes(peer.key, job.sid)
             job.group_seen, group = self.groups.context(message, job.sid)
-            if group:
-                notes.append(group)
-            background = "\n".join(
-                filter(
-                    None,
-                    [
-                        recalled,
-                        profile,
-                        message.handoff,
-                        *excerpts,
-                        *notes,
-                    ],
+            return await self.harness.ask(
+                AgentTurn(
+                    message,
+                    job.sid,
+                    job.model,
+                    text=text,
+                    images=images,
+                    pdf=pdf,
+                    context=(*excerpts, *notes, group),
+                    style=self._style(peer),
+                    progress=job.advance,
+                    on_text=live.feed if not live.blocked else None,
                 )
             )
-            instructions = (
-                context.instructions
-                + "\n"
-                + reply_guide(
-                    group=bool(peer.group), style=self._style(peer), markdown=message.markdown
-                )
-            )
-            if roots := folders(self.config, peer):
-                instructions += (
-                    "\n仅当用户明确要求图片且已知文件名时，可用 [image:目录别名/相对路径] 发图。"
-                    "不要猜测文件或给出本机路径。可用目录别名 " + "、".join(roots)
-                )
-            if message.ambient and message.reference == "":
-                instructions += (
-                    "\n群里已经连续引用多轮，请简短收尾，不反问、不点名、不继续引用，必要时可静默。"
-                )
-            elif message.index or message.ref:
-                instructions += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
-            if not images and message.ref:
-                instructions += "\n本轮没有可查看的图片。引用编号不等于图片，若需要看图，请对方直接发送原图，不要猜测画面。"
-            prompt = Request(
-                job.model,
-                instructions,
-                self.store.history(peer.key, job.sid),
-                text.strip(),
-                images,
-                web_search=peer.can_search(self.config),
-                markdown_citations=message.markdown,
-                pdf=pdf,
-                context=f"[对话背景]\n{background}" if background else "",
-                tools=Toolbox.build(
-                    self.config,
-                    peer,
-                    message.text,
-                    transcribe=getattr(self.model, "transcribe", None),
-                    lookups=self.admin.lookups(peer) if self.admin else None,
-                    group_name=self.admin.profiles.group_name if self.admin else None,
-                ),
-                progress=job.advance,
-                on_text=live.feed if not live.blocked else None,
-                log_id=message.log_id,
-            )
-            job.enter("生成回答")
-            answer = await self.model.generate(prompt)
-            return prompt, answer, context

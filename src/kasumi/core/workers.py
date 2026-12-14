@@ -8,12 +8,10 @@ from collections.abc import Callable
 from kasumi.config import Settings
 from kasumi.core.background import LEASE, Queue, Task, Wake, deadline
 from kasumi.core.bubbles import clean_reply
-from kasumi.core.conversation import Channel, Message, Peer, persona
-from kasumi.core.memory import context_for
+from kasumi.core.conversation import Channel, Message, Peer
+from kasumi.core.harness import AgentHarness, AgentTurn
 from kasumi.core.sessions import Store
-from kasumi.core.turns import public_stage
-from kasumi.runtime import Backend, ModelError, Request
-from kasumi.tools import Toolbox
+from kasumi.runtime import ModelError
 
 log = logging.getLogger(__name__)
 
@@ -23,7 +21,7 @@ class Workers:
         self,
         cfg: Settings,
         store: Store,
-        model: Backend,
+        harness: AgentHarness,
         channel: Channel,
         busy: Callable[[Peer], bool],
     ):
@@ -31,7 +29,7 @@ class Workers:
         self.opts = cfg.background
         self.store = store
         self.queue: Queue = store.background
-        self.model = model
+        self.harness = harness
         self.channel = channel
         self.tasks: dict[Task, asyncio.Task] = {}
         self.busy = busy
@@ -194,35 +192,18 @@ class Workers:
         worker = asyncio.current_task()
         heartbeat = asyncio.create_task(self._heartbeat(item, worker))
         try:
-            if not self.allowed(item.peer) or item.model not in self.cfg.openai.available_models:
+            if not self.allowed(item.peer):
                 raise ModelError("权限或模型配置已变更。")
-            context = await asyncio.to_thread(
-                persona,
-                self.cfg.home,
-                item.peer,
-                self.cfg.access,
-                include_memory=self.cfg.memory.enabled,
+            reply = await self.harness.ask(
+                AgentTurn(
+                    Message(item.peer, "", item.prompt),
+                    item.sid,
+                    item.model,
+                    background=True,
+                    progress=lambda stage: self.queue.extend(item, stage),
+                )
             )
-            recalled = await context_for(self.cfg, self.store, item.peer, item.sid, item.prompt)
-            request = Request(
-                item.model,
-                context.instructions
-                + "\n仅完成当前独立子任务。给出可供稍后领取的纯文本结果，不使用聊天控制标记。",
-                self.store.history(item.peer.key, item.sid),
-                item.prompt,
-                context=f"[对话背景]\n{recalled}" if recalled else "",
-                web_search=item.peer.can_search(self.cfg),
-                tools=Toolbox.build(
-                    self.cfg,
-                    item.peer,
-                    item.prompt,
-                    transcribe=getattr(self.model, "transcribe", None),
-                ),
-                progress=lambda stage: self.queue.extend(item, public_stage(stage)),
-            )
-            if not self.queue.extend(item, "生成回答"):
-                return
-            result = clean_reply(await self.model.generate(request))
+            result = clean_reply(reply.answer)
             if not result:
                 raise ModelError("模型没有返回可用的结果。")
         except ModelError as error:

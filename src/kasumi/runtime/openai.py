@@ -13,7 +13,7 @@ from openai.types.responses import Response, ResponseInputContentParam, Response
 
 from kasumi.config import OpenAI
 from kasumi.runtime import Action, ModelError, Request
-from kasumi.runtime.calls import GUIDANCE, Calls
+from kasumi.runtime.calls import GUIDANCE, Calls, Step
 from kasumi.runtime.streams import Exchange
 from kasumi.runtime.termination import response_stopped, stopped
 from kasumi.runtime.usage import ModelLog
@@ -218,7 +218,9 @@ class Runtime(AbstractAsyncContextManager):
                 tools.append({"type": "web_search"})
                 instructions += SEARCH_GUIDE
             inputs = _response_input(request)
-            while True:
+
+            async def respond(outputs: list[dict]) -> Step:
+                inputs.extend(outputs)
                 response = await exchange.run(
                     client.responses,
                     model=request.model,
@@ -237,17 +239,21 @@ class Runtime(AbstractAsyncContextManager):
                     if item.type == "function_call"
                 ]
                 if not calls:
-                    return text
+                    return Step(text)
                 # Stateless continuation must include the original reasoning and call items.
                 inputs.extend(
                     item.model_dump(mode="json", exclude_none=True) for item in response.output
                 )
-                inputs.extend(await loop.outputs(calls, chat=False))
+                return Step(text, calls)
+
+            return await loop.run(respond, chat=False)
         messages = _chat_messages(request)
         if request.tools:
             messages[0] = {"role": "system", "content": request.instructions + GUIDANCE}
         tools = loop.schemas(chat=True)
-        while True:
+
+        async def complete(outputs: list[dict]) -> Step:
+            messages.extend(outputs)
             result = await exchange.run(
                 client.chat.completions,
                 model=request.model,
@@ -258,13 +264,13 @@ class Runtime(AbstractAsyncContextManager):
                 tools=tools or openai.omit,
             )
             if not result.choices:
-                return ""
+                return Step("")
             choice = result.choices[0]
             if choice.finish_reason in ("length", "content_filter"):
                 raise stopped(choice.finish_reason, limit, result.usage)
             message = choice.message
             if not message.tool_calls:
-                return message.content or message.refusal or ""
+                return Step(message.content or message.refusal or "")
             if any(c.type != "function" for c in message.tool_calls):
                 raise ModelError("模型请求了不支持的工具类型。")
             calls = [(c.id, c.function.name, c.function.arguments) for c in message.tool_calls]
@@ -277,7 +283,9 @@ class Runtime(AbstractAsyncContextManager):
                     ],
                 }
             )
-            messages.extend(await loop.outputs(calls, chat=True))
+            return Step("", calls)
+
+        return await loop.run(complete, chat=True)
 
     async def generate(self, prompt: Request) -> str:
         exchange = Exchange(self.config, prompt)
