@@ -134,6 +134,7 @@ async def test_restart_only_after_preflight_and_qq_receipt(tmp_path, peer, monke
     async with running(tmp_path, access=Access(owners=["alice"])) as (send, app, model, chat, _):
         app.config.qq.app_id = "123"
         order = []
+        replies = []
 
         def check(author):
             order.append(("check", author))
@@ -141,7 +142,7 @@ async def test_restart_only_after_preflight_and_qq_receipt(tmp_path, peer, monke
 
         async def deliver(message, parts):
             order.append(("ack", message.peer))
-            assert "重启" in parts[0] and "主人" not in parts[0]
+            replies.extend(parts)
             assert not app.restart.requested
             return [Receipt("delivered")]
 
@@ -153,6 +154,7 @@ async def test_restart_only_after_preflight_and_qq_receipt(tmp_path, peer, monke
         await app.drain()
         assert app.restart.requested
         assert order == [("check", peer), ("ack", peer), ("stop", peer)]
+        assert replies == ["⭐ 让星光在琴弦上歇一会儿吧。香橙去重启一下，帮我记住这一拍哦♪"]
         assert not model.prompts
 
 

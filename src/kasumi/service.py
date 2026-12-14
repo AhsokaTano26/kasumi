@@ -58,9 +58,7 @@ class Restart:
                 await channel.send(message, ["重启前检查没通过，我会先保持在线。"])
                 return
             ticket = notice.Ticket.from_message(message)
-            receipts = await channel.send(
-                message, ["收到！我把手头的消息处理完就重启，稍等一下哦。"]
-            )
+            receipts = await channel.send(message, [notice.TEXT["starting"]])
             if not receipts or not receipts[0].id:
                 log.warning("未收到重启提示的 QQ 回执 %s，保留当前进程", message.log_id)
                 return
