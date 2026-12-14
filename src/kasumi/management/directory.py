@@ -3,6 +3,7 @@
 import asyncio
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from kasumi.channels.qq import QQClient, QQError
@@ -85,7 +86,8 @@ class Members:
         people = result.get("members")
         cursor = result.get("next_cursor", "")
         if (
-            not isinstance(people, list)
+            result.get("group_openid", group) != group
+            or not isinstance(people, list)
             or len(people) > 30
             or not isinstance(cursor, str)
             or len(cursor) > 2048
@@ -112,6 +114,8 @@ class Members:
         snap.cursor = cursor
 
     def _label(self, group: str, member: Member, word: str, public: bool) -> str:
+        if member.oid in self.cfg.access.ignored_users:
+            return ""
         card = self.profiles.card(group, member.oid)
         name = " / ".join(dict.fromkeys(filter(None, (card, member.name))))
         fields = [name or "未提供昵称", member.role, "机器人" if member.bot else ""]
@@ -123,13 +127,25 @@ class Members:
             fields[0] = fields[0][:38]
         return " · ".join(filter(None, fields))
 
-    async def show(self, group: str, arg: str, *, public: bool = False) -> str:
+    async def show(
+        self,
+        group: str,
+        arg: str,
+        *,
+        public: bool = False,
+        allowed: Callable[[], bool] | None = None,
+    ) -> str:
         opts = self.cfg.management
-        if (
-            not opts.enabled
-            or group not in opts.groups
-            or (public and group not in opts.member_query_groups)
-        ):
+
+        def granted():
+            return (
+                opts.enabled
+                and group in opts.groups
+                and (not public or group in opts.member_query_groups)
+                and (not allowed or allowed())
+            )
+
+        if not granted():
             return "未开启该群的成员查询。"
         first, _, rest = arg.partition(" ")
         if first.isdecimal():
@@ -138,6 +154,8 @@ class Members:
             word, page = query(arg)
             part = 1
         async with self.locks.setdefault(group, asyncio.Lock()):
+            if not granted():
+                return "未开启该群的成员查询。"
             snap = self._current(group)
             if not word and page - len(snap.pages) > 5:
                 return "请按页查询，避免短时间大量请求。"
@@ -157,8 +175,11 @@ class Members:
                 if step == 5 or snap.complete:
                     break
                 await self._next(group, snap)
-            if self.cache.get(group) is not snap:
-                return "成员列表已变动，请重新查询。"
+                if not granted():
+                    self.forget(group)
+                    return "未开启该群的成员查询。"
+                if self.cache.get(group) is not snap:
+                    return "成员列表已变动，请重新查询。"
             if word:
                 title = f"搜索第 {page} 页 · 已扫描 {len(snap.pages)} 个成员页"
                 if len(rows) > page * 6:
@@ -169,7 +190,11 @@ class Members:
             else:
                 if page > len(snap.pages):
                     return "已到末页。"
-                rows = [self._label(group, m, "", public) for m in snap.pages[page - 1]]
+                rows = [
+                    label
+                    for m in snap.pages[page - 1]
+                    if (label := self._label(group, m, "", public))
+                ]
                 count = max(1, (len(rows) + 5) // 6)
                 if part > count:
                     return f"段号范围为 1 至 {count}。"

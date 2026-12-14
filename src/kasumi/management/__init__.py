@@ -111,7 +111,12 @@ class Console:
             async def members(word: str) -> str:
                 if not permitted() or peer.group not in self.opts.member_tool_groups:
                     raise ValueError
-                return await self.directory.show(peer.group, word, public=True)
+                return await self.directory.show(
+                    peer.group,
+                    word,
+                    public=True,
+                    allowed=lambda: permitted() and peer.group in self.opts.member_tool_groups,
+                )
 
             tools["qq_members"] = lookup(
                 "只在询问本群成员时使用。按昵称、群名片或角色查询，query 可附 page=页码。只返回本群信息。",
@@ -275,7 +280,12 @@ class Console:
             try:
                 async with asyncio.timeout(25):
                     if name == "members":
-                        reply = await self.directory.show(msg.peer.group or "", arg, public=True)
+                        reply = await self.directory.show(
+                            msg.peer.group or "",
+                            arg,
+                            public=True,
+                            allowed=lambda: msg.peer.allowed(self.cfg.access),
+                        )
                     elif name == "request":
                         reply = self.request(msg, arg)
                     else:
@@ -285,7 +295,8 @@ class Console:
             except (httpx.HTTPError, QQError, TimeoutError) as error:
                 log.warning("QQ 管理请求失败 %s", type(error).__name__)
                 reply = "未确认操作结果。请检查机器人权限、目标状态和平台记录，避免重复提交。"
-        await self.api.send(msg, [reply[:1250]])
+        if msg.peer.allowed(self.cfg.access):
+            await self.api.send(msg, [reply[:1250]])
 
     async def execute(self, actor: Peer, arg: str) -> str:
         key, _, params = arg.partition(" ")
@@ -349,7 +360,11 @@ class Console:
                 )
             )
         if key == "members":
-            return await self.directory.show(first, rest)
+            return await self.directory.show(
+                first,
+                rest,
+                allowed=lambda: actor.owner(self.cfg.access) and actor.allowed(self.cfg.access),
+            )
         result = await self.api.group_info(first, state=key == "bot")
         if key == "bot":
             return f"{first} · {short(result.get('member_role'))} · {short(result.get('recv_msg_setting'))} · 主动消息 {result.get('allow_proactive_msg') is True}\n{short(result.get('joined_at'))}"

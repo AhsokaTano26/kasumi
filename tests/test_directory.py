@@ -163,3 +163,43 @@ async def test_model_member_search_requires_separate_opt_in_and_no_arbitrary_gro
         assert not app.model.prompts[-1].tools
         cfg.member_tool_groups.clear()
         assert "阿香" not in await box.invoke("qq_members", json.dumps({"query": "阿香"}))
+
+
+@pytest.mark.parametrize(
+    "revoked", ["member_query_groups", "member_tool_groups", "groups", "requester", "wrong_room"]
+)
+async def test_members_recheck_scope_after_network_io(tmp_path, revoked):
+    opts = options(member_query_groups=["g1"], member_tool_groups=["g1"])
+
+    async def endpoint(req):
+        if revoked == "requester":
+            app.config.access.ignored_users = [GROUP.user]
+        elif revoked != "wrong_room":
+            getattr(opts, revoked).clear()
+        return httpx.Response(
+            200,
+            json={
+                "group_openid": "elsewhere" if revoked == "wrong_room" else "g1",
+                "members": [{"member_openid": "bob", "username": "队长"}],
+                "next_cursor": "more",
+            },
+        )
+
+    async with server(tmp_path, opts, endpoint) as (send, calls, app, gw, admin):
+        await send("查询", GROUP)
+        box = app.model.prompts[-1].tools
+        result = await box.invoke("qq_members", '{"query":"队长"}')
+        assert "队长" not in result
+        assert sum(m == "GET" for m, *_ in calls) == 1
+        assert "g1" not in admin.directory.cache
+
+
+async def test_public_member_query_does_not_publish_after_revocation(tmp_path):
+    opts = options(member_query_groups=["g1"])
+
+    async def endpoint(req):
+        opts.member_query_groups.clear()
+        return httpx.Response(200, json={"members": [{"member_openid": "bob", "username": "队长"}]})
+
+    async with server(tmp_path, opts, endpoint) as (send, calls, app, gw, admin):
+        assert "队长" not in await send("/a members", GROUP)
