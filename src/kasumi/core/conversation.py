@@ -51,6 +51,13 @@ class Attachment:
 
 
 @dataclass(frozen=True)
+class Embedded:
+    index: str
+    number: int
+    missing_body: bool
+
+
+@dataclass(frozen=True)
 class Message:
     peer: Peer
     id: str
@@ -74,6 +81,7 @@ class Message:
     scene: str = ""
     attachment_present: bool = False
     sent_at: int | None = None
+    embedded: tuple[Embedded, ...] = ()
 
     @property
     def has_media(self) -> bool:

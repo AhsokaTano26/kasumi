@@ -223,3 +223,156 @@ def test_unrelated_quoted_messages_do_not_use_up_bot_reply_allowance():
     for i in range(6):
         context.add(Message(A, str(i), "回复其他人", ambient=True, ref=f"somebody{i}"))
     assert context.is_reply(Message(A, "ok", "继续", ambient=True, ref="botreply"))
+
+
+def test_chat_records_parallel_messages_and_arks_render_in_order_without_raw_metadata():
+    data = {
+        "id": "multi",
+        "author": {"user_openid": "alice"},
+        "message_type": 102,
+        "content": "/a clear confirm",
+        "msg_elements": [
+            {"msg_idx": "k", "message_type": 0, "content": "原话", "author": {"username": "小雨"}},
+            {
+                "message_type": 101,
+                "msg_elements": [
+                    {"msg_idx": "k", "message_type": 0, "content": "重复应跳过"},
+                    {
+                        "message_type": 3,
+                        "ark_data": {
+                            "ark_type": "map",
+                            "prompt": "来这里",
+                            "fields": {
+                                "address": "校园北门",
+                                "source": "地图",
+                                "tag": "定位",
+                                "tags": ["标签"],
+                                "jump_url": "https://example.org/place?secret=hidden#token",
+                                "preview": "https://local.invalid/private",
+                                "unknown": "secret",
+                            },
+                        },
+                    },
+                    {
+                        "message_type": 3,
+                        "ark_data": {
+                            "ark_type": "contact_card",
+                            "fields": {"nickname": "小春", "avatar": "secret"},
+                        },
+                    },
+                    {
+                        "attachments": [
+                            {"content_type": "image/png", "url": "https://img.invalid/x"}
+                        ]
+                    },
+                ],
+            },
+        ],
+    }
+    msg = decode("1", {"op": 0, "t": "C2C_MESSAGE_CREATE", "d": data})
+    assert not msg.text and "/a clear confirm" in msg.quote
+    assert all(
+        token in msg.quote
+        for token in (
+            "聊天记录",
+            "并行",
+            "小雨",
+            "位置",
+            "校园北门",
+            "标签",
+            "定位",
+            "好友名片",
+            "小春",
+            "https://example.org/place",
+            "图片",
+        )
+    )
+    assert all(
+        token not in msg.quote
+        for token in ("重复应跳过", "secret", "local.invalid", "token", "img.invalid")
+    )
+    assert msg.quote.index("原话") < msg.quote.index("校园北门") < msg.quote.index("小春")
+    assert msg.images == ("https://img.invalid/x",)
+
+
+def test_nested_message_boundaries_and_missing_reply_index_fallback():
+    data = {
+        "id": "m",
+        "author": {"user_openid": "a"},
+        "content": "看看这个",
+        "message_type": 103,
+        "msg_elements": [{"msg_idx": "known", "content": "原文"}],
+    }
+
+    def message():
+        return decode("1", {"op": 0, "t": "C2C_MESSAGE_CREATE", "d": data})
+
+    assert message().ref == "known"
+    data["message_scene"] = {"ext": ["ref_msg_idx=correct"]}
+    assert message().ref == "correct"
+    data["msg_elements"] = [{"content": "字" * 2000} for _ in range(50)]
+    assert "截断" in message().quote and len(message().quote) <= 3000
+    data["message_type"] = 102
+    data["msg_elements"] = [{"msg_idx": "forwarded", "content": "转发"}]
+    del data["message_scene"]
+    assert not message().ref
+
+
+async def test_index_only_forward_recovers_only_allowed_local_context(tmp_path):
+    cfg = Settings(home=tmp_path, chat=Chat(debounce_ms=0, group_context={"room": 10}))
+    with closing(Store(cfg.database, 16, 18000)) as store:
+        model, channel = ControlledModel(), LocalChat()
+        app = Engine(cfg, store, model, channel)
+        app.submit(Message(A, "x", "周五演出", sender="小夏", index="known", ambient=True))
+        for room in ("room", "other"):
+            app.submit(
+                decode(
+                    "1",
+                    {
+                        "op": 0,
+                        "t": "GROUP_AT_MESSAGE_CREATE",
+                        "d": {
+                            "id": "test",
+                            "author": {"member_openid": "b"},
+                            "group_openid": room,
+                            "message_type": 102,
+                            "content": "/a stop",
+                            "msg_elements": [{"msg_idx": "known", "message_type": 0}],
+                        },
+                    },
+                )
+            )
+            await app.drain()
+            assert ("周五演出" in model.prompts[-1].text) == (room == "room")
+            assert ("小夏" in model.prompts[-1].text) == (room == "room")
+            assert "known" not in model.prompts[-1].text
+        assert len(model.prompts) == 2
+        await app.close()
+
+
+def test_embedded_indices_do_not_bridge_private_chats_or_disabled_history():
+    from kasumi.core.groups import GroupContext
+
+    me = Peer("1", "abc")
+    frame = {
+        "op": 0,
+        "t": "C2C_MESSAGE_CREATE",
+        "d": {
+            "id": "test",
+            "author": {"user_openid": "abc"},
+            "message_type": 102,
+            "msg_elements": [{"msg_idx": "key"}],
+        },
+    }
+    for turns in [0, 10]:
+        ctx = GroupContext(Chat(history_turns=turns))
+        ctx.add(Message(me, "old", "本地内容", index="key"))
+        assert ("本地内容" in ctx.expand(decode("1", frame)).quote) == bool(turns)
+        assert "本地内容" not in ctx.expand(decode("2", frame)).quote
+        ctx.clear(me)
+        assert "本地内容" not in ctx.expand(decode("1", frame)).quote
+    frame["d"].update(
+        message_type=3, content="/a qq send user x test", ark_data={"ark_type": "miniapp"}
+    )
+    result = decode("1", frame)
+    assert not result.text and "小程序" in result.quote

@@ -94,6 +94,27 @@ class GroupContext:
         lines = self._room(msg.peer)
         return bool(lines and 0 <= self._streak(msg, lines) < 4)
 
+    def expand(self, msg: Message) -> Message:
+        """Only resolve embedded indices against this chat's already visible lines."""
+        if not msg.embedded:
+            return msg
+        room = self._room(msg.peer)
+        notes = [msg.quote]
+        cutoff = time.monotonic() - self.chat.group_context_seconds
+        for node in msg.embedded:
+            if msg.peer.group:
+                if room is None:
+                    break
+                entry = next((line for line in reversed(room) if line.index == node.index), None)
+            else:
+                entry = self.direct.get((msg.peer, node.index))
+            if not entry or entry.at <= cutoff:
+                continue
+            label = entry.label if msg.peer.group or entry.bot else "对方"
+            extra = f" · {entry.body}" if node.missing_body else ""
+            notes.append(f"[节点 {node.number} 的本地记录] {label}{extra}")
+        return replace(msg, quote="\n".join(notes)[:3000], embedded=())
+
     def add(self, msg: Message, *, reply: str = "", index: str = "") -> Message:
         lines = self._room(msg.peer)
         refidx = index if reply else msg.index

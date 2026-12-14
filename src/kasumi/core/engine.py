@@ -124,6 +124,7 @@ class Engine:
         peer = message.peer
         if not peer.allowed(self.config.access):
             return
+        message = self.groups.expand(message)
         command = parse(message.text)
         if message.ambient:
             if command or peer.group not in self.config.chat.group_context:

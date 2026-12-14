@@ -4,9 +4,23 @@ import re
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from kasumi.core.attachments import DOCUMENTS
-from kasumi.core.conversation import Attachment, Message, Peer
+from kasumi.core.conversation import Attachment, Embedded, Message, Peer
+
+INDEX = re.compile(r"[a-zA-Z0-9_+./=-]{1,512}")
+CARDS = {
+    "tuwen": "图文 H5",
+    "feed": "图文卡片",
+    "miniapp": "小程序",
+    "map": "位置卡片",
+    "contact_card": "好友名片",
+    "video_share": "视频分享",
+    "music_together": "一起听歌",
+    "picture": "图片",
+}
+KINDS = {3: "卡片", 101: "并行消息", 102: "聊天记录", 103: "引用"}
 
 
 def _string(value: object, limit: int = 200) -> str:
@@ -45,9 +59,7 @@ def indices(data: dict) -> dict[str, str]:
             if not isinstance(raw, str):
                 continue
             name, _, value = raw.partition("=")
-            if name in {"msg_idx", "ref_msg_idx"} and re.fullmatch(
-                r"[a-zA-Z0-9_+./=-]{1,512}", value
-            ):
+            if name in {"msg_idx", "ref_msg_idx"} and INDEX.fullmatch(value):
                 result[name] = value
     return result
 
@@ -56,30 +68,70 @@ def _card(obj: dict) -> str:
     ark = obj.get("ark_data")
     if not isinstance(ark, dict):
         return ""
-    values = [_string(ark.get(key)) for key in ("ark_name", "prompt")]
+    name = _string(ark.get("ark_name"), 40) or CARDS.get(_string(ark.get("ark_type")), "")
+    values = [name, _string(ark.get("prompt"))]
     fields = ark.get("fields")
     if isinstance(fields, dict):
-        values.extend(_string(fields.get(key)) for key in ("title", "desc", "source", "jump_url"))
-    info = " · ".join(dict.fromkeys(filter(None, values)))
+        values.extend(
+            _string(fields.get(key))
+            for key in ("title", "desc", "nickname", "address", "source", "tag")
+        )
+        tags = fields.get("tags")
+        if isinstance(tags, list):
+            values.extend(_string(tag, 40) for tag in tags[:5])
+        else:
+            values.append(_string(tags, 80))
+        try:
+            link = urlsplit(_string(fields.get("jump_url"), 1024))
+            if (
+                link.scheme in {"http", "https"}
+                and link.hostname
+                and not link.username
+                and not link.password
+            ):
+                values.append(link._replace(query="", fragment="").geturl()[:240])
+        except ValueError:
+            pass
+    info = " · ".join(dict.fromkeys(filter(None, values)))[:900]
     return f"[分享卡片] {info}" if info else ""
 
 
-def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None, tuple[Attachment, ...]]:
+def _extract(
+    data: dict, auxiliary: bool
+) -> tuple[tuple[str, ...], str, str | None, tuple[Attachment, ...], tuple[Embedded, ...]]:
     images, notes = [], []
     files = []
     pdf = None
     todo = [(data, 0)]
-    for _ in range(32):
+    embedded = []
+    seen = set()
+    truncated = False
+    for number in range(32):
         if not todo:
             break
         obj, depth = todo.pop()
+        index = obj.get("msg_idx")
+        if not depth or not isinstance(index, str) or not INDEX.fullmatch(index):
+            index = ""
+        if index and index in seen:
+            continue
+        if index:
+            seen.add(index)
+        typ = obj.get("message_type")
+        kind = KINDS.get(typ, "") if type(typ) is int else ""
         body = []
-        if depth:
+        if depth or auxiliary:
             body.append(_string(obj.get("content"), 2000))
+            if isinstance(obj.get("content"), str) and len(obj["content"]) > 2000:
+                truncated = True
         body.append(_card(obj))
         for item in _items(obj.get("attachments"), 6):
             url = item.get("url")
             mime = _string(item.get("content_type")).lower()
+            if depth:
+                media = mime.partition("/")[0]
+                label = {"voice": "语音", "image": "图片", "video": "视频"}.get(media, "文件")
+                body.append(f"[{label}]")
             if mime == "voice":
                 if asr := _string(item.get("asr_refer_text"), 800):
                     body.append("[语音转写] " + asr)
@@ -112,18 +164,33 @@ def _extract(data: dict) -> tuple[tuple[str, ...], str, str | None, tuple[Attach
                 pdf = url
             elif not depth and ext in DOCUMENTS - {"pdf"} and mime not in {"voice", "video"}:
                 files.append(Attachment(ext, url))
-        if text := " ".join(filter(None, body)):
-            label = _label(obj.get("author")) or "来源未标注"
-            notes.append(f"[第 {depth} 层引用或转发 · {label}] {text}" if depth else text)
+        text = " ".join(filter(None, body))
+        if depth:
+            label = _label(obj.get("author"))
+            if index and (not label or not text):
+                embedded.append(Embedded(index, number, not text))
+            label = " ".join(label.split()) or "来源未标注"
+            if text or kind or index:
+                notes.append(
+                    f"[第 {depth} 层 · 节点 {number} · {kind or '消息'} · {label}] {text or '[未附正文]'}"
+                )
+        elif text or auxiliary:
+            notes.append(f"[{kind or '分享'}] {text}" if auxiliary else text)
         if depth < 5:
             todo.extend(
                 (node, depth + 1) for node in reversed(list(_items(obj.get("msg_elements"))))
             )
+        elif obj.get("msg_elements"):
+            truncated = True
+    summary = "\n".join(notes)
+    if truncated or todo or len(summary) > 3000:
+        summary = summary[:2980] + "\n[部分内容已截断]"
     return (
         tuple(dict.fromkeys(images))[:6],
-        "\n".join(notes)[:3000],
+        summary,
         pdf,
         tuple(dict.fromkeys(files))[:3],
+        tuple(embedded),
     )
 
 
@@ -175,9 +242,14 @@ def decode(
                 content = content.replace(f"<@{ident}>", " ")
         elif ident and (name := _label(member)):
             content = content.replace(f"<@{ident}>", f"@{name}")
-    imgs, quote, pdf, files = _extract(data)
+    auxiliary = data.get("message_type") in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
+    imgs, quote, pdf, files, embedded = _extract(data, auxiliary)
     refs = indices(data)
-    text = content.strip()
+    if data.get("message_type") == 103 and "ref_msg_idx" not in refs:
+        parent = next(_items(data.get("msg_elements")), {}).get("msg_idx")
+        if isinstance(parent, str) and INDEX.fullmatch(parent) and parent != refs.get("msg_idx"):
+            refs["ref_msg_idx"] = parent
+    text = "" if auxiliary else content.strip()
     if not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx")):
         # GROUP_AT strips the leading bot mention and normally excludes it from
         # mentions. A valid empty text event is different from unreadable media.
@@ -201,6 +273,7 @@ def decode(
         sender=_label(author),
         attachment_present=bool(data.get("attachments")),
         sent_at=_timestamp(data.get("timestamp")),
+        embedded=embedded,
         username=_string(author.get("username"), 40),
         scene=source
         if isinstance(source, str) and re.fullmatch(r"[a-zA-Z_]{1,32}", source)
