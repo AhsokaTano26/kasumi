@@ -250,6 +250,7 @@ class Management(Options):
     join_rules: list[JoinRule] = []
     send_users: list[OpenID] = []
     first_contact: bool = False
+    system_greetings: bool = False
     auto_greetings: list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] = Field(
         default_factory=list, max_length=20
     )

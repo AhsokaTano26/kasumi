@@ -73,6 +73,7 @@ class Message:
     username: str = ""
     scene: str = ""
     attachment_present: bool = False
+    sent_at: int | None = None
 
     @property
     def has_media(self) -> bool:

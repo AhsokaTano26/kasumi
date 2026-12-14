@@ -9,7 +9,7 @@ from test_engine import ALICE, BOB, GROUP, ControlledModel
 from kasumi.channels.gateway import GROUP_AND_C2C_EVENT, Gateway
 from kasumi.channels.qq import QQClient
 from kasumi.config import QQ, Access, Chat, Management, Settings
-from kasumi.core.conversation import Message
+from kasumi.core.conversation import Message, Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
 from kasumi.management import Console
@@ -234,3 +234,94 @@ async def test_greeting_expiry_and_partial_matches_do_not_discard_real_questions
         assert await send("你好，排练在哪？", BOB)
         assert await send("你好", BOB)
         assert len(app.model.prompts) == 3
+
+
+async def test_greeting_one_shot_survives_restart_and_never_saves_share_data(tmp_path):
+    import time
+
+    opts = options(auto_greetings=["验证成功"], archive_private=True)
+    frame = event(
+        "FRIEND_ADD",
+        int(time.time()),
+        openid="bob",
+        scene=2003,
+        scene_param="sensitive-param",
+        short_code="secret-code",
+    )
+    async with server(tmp_path, opts) as (_, _, app, gateway, admin):
+        gateway._dispatch(frame)
+        assert "分享" in admin.records.recent("events", 1)
+        assert all(
+            value not in "\n".join(app.store.db.iterdump())
+            for value in ("sensitive-param", "secret-code")
+        )
+    async with server(tmp_path, opts) as (send, _, app, gateway, _):
+        assert not await send("验证成功", BOB)
+        gateway._dispatch(frame)
+        assert await send("验证成功", BOB)
+        assert len(app.model.prompts) == 1
+
+
+async def test_system_greeting_templates_are_opt_in_scene_and_first_message_scoped(tmp_path):
+    import time
+
+    now = int(time.time())
+    text = "我是来自群“轻音部”的小夏"
+    async with server(tmp_path, options(system_greetings=True)) as (send, _, app, gateway, _):
+        for i, (scene, body, expected) in enumerate(
+            [
+                (1003, text, False),
+                (1001, text, True),
+                (1003, text + "，你能帮忙吗？", True),
+                (1001, "我通过了你的朋友验证请求，现在我们可以开始聊天了。", False),
+                (1001, "我们已经成为好友，明天排练吗", True),
+                (1000, "以上是打招呼的内容", False),
+                (1000, "请求添加你为好友！", False),
+                (1000, "已添加你为好友", False),
+            ]
+        ):
+            peer = Peer("123", f"guest{i}")
+            gateway._dispatch(event("FRIEND_ADD", now, openid=peer.user, scene=scene))
+            assert bool(await send(body, peer)) == expected
+            assert await send(body, peer)
+        gateway._dispatch(event("FRIEND_ADD", now, openid="bob", scene=1003))
+        gateway._dispatch(event("FRIEND_DEL", now + 1, openid="bob"))
+        assert await send(text, BOB)
+    async with server(tmp_path, options()) as (send, _, app, gateway, _):
+        gateway._dispatch(event("FRIEND_ADD", now, openid="other", scene=1003))
+        assert await send(text, Peer("123", "other"))
+
+
+async def test_older_message_does_not_use_next_greeting_window_and_attachments_are_preserved(
+    tmp_path,
+):
+    import time
+    from datetime import UTC, datetime
+
+    now = int(time.time())
+    async with server(tmp_path, options(auto_greetings=["你好"])) as (send, _, app, gateway, _):
+        gateway._dispatch(event("FRIEND_ADD", now, openid="bob"))
+
+        def inbound(mid, stamp, files):
+            gateway._dispatch(
+                {
+                    "op": 0,
+                    "t": "C2C_MESSAGE_CREATE",
+                    "d": {
+                        "author": {"user_openid": "bob"},
+                        "id": mid,
+                        "content": "你好",
+                        "timestamp": datetime.fromtimestamp(stamp, UTC).isoformat(),
+                        "attachments": files,
+                    },
+                }
+            )
+
+        inbound("old", now - 60, [])
+        await app.drain()
+        assert len(app.model.prompts) == 1
+        assert not await send("你好", BOB)
+        gateway._dispatch(event("FRIEND_ADD", now + 1, openid="bob"))
+        inbound("new", now + 1, [{"filename": "unknown.xyz"}])
+        await app.drain()
+        assert len(app.model.prompts) == 2

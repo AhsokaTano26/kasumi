@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from kasumi.core.attachments import DOCUMENTS
@@ -10,6 +11,16 @@ from kasumi.core.conversation import Attachment, Message, Peer
 
 def _string(value: object, limit: int = 200) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _timestamp(value: object) -> int | None:
+    if not isinstance(value, str) or len(value) > 48:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        return int(stamp.timestamp()) if stamp.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _items(value: object, limit: int = 32):
@@ -189,6 +200,7 @@ def decode(
         pdf,
         sender=_label(author),
         attachment_present=bool(data.get("attachments")),
+        sent_at=_timestamp(data.get("timestamp")),
         username=_string(author.get("username"), 40),
         scene=source
         if isinstance(source, str) and re.fullmatch(r"[a-zA-Z_]{1,32}", source)

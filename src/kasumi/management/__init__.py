@@ -2,8 +2,8 @@
 
 import asyncio
 import logging
+import re
 import time
-from collections import OrderedDict
 
 import httpx
 
@@ -39,6 +39,25 @@ EVENTS = {
     "GROUP_MSG_RECEIVE": ("开启群推送", True),
 }
 
+FRIEND_SOURCES = {
+    1000: "默认",
+    1001: "综合搜索",
+    1002: "机器人搜索",
+    1003: "群场景",
+    1004: "空间",
+    2001: "站内分享",
+    2002: "站外分享",
+    2003: "站内分享链接",
+    2004: "站外分享链接",
+}
+SYSTEM_GREETING = re.compile(
+    r"(?:(?:我通过了你的朋友验证请求|我们已经成为好友)(?:[，,。 ]?现在我们可以开始聊天了)?"
+    r"|以上是打招呼的内容|请求添加你为好友|已添加你为好友)[。！!]?"
+)
+GROUP_GREETING = re.compile(
+    r'我是来自群(?:“[^”\n]{1,60}”|"[^"\n]{1,60}"|「[^」\n]{1,60}」)的[\w·-]{1,24}'
+)
+
 
 def number(text: str, maximum: int = 1000) -> int:
     if text and (not text.isdecimal() or len(text) > 5 or not 1 <= int(text) <= maximum):
@@ -55,7 +74,6 @@ class Console:
         self.profiles = Profiles(cfg, api)
         self.tasks: set[asyncio.Task] = set()
         self.cursors: dict[tuple[str, int], str] = {}
-        self.greetings: OrderedDict[str, float] = OrderedDict()
         self.next_cleanup = 0
         self.reviews = Reviews(self.opts, self.records, api, self.alert)
         self.members = self.reviews.enabled
@@ -110,33 +128,44 @@ class Console:
             self.profiles.clear(Peer(self.bot, oid))
         if kind == "GROUP_DEL_ROBOT":
             self.profiles.leave(oid)
-        if not group and self.opts.auto_greetings:
-            if kind in {"FRIEND_ADD", "FRIEND_DEL"}:
-                self.greetings.pop(oid, None)
-            remaining = stamp + 120 - time.time()
-            if kind == "FRIEND_ADD" and 0 < remaining <= 125 and oid not in self.cfg.access.owners:
-                self.greetings[oid] = time.monotonic() + min(remaining, 120)
-                if len(self.greetings) > 1024:
-                    self.greetings.popitem(last=False)
+        scene = data.get("scene")
+        if type(scene) is not int or scene not in FRIEND_SOURCES:
+            scene = 0
+        if kind in {"FRIEND_ADD", "FRIEND_DEL"}:
+            track = (
+                kind == "FRIEND_ADD"
+                and oid not in self.cfg.access.owners
+                and (self.opts.auto_greetings or self.opts.system_greetings)
+            )
+            self.records.greeting(oid, stamp if track else 0, scene)
         actor = data.get("op_member_openid")
         body = f"{label} · {oid}" + (f" · 操作人 {actor}" if group and valid(actor) else "")
+        if kind == "FRIEND_ADD" and scene:
+            body += " · " + FRIEND_SOURCES[scene]
         if self.records.event(f"{kind}:{oid}:{stamp}", body):
             self.alert(body)
 
     def skip_greeting(self, msg: Message, is_command: bool) -> bool:
         if not self.opts.enabled or msg.peer.bot != self.bot or msg.peer.group:
             return False
-        ends = self.greetings.pop(msg.peer.user, 0)
-        return bool(
-            ends > time.monotonic()
-            and not (
-                is_command
-                or msg.has_media
-                or msg.ref
-                or msg.quote
-                or msg.peer.owner(self.cfg.access)
+        scene = self.records.take_greeting(msg.peer.user, msg.sent_at)
+        if (
+            scene is None
+            or is_command
+            or msg.has_media
+            or msg.attachment_present
+            or msg.ref
+            or msg.quote
+            or msg.peer.owner(self.cfg.access)
+        ):
+            return False
+        text = msg.text.strip()
+        return text in self.opts.auto_greetings or bool(
+            self.opts.system_greetings
+            and (
+                SYSTEM_GREETING.fullmatch(text)
+                or (scene == 1003 and GROUP_GREETING.fullmatch(text))
             )
-            and msg.text in self.opts.auto_greetings
         )
 
     def observe(self, msg: Message, is_command: bool):

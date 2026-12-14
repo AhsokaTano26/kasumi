@@ -32,6 +32,9 @@ class Records:
             CREATE TABLE IF NOT EXISTS qq_events(
                 bot TEXT,tag TEXT,body TEXT,received INTEGER,PRIMARY KEY(bot,tag)
             );
+            CREATE TABLE IF NOT EXISTS qq_greetings(
+                bot TEXT,oid TEXT,added INTEGER,scene INTEGER,PRIMARY KEY(bot,oid)
+            );
             CREATE TABLE IF NOT EXISTS qq_tickets(
                 bot TEXT,tid TEXT,peer TEXT,body TEXT,created INTEGER,closed INTEGER DEFAULT 0,
                 PRIMARY KEY(bot,tid)
@@ -45,6 +48,9 @@ class Records:
     def purge(self, days: int):
         now = int(time.time())
         with self.db:
+            self.db.execute(
+                "DELETE FROM qq_greetings WHERE bot=? AND added<=?", (self.bot, now - 120)
+            )
             self.db.execute(
                 "DELETE FROM qq_events WHERE bot=? AND received<?", (self.bot, now - 86400 * days)
             )
@@ -63,6 +69,29 @@ class Records:
                     (self.bot, kind, oid, allowed, stamp),
                 ).rowcount
             )
+
+    def greeting(self, oid: str, added: int, scene: int):
+        with self.db:
+            self.db.execute("DELETE FROM qq_greetings WHERE bot=? AND oid=?", (self.bot, oid))
+            if time.time() - 120 < added <= time.time() + 5:
+                self.db.execute(
+                    "INSERT INTO qq_greetings VALUES (?,?,?,?)", (self.bot, oid, added, scene)
+                )
+
+    def take_greeting(self, oid: str, sent: int | None) -> int | None:
+        row = self.db.execute(
+            "SELECT added,scene FROM qq_greetings WHERE bot=? AND oid=?", (self.bot, oid)
+        ).fetchone()
+        if not row or (sent is not None and sent < row[0]):
+            return None
+        with self.db:
+            claimed = self.db.execute(
+                "DELETE FROM qq_greetings WHERE bot=? AND oid=? AND added=?",
+                (self.bot, oid, row[0]),
+            ).rowcount
+        if claimed and -5 <= time.time() - row[0] < 120 and (sent is None or sent < row[0] + 120):
+            return row[1]
+        return None
 
     def first(self, peer: Peer) -> bool:
         with self.db:
@@ -186,6 +215,9 @@ class Records:
         with self.db:
             self.db.execute("DELETE FROM qq_tickets WHERE peer=?", (peer.key,))
             if not peer.group:
+                self.db.execute(
+                    "DELETE FROM qq_greetings WHERE bot=? AND oid=?", (self.bot, peer.user)
+                )
                 self.db.execute(
                     "UPDATE qq_contacts SET first_seen=NULL WHERE bot=? AND kind='user' AND oid=?",
                     (self.bot, peer.user),
