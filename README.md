@@ -249,9 +249,9 @@ audio_ids = []
 
 默认开启 `[qq].markdown = true`。[单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)和[群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)的聊天回复使用 QQ 的[自定义 Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)，发送 `msg_type = 2` 和 `markdown.content`，不需要填写模板 ID。闲聊保持自然，讲解时才按需使用加粗、标题、列表、引用和普通 HTTP(S) 链接。可在当前生效的配置中把 `markdown` 设为 `false` 恢复纯文本。
 
-带围栏的代码示例用纯文本发送，避免运算符被当成排版。模型输出不会直接生成 QQ 提及、客户端操作或外链图片。表情和本地图片仍走原有上传流程。命令提示、管理结果、进度和主动推送保留纯文字，`/a last` 按当前设置重新排版上次的回答。
+文字示例块会转为引用，行内代码用「」标出，普通方括号和比较符号按字面显示。正文和程序代码混排时尽量只将源码段作为纯文本发送，保留缩进和运算符。若剩余气泡数容不下分段，会合并为纯文本。模型输出不会直接生成 QQ 提及、客户端操作或外链图片。表情和本地图片仍走原有上传流程。命令提示、管理结果、进度和主动推送保留纯文字，`/a last` 按当前设置重新排版上次的回答。
 
-平台明确拒绝 Markdown 格式或权限时，只给对应气泡补发一次纯文本，沿用原消息 ID、序号和引用。遇到内容审核、限流、超时或送达情况不明时不自动补发。
+平台明确拒绝 Markdown 格式或权限时，只给对应气泡补发一次纯文本，沿用原消息 ID、序号和引用。若仅私聊流式接口不可用，首片未发送时仍可改用常规 Markdown。遇到内容审核、限流、超时或送达情况不明时不自动补发。终端会标注纯文本原因和已识别的 Markdown 拒绝码，不打印正文。
 
 ### 群聊上下文和引用
 

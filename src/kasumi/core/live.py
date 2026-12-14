@@ -23,6 +23,10 @@ _UNSTABLE = re.compile(r"[<\[*`]|https?://", re.I)
 class StreamUnavailable(Exception):
     """The channel explicitly declined the first fragment."""
 
+    def __init__(self, *, markdown_rejected: bool = False):
+        super().__init__()
+        self.markdown_rejected = markdown_rejected
+
 
 class StreamFailure(Exception):
     """Never re-create a model request to retry a channel operation."""
@@ -92,13 +96,19 @@ class LiveReply:
                 self.writer = self.open(replace(self.message, seq=1 + self.job.used))
                 self.job.live = True
             await self.writer.write(text[len(self.prefix) :])
-        except StreamUnavailable:
+        except StreamUnavailable as error:
             if self.prefix:
                 raise StreamFailure from None
             self.writer = None
             self.job.live = False
             self.blocked = True
-            self.markdown = False
+            if error.markdown_rejected:
+                self.markdown = False
+            log.info(
+                "结束流式尝试 %s 改为单次%s回复",
+                self.message.log_id,
+                " Markdown " if self.markdown else "纯文本",
+            )
         except Exception as error:
             log.warning("流式分片未确认 %s", type(error).__name__)
             self.job.delivering = True

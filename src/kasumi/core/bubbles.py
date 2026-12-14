@@ -14,7 +14,7 @@ _INLINE = re.compile(
     + _URL.pattern,
     re.I,
 )
-_FENCE = re.compile(r"(?m)^[ \t]*```[\w.+-]*[ \t]*$")
+_FENCE = re.compile(r"(?m)^[ \t]*```([\w.+-]*)[ \t]*\r?$")
 _CONTROL = re.compile(r"(\[\[split\]\]|\[(?:sticker|image):[^\]\n]*\])")
 _THOUGHT = re.compile(r"<(think|thinking|analysis)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S)
 _STRUCTURED = re.compile(r"(?m)^ {0,3}(?:#{1,2}|[-+*>]|\d+\.)\s|```|\*\*|__|~~|\]\(")
@@ -22,6 +22,39 @@ _OPEN = "（([【《「『“‘"
 _CLOSE = "）)]】》」』”’"
 _END = "？！。!?…"
 _SUFFIX = "\n…（已截断，可请我继续）"
+
+
+class LiteralCode(str):
+    """A single plain-text bubble whose operators must survive rich-text conversion."""
+
+
+def _sections(text: str) -> list[tuple[bool, str]]:
+    """Unwrap Markdown, show plain diagrams as quotes and isolate actual source code."""
+    sections = []
+    prose = []
+    cursor = 0
+    fences = _FENCE.finditer(text)
+    for opening in fences:
+        prose.append(text[cursor : opening.start()])
+        closing = next(fences, None)
+        body = text[opening.end() : closing.start() if closing else len(text)].strip("\r\n")
+        cursor = closing.end() if closing else len(text)
+        language = opening[1].lower()
+        if language in ("md", "markdown"):
+            prose.append(body)
+        elif language in ("text", "txt", "plaintext") and not re.search(r"\*\*|__|~~", body):
+            quoted = _CONTROL.sub(lambda m: m[0].replace("[", "［"), body)
+            prose.append("\n".join("> " + line for line in quoted.splitlines()))
+        else:
+            if prior := "".join(prose).strip():
+                sections.append((False, prior))
+            prose.clear()
+            if body.strip():
+                sections.append((True, body))
+    prose.append(text[cursor:])
+    if tail := "".join(prose).strip():
+        sections.append((False, tail))
+    return sections
 
 
 def has_code(text: str) -> bool:
@@ -155,6 +188,38 @@ def bubbles(
         return []
     size = chat.bubble_chars
     style = style or chat.bubble_style
+    if markdown and has_code(text):
+        sections = _sections(clean_reply(text, markdown=True))
+        if any(code for code, _ in sections):
+            # Keep a short lead-in with a literal example. For a formatted explanation,
+            # only the intervening code needs a text bubble.
+            rich = any(not code and (_STRUCTURED.search(s) or len(s) > 60) for code, s in sections)
+            if rich:
+                mixed: list[Bubble] = []
+                for code, body in sections:
+                    if code:
+                        mixed.extend(LiteralCode(p) for p in _wrap(body, size, "plain"))
+                    else:
+                        mixed.extend(
+                            bubbles(
+                                body,
+                                stickers,
+                                chat,
+                                group=group,
+                                style="plain",
+                                images=images,
+                                prefix=prefix if not mixed else "",
+                                markdown=True,
+                            )
+                        )
+                if len(mixed) <= limit:
+                    return mixed
+            # When separate sends would exceed QQ's reply quota, preserve all the code
+            # and as much prose as fits, without interpreting text inside source files.
+            literal = "\n".join(s if code else clean_reply(s) for code, s in sections)
+            chunks = _fit(list(_wrap(literal, size, "plain", prefix)), size, limit, prefix)
+            return [LiteralCode(chunk) for chunk in chunks if isinstance(chunk, str)]
+        text = "\n".join(s for _, s in sections)
     if has_code(text):
         markdown, style = False, "plain"
     cleaned = clean_reply(text, markdown=markdown)

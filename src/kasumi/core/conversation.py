@@ -180,6 +180,7 @@ def reply_guide(*, group: bool, style: str, markdown: bool) -> str:
     layout = (
         "发送 QQ Markdown 正文。闲聊直接说话，不给每句话套格式。"
         "有重点可用 **加粗**，步骤可用短列表，引用用 >，长回答按需用一二级标题，段落间留空行。"
+        "普通示例用引用，行内术语用「」，只在给出程序代码时使用代码块，不要把答案套进 Markdown 围栏。"
         "不输出 JSON、表格、HTML、图片语法、按钮、提及标签或客户端指令，链接只用可信的 HTTP(S) 地址。"
         if markdown
         else "用适合即时通讯的纯文本。"

@@ -268,6 +268,28 @@ async def test_interrupted_visible_reply_closes_remote_stream_and_is_not_saved(t
         assert "开始合奏" not in app.admin.archive.search(ALICE, "开始合奏")
 
 
+@pytest.mark.parametrize("code", [403, 404])
+async def test_disabled_stream_endpoint_still_allows_regular_markdown(tmp_path, code):
+    async def reject(req, data):
+        return httpx.Response(code, json={"error": "unavailable"})
+
+    async with live(tmp_path, markdown=True, reply=reject) as (
+        app,
+        requests,
+        sent,
+        paused,
+        proceed,
+        control,
+    ):
+        control["tail"] = "\n\n**结尾**"
+        proceed.set()
+        app.submit(Message(ALICE, "q", "排练"))
+        await app.drain()
+        assert len(requests) == 2 and requests[0][0].endswith("/stream_messages")
+        assert requests[1][1]["msg_type"] == 2
+        assert requests[1][1]["markdown"]["content"] == LEAD.rstrip() + "\n\n**结尾**"
+
+
 @pytest.mark.parametrize("code", [403, 404, 500])
 async def test_only_an_explicit_first_piece_refusal_can_fall_back(tmp_path, code):
     async def reject(req, data):

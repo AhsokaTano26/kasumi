@@ -26,6 +26,23 @@ def supported(text: str) -> bool:
     return not _SPECIAL.search(_LINK.sub("", text))
 
 
+def prepare(text: str) -> str | None:
+    """Keep safe rich spans when one literal uses syntax outside QQ's Markdown subset."""
+    text = re.sub(r"(?m)^( {0,3})#{3,6} +", r"\1## ", text)
+    if supported(text):
+        return text
+    if "```" in text or re.search(r"!\s*\[|<\s*(?:@|qqbot-)", text, re.I):
+        return None
+    # Do not decode arbitrary entities into QQ mentions, image tags or link syntax.
+    text = text.replace("&amp;", "&").replace("&quot;", '"').replace("&apos;", "'")
+    text = re.sub(r"`([^`\n]+)`", r"「\1」", text).replace("`", "｀")
+    text = re.sub(r"<(https?://[^\s<>]+)>", r"\1", text, flags=re.I)
+    text = text.replace("<", "＜")
+    # Only normalize literal labels. Leave link syntax for the URL validator.
+    text = re.sub(r"\[([^\[\]\n]{1,100})\](?!\s*[(\[:])", r"［\1］", text)
+    return text if supported(text) else None
+
+
 def fallback(text: str) -> str:
     """Keep a readable answer if the platform declines the rich format."""
     text = plain_text(text)
@@ -38,5 +55,5 @@ def fallback(text: str) -> str:
         flags=re.I,
     )
     text = _LINK.sub(r"\1 (\2)", text)
-    text = re.sub(r"(?m)^ {0,3}#{1,2} +", "", text)
+    text = re.sub(r"(?m)^ {0,3}(?:#{1,6} +|> ?)", "", text)
     return re.sub(r"(\*\*|__|~~|`)([^\n]+?)\1", r"\2", text).strip()

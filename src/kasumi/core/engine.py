@@ -192,8 +192,8 @@ class Engine:
         # Operational replies are plain text, never interpreted as model markup.
         await self.channel.send(replace(message, markdown=False), [text])
 
-    def _chat_reply(self, message: Message, text: str = "") -> Message:
-        rich = self.config.qq.markdown and message.peer.bot != "terminal" and not has_code(text)
+    def _chat_reply(self, message: Message) -> Message:
+        rich = self.config.qq.markdown and message.peer.bot != "terminal"
         return replace(message, markdown=rich)
 
     def _style(self, peer: Peer) -> str:
@@ -203,7 +203,7 @@ class Engine:
         )
 
     async def _repeat(self, message: Message, answer: str) -> None:
-        message = self._chat_reply(message, answer)
+        message = self._chat_reply(message)
         context = await asyncio.to_thread(
             persona, self.config.home, message.peer, self.config.access
         )
@@ -773,7 +773,7 @@ class Engine:
             deliver = False
         job.enter("发送回复" if deliver else "保存回答")
         answer = clean_reply(reply.answer, markdown=live.markdown or has_code(reply.answer))
-        rich = live.markdown and not has_code(answer)
+        rich = live.markdown
         reference = None
         if message.reference == "" or "[noquote]" in answer:
             reference = ""

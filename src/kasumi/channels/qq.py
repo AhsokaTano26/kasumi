@@ -22,6 +22,7 @@ from kasumi.channels.elements import decode as decode
 from kasumi.channels.inline import plain_text
 from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
+from kasumi.core.bubbles import LiteralCode
 from kasumi.core.conversation import Attachment, Bubble, Message, Peer, Receipt
 from kasumi.core.live import StreamUnavailable
 from kasumi.core.local_images import LocalImage
@@ -52,6 +53,10 @@ class PushDenied(QQError):
 class MarkdownRejected(QQError):
     """QQ explicitly rejected the Markdown format or permission."""
 
+    def __init__(self, code: str):
+        super().__init__("QQ 未接受 Markdown 消息")
+        self.code = code
+
 
 # Only explicit Markdown format/permission errors. Never retry moderation,
 # quota, duplicate IDs or ambiguous delivery as a different message.
@@ -76,7 +81,7 @@ def _check(response: httpx.Response, *, rich: bool = False) -> dict:
         and codes
         and set(codes) <= _MARKDOWN_ERRORS
     ):
-        raise MarkdownRejected("QQ 未接受 Markdown 消息")
+        raise MarkdownRejected(codes[0])
     if not response.is_success:
         raise QQHTTPError(response.status_code, service_error=bool(codes))
     if not isinstance(body, dict):
@@ -301,8 +306,8 @@ class QQClient(AbstractAsyncContextManager):
         label = f"{log_id} {'群聊' if peer.group else '私聊'} {kind} {mode}"
         try:
             result = await self._request(path, data, guard=guard)
-        except MarkdownRejected:
-            log.warning("QQ 未接受 Markdown %s", label)
+        except MarkdownRejected as exc:
+            log.warning("QQ 未接受 Markdown %s 错误码=%s", label, exc.code)
             raise
         except (QQError, httpx.HTTPError, OSError) as exc:
             reason = f"HTTP {exc.status}" if isinstance(exc, QQHTTPError) else type(exc).__name__
@@ -405,8 +410,16 @@ class QQClient(AbstractAsyncContextManager):
                     )
                 else:
                     data.update(msg_type=7, media={"file_info": info})
-            elif message.markdown and self.config.markdown and markdown.supported(part):
-                data.update(msg_type=2, markdown={"content": part})
+            elif isinstance(part, LiteralCode):
+                log.info("使用纯文本 %s seq=%d 保留代码原文", message.log_id, seq)
+                data.update(msg_type=0, content=plain_text(part))
+            elif message.markdown and self.config.markdown:
+                content = markdown.prepare(part)
+                if content is not None:
+                    data.update(msg_type=2, markdown={"content": content})
+                else:
+                    log.info("改发纯文本 %s seq=%d 不支持的 Markdown 标记", message.log_id, seq)
+                    data.update(msg_type=0, content=markdown.fallback(part))
             else:
                 data.update(
                     msg_type=0,
@@ -416,6 +429,7 @@ class QQClient(AbstractAsyncContextManager):
                 result = await self._post_message(peer, data, log_id=message.log_id)
             except MarkdownRejected:
                 body = data.pop("markdown")["content"]
+                log.info("改发纯文本 %s seq=%d QQ 拒绝 Markdown", message.log_id, seq)
                 data.update(msg_type=0, content=markdown.fallback(body))
                 result = await self._post_message(peer, data, log_id=message.log_id)
             body = data.get("markdown", data).get(
@@ -542,10 +556,9 @@ class QQStream:
     async def write(self, delta: str, *, final: bool = False) -> Receipt | None:
         rich = self.message.markdown and self.api.config.markdown
         delta = plain_text(delta)
-        if rich and not markdown.supported(delta):
-            # Acknowledged Markdown streams cannot switch types. Render late
-            # control syntax as literal text without lengthening the fragment.
-            delta = delta.translate(str.maketrans("<[]&", "＜［］＆"))
+        if rich:
+            # Acknowledged Markdown streams cannot switch types.
+            delta = markdown.prepare(delta) or delta.translate(str.maketrans("<[]&`", "＜［］＆｀"))
         if self.closed or (self.remaining is not None and len(delta) > self.remaining):
             raise QQError("流式消息已结束或长度超限")
         data = {
@@ -567,7 +580,7 @@ class QQStream:
             result = await self.api._post_message(peer, data, log_id=self.message.log_id)
         except MarkdownRejected:
             if not self.index:
-                raise StreamUnavailable from None
+                raise StreamUnavailable(markdown_rejected=True) from None
             raise
         except QQHTTPError as error:
             if not self.index and not error.service_error and error.status in {403, 404}:

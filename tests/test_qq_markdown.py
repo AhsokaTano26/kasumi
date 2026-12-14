@@ -208,3 +208,77 @@ async def test_multibubble_code_is_literal_and_repeat_keeps_the_original_text(tm
             assert all(body["msg_type"] == 0 for body in parts)
             visible = "\n".join(body["content"] for body in parts)
             assert visible.count("2 ** 3, 2 ** 4") == 6 and "```" not in visible
+
+
+async def test_long_rich_answer_with_text_diagrams_keeps_markdown_for_all_bubbles(tmp_path):
+    from test_engine import GROUP
+    from test_management import server
+
+    text = (
+        "# 示例\n\n**第一段**\n"
+        + "段落" * 260
+        + "\n```text\nA -> B\nB -> C\n```\n\n## 第二段\n\n"
+        + "```text\nA -> C\n```\n\n最后看 `value` 和 [1]，当 x < 5 时取 **小值**。"
+        + "最后" * 270
+    )
+    async with server(tmp_path) as (_, calls, app, _, _):
+        app.config.chat.bubble_delay_ms = 0
+        app.config.chat.bubble_chars = 500
+        app.submit(Message(GROUP, "initial", text))
+        await app.drain()
+        app.submit(Message(GROUP, "again", "/a last"))
+        await app.drain()
+    for mid in ("initial", "again"):
+        sent = [b for _, _, b in calls if b and b.get("msg_id") == mid]
+        assert len(sent) >= 3 and all(b["msg_type"] == 2 for b in sent)
+        visible = "".join(b["markdown"]["content"] for b in sent)
+        assert "**小值**" in visible and "**第一段**" in visible
+        assert "> A -> B" in visible and "> A -> C" in visible
+        assert "`" not in visible and "value" in visible and "＜ 5" in visible
+
+
+async def test_program_code_is_literal_but_surrounding_rich_text_is_markdown(tmp_path):
+    from test_engine import GROUP
+    from test_management import server
+
+    text = "**计算方法**\n```python\nprint(2 ** 3, 2 ** 4)\n```\n\n## 结果\n8 和 16"
+    async with server(tmp_path) as (_, calls, app, _, _):
+        app.config.chat.bubble_delay_ms = 0
+        app.submit(Message(GROUP, "mixed", text))
+        await app.drain()
+    parts = [b for _, _, b in calls if b and b.get("msg_id") == "mixed"]
+    assert [b["msg_type"] for b in parts] == [2, 0, 2]
+    assert "**计算方法**" in parts[0]["markdown"]["content"]
+    assert parts[1]["content"] == "print(2 ** 3, 2 ** 4)"
+    assert parts[2]["markdown"]["content"].startswith("## 结果")
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "**步骤**\n先用 `uv run kasumi`，再看 [INFO] 的输出",
+        "**第一条** [1] 看这里 [原文](https://example.org/abc)",
+        "**限定范围** x < 2 &amp; y > 0",
+        "### 今日安排\n\n- 第一步\n- 第二步",
+        "参考 <https://example.org/abc> 和 **重点**",
+    ],
+)
+async def test_convert_routine_formatting_instead_of_disabling_the_entire_bubble(example):
+    msg = Message(Peer("123", "a"), "m", "q", markdown=True)
+    async with client() as (api, calls, _):
+        await api.send(msg, [example])
+        assert calls[0][1]["msg_type"] == 2
+        body = calls[0][1]["markdown"]["content"]
+        assert "`" not in body and "###" not in body
+        if "原文" in example:
+            assert "[原文](https://example.org/abc)" in body
+
+
+async def test_downgrade_logs_reason_only_and_strips_residual_formatting(caplog):
+    msg = Message(Peer("123", "a"), "m", "q", markdown=True, log_id="#8")
+    async with client(httpx.Response(400, json={"code": 40034124})) as (api, calls, _):
+        await api.send(msg, ["## 私密标题\n\n> **仅供参考**\n\n- `示例`"])
+        assert [b["msg_type"] for _, b in calls] == [2, 0]
+        text = calls[-1][1]["content"]
+        assert "仅供参考" in text and not any(s in text for s in ("**", "##", "`", "> "))
+    assert "40034124" in caplog.text and "#8" in caplog.text and "私密标题" not in caplog.text
