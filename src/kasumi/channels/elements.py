@@ -235,8 +235,10 @@ def decode(
     gid = data.get("group_openid") if group else None
     if group and (not isinstance(gid, str) or not gid):
         return None
-    full = kind == "GROUP_MESSAGE_CREATE"
-    if full and gid not in full_groups:
+    # Full delivery includes direct mentions. Only ambient messages require opt-in.
+    names = mentions(_items(data.get("mentions"))) if group else {}
+    addressed = kind != "GROUP_MESSAGE_CREATE" or "" in names.values()
+    if not addressed and gid not in full_groups:
         return None
     user = author.get("member_openid" if group else "user_openid") or author.get("id")
     msg_id, content = data.get("id"), data.get("content", "")
@@ -253,9 +255,6 @@ def decode(
         peer = Peer(app_id, user, gid)
     except ValueError:
         return None
-    names = mentions(_items(data.get("mentions"))) if group else {}
-    self_mention = "" in names.values()
-    addressed = not full or self_mention
     content = render(content, names)
     auxiliary = data.get("message_type") in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
     imgs, quote, pdf, files, embedded, assets = _extract(data, auxiliary, names)

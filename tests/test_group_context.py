@@ -84,8 +84,9 @@ def test_platform_full_messages_are_opt_in_and_unaddressed_events_are_passive():
     frame["d"].update(
         mentions=[{"is_you": True, "member_openid": "bot"}], content="<@bot> /a status"
     )
-    msg = decode("1", frame, full_groups=["room"])
-    assert not msg.ambient and msg.text == "/a status"
+    for groups in ([], ["other"], ["room"]):
+        msg = decode("1", frame, full_groups=groups)
+        assert msg and not msg.ambient and msg.text == "/a status"
 
 
 def test_quoted_chain_and_card_keep_authors_and_do_not_become_commands():

@@ -340,6 +340,7 @@ def test_bare_group_mention_can_be_distinguished_from_an_unusable_attachment():
     frame["d"]["mentions"] = [{"member_openid": "robot", "is_you": True}]
     assert qq.decode("1234", frame).text == "[仅 @ 了你]"
     frame["t"] = "GROUP_MESSAGE_CREATE"
+    assert qq.decode("1234", frame).bare_mention
     assert qq.decode("1234", frame, full_groups=["my_group"]).bare_mention
     frame["t"] = "GROUP_AT_MESSAGE_CREATE"
     frame["d"].update(attachments=[{"content_type": "voice"}])
@@ -347,6 +348,28 @@ def test_bare_group_mention_can_be_distinguished_from_an_unusable_attachment():
     frame["t"] = "C2C_MESSAGE_CREATE"
     frame["d"] = {"id": "hi", "author": {"user_openid": "a"}, "content": "", "message_type": 0}
     assert qq.decode("1234", frame) is None
+
+
+@pytest.mark.parametrize(
+    "mentions",
+    [
+        [],
+        [{"member_openid": "robot", "bot": True, "is_you": False}],
+        [{"member_openid": "robot", "is_you": "true"}],
+        [{"member_openid": "robot", "scope": "all", "is_you": True}],
+        [{"member_openid": "all", "is_you": True}],
+    ],
+)
+def test_full_mode_requires_an_explicit_top_level_self_mention_outside_full_groups(mentions):
+    frame = event()
+    frame["t"] = "GROUP_MESSAGE_CREATE"
+    frame["d"].update(
+        content="<@robot> /a status",
+        mentions=mentions,
+        msg_elements=[{"mentions": [{"member_openid": "robot", "is_you": True}]}],
+    )
+    assert qq.decode("1234", frame) is None
+    assert qq.decode("1234", frame, full_groups=["my_group"]).ambient
 
 
 def test_official_mentions_and_emoji_in_both_body_and_embedded_elements():

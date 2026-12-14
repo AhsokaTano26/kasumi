@@ -121,8 +121,9 @@ def platform():
 
 @pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize("markdown", [False, True])
+@pytest.mark.parametrize("group_event", ["GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"])
 async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
-    platform, monkeypatch, tmp_path, live, markdown
+    platform, monkeypatch, tmp_path, live, markdown, group_event
 ):
     base, calls = platform
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
@@ -153,7 +154,7 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
         }
         group = {
             "op": 0,
-            "t": "GROUP_AT_MESSAGE_CREATE",
+            "t": group_event,
             "s": 4,
             "d": {
                 "author": {"member_openid": "alice"},
@@ -162,6 +163,11 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
                 "id": "group",
             },
         }
+        if group_event == "GROUP_MESSAGE_CREATE":
+            group["d"].update(
+                mentions=[{"member_openid": "bot", "is_you": True, "scope": "single"}],
+                content="<@bot> hi",
+            )
         ping = {**group, "s": 5, "d": {**group["d"], "id": "ping"}}
         del ping["d"]["content"]
         for frame in (

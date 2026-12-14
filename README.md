@@ -240,11 +240,13 @@ audio_ids = []
 
 ### 群聊上下文和引用
 
-默认只响应群 @，不同成员独立持有会话。收到[群 @ 事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html)后，如果只 @ 了香澄，等消息合并窗口结束就会在本地应一声，不调用模型。窗口内又收到同一成员的问题时，只回答问题。没有收到事件、触发限流或只有无法读取的附件时不会自动问候。
+默认只响应直接 @ 香澄的群消息，不同成员独立持有会话。QQ 设为[仅接收群 @](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html)或[接收所有群消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)时都能使用，`full_groups` 可留空。全量模式下，Kasumi 根据本条消息的 `mentions[].is_you` 识别直接 @。@全体成员、手打机器人名字或引用里出现的 @ 都不算直接 @。
+
+如果只 @ 了香澄，等消息合并窗口结束就会在本地应一声，不调用模型。窗口内又收到同一成员的问题时，只回答问题。没有收到事件、触发限流或只有无法读取的附件时不会自动问候。
 
 若需要跨成员接话，在现有 `[chat]` 段填写 `group_context = { "群OpenID" = 12 }`。Kasumi 会在内存中为该群保留近期公开发言和回复，默认有效期 30 分钟，下一轮最多补入 12 条、2000 字符。模型请求成功后才推进读取位置。不会共享私聊笔记、命令参数、附件地址或模型指令。启用前应告知群成员，相关发言会随问题传给模型。
 
-若应用已开通 [QQ 接收所有群消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)，还可在 `[qq]` 设置 `full_groups = ["群OpenID"]`。仅当该群也启用上下文时，普通发言才进入缓存。普通发言不调用模型。回复缓存中可识别的机器人消息时可唤起，`[chat].reply_to_bot = false` 可关闭此行为。群命令仍需 @。
+若要把未 @ 的普通群消息也纳入上下文或归档，需在 QQ 开通全量接收，并在 `[qq]` 设置 `full_groups = ["群OpenID"]`。仅当该群也启用上下文时，普通发言才进入缓存。普通发言不调用模型。回复缓存中可识别的机器人消息时可唤起，`[chat].reply_to_bot = false` 可关闭此行为。群命令仍需 @。
 
 `[qq].quote_replies = true` 会在首个气泡引用当前消息。模型可选择引用原文、本条或不显示引用。原文优先取事件自带内容，也可按 QQ 的消息索引在同一群的共享缓存或同一私聊近期消息中回溯最多三层。私聊回查需要开启对话历史，索引缓存在内存，时限沿用 `group_context_seconds`。转发、分享卡片和语音转写当作背景资料处理。
 
