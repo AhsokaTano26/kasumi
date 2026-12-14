@@ -1,12 +1,14 @@
 import asyncio
+import os
 import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_engine import ALICE, BOB, GROUP, running
 
-from kasumi import cli, service
+from kasumi import cli, notice, service
 from kasumi.channels.elements import decode
 from kasumi.config import Access, load
 from kasumi.core.commands import parse_incoming
@@ -254,6 +256,9 @@ def test_run_reexecutes_after_cleanup_with_original_cli_options_only(tmp_path, m
 
     def run_again(executable, args):
         assert args == [executable, "-m", "kasumi", *argv]
+        message, text = notice.claim(load(Path("private.toml")), os.environ[notice.RESUME_ENV])
+        assert message.id == "same" and message.seq == 2 and message.peer == GROUP
+        assert text == "⭐ Kasumi 重启完成，已重新上线！"
         steps.append("reexec")
         raise SystemExit(0)
 

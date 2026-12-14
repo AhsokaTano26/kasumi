@@ -15,6 +15,7 @@ from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kasumi import notice
 from kasumi.config import ConfigError, Settings
 
 if os.name == "posix":
@@ -36,6 +37,7 @@ class Restart:
         self.stop = stop
         self.pending = False
         self.requested = False
+        self.ticket: notice.Ticket | None = None
 
     async def request(self, channel: "Channel", message: "Message"):
         if self.pending or self.requested:
@@ -46,12 +48,14 @@ class Restart:
                 log.warning("重启前检查未通过 %s，保留当前进程", message.log_id)
                 await channel.send(message, ["重启前检查没通过，我会先保持在线。"])
                 return
+            ticket = notice.Ticket.from_message(message)
             receipts = await channel.send(
                 message, ["收到！我把手头的消息处理完就重启，稍等一下哦。"]
             )
             if not receipts or not receipts[0].id:
                 log.warning("未收到重启提示的 QQ 回执 %s，保留当前进程", message.log_id)
                 return
+            self.ticket = ticket
             self.requested = True
             log.info("已确认重启请求 %s，开始收尾", message.log_id)
             self.stop()
@@ -215,6 +219,9 @@ class Health:
 
     async def watch(self, app: "Engine", gateway: "Gateway", *, parent: asyncio.Task | None = None):
         stop = app.config.home / "background" / f"{self.launch}.stop"
+        resume = self.instance if self.launch else os.environ.pop(notice.RESUME_ENV, "")
+        if not re.fullmatch("[a-f0-9]{32}", resume):
+            resume = ""
         while True:
             workers = app.workers
             pollers = [workers.poller, app.admin.monitor if app.admin else None]
@@ -238,18 +245,24 @@ class Health:
                 raise
             except OSError:
                 log.warning("更新健康记录失败")
-            if not self.launch or parent is None:
+            if (not self.launch and not resume) or parent is None:
                 await asyncio.sleep(HEARTBEAT_SECONDS)
                 continue
             # A deployment never signals a PID from a file. Only the matching
             # background process honours the request, including after a QQ restart.
             for _ in range(max(1, int(HEARTBEAT_SECONDS / CONTROL_INTERVAL))):
                 await asyncio.sleep(CONTROL_INTERVAL)
-                if stop.is_file():
+                if self.launch and stop.is_file():
                     parent.cancel()
                     return
                 if gateway.ready != (state == "ready"):
                     break
+                if resume and state == "ready":
+                    if item := notice.claim(app.config, resume):
+                        app._spawn(notice.deliver(app.channel, *item))
+                    if not self.launch:
+                        resume = ""
+                        break
 
 
 async def serve(app: "Engine", gateway: "Gateway", *, health: Health | None = None):

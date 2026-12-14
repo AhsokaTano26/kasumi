@@ -6,11 +6,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import uuid
 from contextlib import closing, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import get_args
 
+from kasumi import notice
 from kasumi.config import ConfigError, LogLevel, Settings, initialize, load
 from kasumi.core import stickers
 from kasumi.core.background import deadline
@@ -87,7 +89,12 @@ def check_restart(settings: Settings, config: Path | None, peer: Peer) -> bool:
 
 
 async def run(
-    settings: Settings, *, terminal: bool, prompt: str | None, config: Path | None = None
+    settings: Settings,
+    *,
+    terminal: bool,
+    prompt: str | None,
+    config: Path | None = None,
+    restart_key: str = "",
 ) -> int:
     from kasumi.channels.gateway import Gateway
     from kasumi.channels.qq import QQClient
@@ -144,6 +151,13 @@ async def run(
                     except asyncio.CancelledError:
                         if not (task and task.cancelling() == 1 and engine.restart.requested):
                             raise
+                        if restart_key and engine.restart.ticket:
+                            try:
+                                notice.publish(
+                                    settings, restart_key, engine.restart.ticket, "ready"
+                                )
+                            except OSError:
+                                logging.getLogger(__name__).warning("无法保存重启回执")
                         return RESTART
                     finally:
                         if task and sys.platform != "win32":
@@ -304,18 +318,25 @@ def main() -> int:
             from kasumi.daemon import execute
 
             return execute(settings, args)
+        restart_key = uuid.uuid4().hex
         result = asyncio.run(
             run(
                 settings,
                 terminal=terminal,
                 prompt=getattr(args, "prompt", None),
                 config=args.config,
+                restart_key=restart_key,
             )
         )
         if result == RESTART:
             # All HTTP clients, the database and the old gateway lock are closed.
             # Only replay the local process arguments. No QQ text is executable.
-            os.execv(sys.executable, [sys.executable, "-m", "kasumi", *sys.argv[1:]])
+            os.environ[notice.RESUME_ENV] = restart_key
+            try:
+                os.execv(sys.executable, [sys.executable, "-m", "kasumi", *sys.argv[1:]])
+            finally:
+                os.environ.pop(notice.RESUME_ENV, None)
+                notice.path_for(settings, restart_key).unlink(missing_ok=True)
         return result
     except ConfigError as exc:
         print(f"Kasumi: {exc}", file=sys.stderr)
