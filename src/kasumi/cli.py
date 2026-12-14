@@ -222,10 +222,10 @@ def main() -> int:
     actions.add_parser("init", help="初始化私有目录，保留已有文件")
     serve_qq = actions.add_parser("run", help="连接 QQ WebSocket（默认）")
     background = {
-        "up": "构建当前源码并在后台启动或更新，启动失败自动回滚",
-        "down": "收尾并停止由 up 启动的后台进程",
-        "status": "查看后台版本、日志位置和 QQ 健康状态",
-        "rollback": "切回上一后台版本并检查 QQ 连接",
+        "up": "原子启动或更新，在当前终端显示运行面板，按 Ctrl+C 收尾并停止",
+        "down": "收尾并停止由 up 启动的服务",
+        "status": "查看当前版本、日志位置和 QQ 健康状态",
+        "rollback": "切回上一版本并检查 QQ 连接",
     }
     log_options = [parser, serve_qq]
     for name, description in background.items():
@@ -238,6 +238,10 @@ def main() -> int:
             )
         if name in ("up", "rollback"):
             log_options.append(action)
+        if name == "up":
+            action.add_argument(
+                "--detach", "-d", action="store_true", help="在后台运行，关闭终端后继续在线"
+            )
     chat = actions.add_parser("chat", help="仅在终端对话，不连接 QQ")
     chat.add_argument("prompt", nargs="?", help="单次提问，留空进入交互模式")
     for command in (*log_options, chat):

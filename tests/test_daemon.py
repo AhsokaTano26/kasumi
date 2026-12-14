@@ -1,16 +1,18 @@
 """Exercise the detached process boundary with temporary homes and no network."""
 
 import os
+import signal
 import stat
 import sys
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from test_cli import cli
 
 from kasumi import cli as kasumi_cli
-from kasumi import daemon, service
+from kasumi import daemon, dashboard, service
 from kasumi.config import load
 from kasumi.core.conversation import Peer
 from kasumi.core.sessions import Store
@@ -103,8 +105,10 @@ def test_cli_refuses_to_take_over_manual_gateway_before_build_or_backup(tmp_path
 
 
 def test_cli_status_and_check_do_not_create_a_service_or_mutate_links(tmp_path):
-    assert cli(tmp_path, "up", "--help").returncode == 0
+    help_text = cli(tmp_path, "up", "--help")
+    assert help_text.returncode == 0 and "--detach" in help_text.stdout
     assert cli(tmp_path, "--check", "up", env=ENV).returncode == 0
+    assert cli(tmp_path, "--check", "up", "--detach", env=ENV).returncode == 0
     result = cli(tmp_path, "--check", "up", "--log-level", "debug", env=ENV)
     assert result.returncode == 0 and "日志等级 DEBUG" in result.stdout
     result = cli(tmp_path, "status", env=ENV)
@@ -113,6 +117,78 @@ def test_cli_status_and_check_do_not_create_a_service_or_mutate_links(tmp_path):
     assert not (tmp_path / "state").exists()
     assert cli(tmp_path, "up", "--timeout", "0", env=ENV).returncode == 2
     assert cli(tmp_path, "up").returncode == 2
+
+
+def action(host, *, detach=False):
+    return SimpleNamespace(action="up", timeout=5, config=host.config, detach=detach)
+
+
+@pytest.mark.parametrize("interrupt", [signal.SIGINT, signal.SIGHUP, signal.SIGTERM])
+def test_up_lives_with_terminal_and_shuts_down_before_return(
+    deployment, monkeypatch, interrupt, capsys
+):
+    manager, host = deployment
+    monkeypatch.setattr(daemon, "release_name", lambda: "one")
+    monkeypatch.setattr(Manager, "build", lambda *args: None)
+    original = signal.getsignal(interrupt)
+    seen = []
+
+    def draw(self, data, current, previous, phase):
+        if phase is None and data.get("status") == "ready":
+            assert current == "one" and host.running()
+            assert service.active_id(host.root / "panel.lock")
+            assert service.active_id(host.root / "release.lock") is None
+            seen.append(phase)
+            signal.getsignal(interrupt)(interrupt, None)
+
+    monkeypatch.setattr(dashboard.Screen, "draw", draw)
+    assert daemon.execute(host.settings, action(host)) == 0
+    assert seen == [None] and signal.getsignal(interrupt) == original
+    assert not host.running() and not host.health.active_instance()
+    assert service.active_id(host.root / "panel.lock") is None
+    assert "已停止" in capsys.readouterr().out
+
+
+def test_detach_remains_an_explicit_opt_in_and_competing_panels_are_rejected(
+    deployment, monkeypatch
+):
+    manager, host = deployment
+    monkeypatch.setattr(daemon, "release_name", lambda: "one")
+    monkeypatch.setattr(Manager, "build", lambda *args: None)
+    assert daemon.execute(host.settings, action(host, detach=True)) == 0
+    old = host.running()
+    assert old and not service.active_id(host.root / "panel.lock")
+    with service.instance_lock(host.root / "panel.lock"):
+        for detach in (True, False):
+            assert daemon.execute(host.settings, action(host, detach=detach)) == 1
+    assert host.running() == old and host.health.check()[0] == 0
+
+
+def test_failed_foreground_activation_preserves_preexisting_detached_worker(
+    deployment, monkeypatch
+):
+    manager, host = deployment
+    with manager.locked():
+        manager.activate("one")
+    monkeypatch.setattr(daemon, "release_name", lambda: "exit")
+    monkeypatch.setattr(Manager, "build", lambda *args: None)
+    assert daemon.execute(host.settings, action(host)) == 1
+    time.sleep(0.5)
+    assert host.running() and host.health.check()[0] == 0
+    assert manager.link("current").name == "one"
+
+
+def test_panel_loss_ends_worker_and_prevents_upgrade_from_reviving_it(deployment):
+    manager, host = deployment
+    with service.instance_lock(host.root / "panel.lock") as (token, _):
+        host.panel = token
+        with manager.locked():
+            manager.activate("one")
+    assert host.process.wait(timeout=5) == 0
+    assert not host.running() and not host.health.active_instance()
+    with pytest.raises(Failure, match="面板"):
+        host.start(manager.version("two"))
+    assert not host.running()
 
 
 def test_real_process_survives_controller_exit_switches_and_rolls_back(deployment, tmp_path):

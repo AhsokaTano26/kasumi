@@ -12,7 +12,7 @@ from kasumi import notice, source
 from kasumi.config import ConfigError, load
 from kasumi.daemon import Daemon
 from kasumi.release import Failure, Manager, release_name
-from kasumi.service import LAUNCH_ENV
+from kasumi.service import LAUNCH_ENV, PANEL_ENV
 
 
 class Request(BaseModel):
@@ -59,6 +59,7 @@ def apply(host: Daemon, launch: str, instance: str, version: Path, ticket: notic
     manager = Manager(host.settings.home.resolve(), host, directory="background")
 
     def verify():
+        host.check_panel()
         current = load(host.config)
         if (
             not launch
@@ -103,6 +104,7 @@ def main() -> int:
             raise Failure("重启请求已过期。")
         config = Path(request.config) if request.config else None
         host = Daemon(load(config), config, 120)
+        host.panel = os.environ.pop(PANEL_ENV, "")
         apply(host, launch, request.instance, Path(sys.prefix).resolve(), request.ticket)
         return 0
     except Failure as exc:

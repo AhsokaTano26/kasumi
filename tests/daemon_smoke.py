@@ -2,12 +2,19 @@
 
 import json
 import os
+import pty
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+from kasumi.service import active_id
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,6 +78,8 @@ def verify(tmp: Path):
 
     def invoke(action, status=0):
         cmd = ["uv", "run", "--locked", "kasumi", "--config", config.name, action]
+        if action == "up":
+            cmd.append("--detach")
         result = subprocess.run(
             cmd, cwd=source, env=env, text=True, capture_output=True, timeout=75
         )
@@ -78,8 +87,8 @@ def verify(tmp: Path):
         assert result.returncode == status, result.stderr
         return result
 
-    def update(version):
-        gateway.write_text(original + "\nVERSION = " + repr(version) + "\n" + STUB)
+    def update(version, target=gateway):
+        target.write_text(original + "\nVERSION = " + repr(version) + "\n" + STUB)
 
     def state():
         return json.loads((home / "state/qq-123.json").read_text())
@@ -89,7 +98,9 @@ def verify(tmp: Path):
 
     def request(mid, expected, after):
         before = state()
-        (source / "restart").write_text(mid)
+        temp = source / ".trigger"
+        temp.write_text(mid)
+        temp.replace(source / "restart")
         until = time.monotonic() + 60
         path = source / "ack"
         while time.monotonic() < until:
@@ -108,6 +119,85 @@ def verify(tmp: Path):
                 return
             time.sleep(0.1)
         raise AssertionError((links / "kasumi.log").read_text()[-2000:])
+
+    def git(folder, *args):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Kasumi Offline",
+                "-c",
+                "user.email=offline@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            cwd=folder,
+            env=env | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+            check=True,
+            capture_output=True,
+        )
+
+    @contextmanager
+    def terminal():
+        master, slave = pty.openpty()
+        termios.tcsetwinsize(slave, (24, 80))
+        output = bytearray()
+
+        def drain():
+            try:
+                while data := os.read(master, 8192):
+                    output.extend(data)
+            except OSError:
+                pass  # Linux reports EIO once the last terminal writer exits.
+
+        proc = subprocess.Popen(
+            ["uv", "run", "--locked", "kasumi", "--config", config.name, "up"],
+            cwd=source,
+            env=env | {"TERM": "xterm-256color"},
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+        )
+        os.close(slave)
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        try:
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise AssertionError(output.decode(errors="replace")[-1200:])
+                if (
+                    active_id(links / "panel.lock")
+                    and active_id(links / "release.lock") is None
+                    and "在线".encode() in output
+                ):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(output.decode(errors="replace")[-1200:])
+            assert b"Ctrl+C" in output and b"QQ WebSocket" in output and b"\x1b[?25l" in output
+            assert b"offline-only" not in output and b"group1" not in output
+            yield proc, output
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGINT)
+                proc.wait(timeout=25)
+            reader.join(timeout=2)
+            os.close(master)
+
+    def stopped():
+        deadline = time.monotonic() + 8
+        paths = [links / name for name in ("worker.lock", "panel.lock", "release.lock")]
+        paths.append(home / "state/qq-123.lock")
+        while time.monotonic() < deadline:
+            if all(active_id(path) is None for path in paths):
+                return
+            time.sleep(0.1)
+        raise AssertionError("Leaked a dashboard, worker or upgrade lock")
 
     try:
         update("one")
@@ -135,6 +225,35 @@ def verify(tmp: Path):
         assert not list((home / "state").glob(".restart-*.json"))
         assert "offline-only" not in (links / "kasumi.log").read_text()
         print("Verified isolated builds, owner restart, update, automatic and manual rollback")
+        update("panel")
+        (source / ".gitignore").write_text(
+            ".venv/\n__pycache__/\n.env\noverride.toml\nack\nrestart\nstarted\n"
+        )
+        git(source, "init", "-q", "-b", "main")
+        git(source, "add", "src", "pyproject.toml", "uv.lock", "README.md", "LICENSE", ".gitignore")
+        git(source, "commit", "-qm", "panel")
+        origin = tmp / "local remote"
+        git(tmp, "clone", "-q", "--no-hardlinks", str(source), str(origin))
+        git(source, "remote", "add", "origin", str(origin))
+        git(source, "fetch", "-q", "origin")
+        git(source, "branch", "--set-upstream-to=origin/main", "main")
+        with terminal() as (panel, output):
+            owner = active_id(links / "panel.lock")
+            assert started()[-1] == "panel"
+            update("remote", origin / gateway.relative_to(source))
+            git(origin, "commit", "-qam", "fast forward")
+            request("fast-forward", success, "remote")
+            assert active_id(links / "panel.lock") == owner and panel.poll() is None
+            assert "VERSION = " + repr("remote") in gateway.read_text()
+            assert "已快进到远端版本" in (links / "kasumi.log").read_text()
+        assert b"\x1b[?25h" in output and b"\x1b[?1049l" in output
+        stopped()
+        print("Verified foreground PTY, local Git fast-forward and Ctrl+C after handoff")
+        with terminal() as (panel, _):
+            os.killpg(panel.pid, signal.SIGKILL)
+            panel.wait(timeout=10)
+        stopped()
+        print("Verified worker exits on abrupt loss of terminal process")
     finally:
         if (links / "worker.lock").is_file():
             invoke("down")

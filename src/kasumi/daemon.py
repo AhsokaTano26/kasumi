@@ -1,17 +1,21 @@
-"""One-shot release controller. Only the detached QQ process stays resident."""
+"""Manage isolated QQ releases, either attached to the terminal or detached."""
 
+import io
 import os
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
 from kasumi.config import Settings
+from kasumi.dashboard import Screen
 from kasumi.release import Failure, Manager, release_name
-from kasumi.service import LAUNCH_ENV, Health, active_id, backup, instance_lock
+from kasumi.service import LAUNCH_ENV, PANEL_ENV, Health, active_id, backup, instance_lock
 
 STABILITY_SECONDS = 6
 POLL_SECONDS = 0.25
@@ -32,6 +36,12 @@ class Daemon:
         self.process: subprocess.Popen | None = None
         self.launch = ""
         self.verified = False
+        self.panel = ""
+        self.attach_version = ""
+
+    def check_panel(self):
+        if self.panel and active_id(self.root / "panel.lock") != self.panel:
+            raise Failure("前台面板已退出，取消启动。")
 
     def running(self) -> str | None:
         if self.root.is_symlink():
@@ -57,12 +67,16 @@ class Daemon:
     def env(self, version: Path) -> dict[str, str]:
         # Use the source command's cwd and .env, never its editable Python installation.
         env = os.environ.copy()
-        for key in ("PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT", LAUNCH_ENV):
+        for key in ("PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT", LAUNCH_ENV, PANEL_ENV):
             env.pop(key, None)
         env.update(
             VIRTUAL_ENV=str(version), PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1"
         )
-        env["PATH"] = str(version / "bin") + os.pathsep + env.get("PATH", os.defpath)
+        releases = str(self.root / "releases") + os.sep
+        search = env.get("PATH", os.defpath).split(os.pathsep)
+        env["PATH"] = os.pathsep.join(
+            [str(version / "bin"), *(p for p in search if not p.startswith(releases))]
+        )
         if self.level:
             env["KASUMI_LOG_LEVEL"] = self.level
         return env
@@ -109,6 +123,7 @@ class Daemon:
         print("正在等待当前版本的任务完成", version.name, flush=True)
         until = time.monotonic() + self.seconds
         while time.monotonic() < until:
+            self.check_panel()
             result, _ = self.health.check(idle=True, launch=launch)
             if result == 0 or (allow_offline and result == 1):
                 return
@@ -131,12 +146,18 @@ class Daemon:
     def start(self, version: Path):
         if self.guard():
             raise Failure("旧进程尚未退出。")
+        env = self.env(version)
+        # A failed first attachment must restore the existing detached service
+        # without tying it to the terminal that failed to update it.
+        if self.panel and (not self.attach_version or self.attach_version == version.name):
+            self.check_panel()
+            env[PANEL_ENV] = self.panel
         with self._open_log() as stream, instance_lock(self.lock) as (launch, fd):
             # The gateway retains this descriptor after the controller exits and
             # across a requested exec. A stale PID is never used to stop a process.
             self.process = subprocess.Popen(
                 self.argv(version, "run"),
-                env={**self.env(version), LAUNCH_ENV: launch},
+                env={**env, LAUNCH_ENV: launch},
                 pass_fds=(fd,),
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
@@ -153,6 +174,7 @@ class Daemon:
         instance = None
         first_heartbeat = None
         while True:
+            self.check_panel()
             if self.process.poll() is not None or self.running() != self.launch:
                 raise Failure("新进程提前退出。")
             status, _ = self.health.check(launch=self.launch)
@@ -218,6 +240,83 @@ class Daemon:
         pass
 
 
+class Foreground:
+    def __init__(self, host: Daemon, manager: Manager):
+        self.host, self.manager = host, manager
+        self.screen = Screen(sys.stdout)
+        self.attached = False
+
+    def draw(self, phase: str | None):
+        launch = self.host.running()
+        current = self.manager.link("current")
+        previous = self.manager.link("previous")
+        self.screen.draw(
+            self.host.health.snapshot(launch) if launch else {},
+            current.name if current else "",
+            previous.name if previous else "",
+            phase,
+        )
+
+    @contextmanager
+    def lifetime(self):
+        def interrupt(signum, frame):
+            raise KeyboardInterrupt
+
+        with (
+            instance_lock(self.host.root / "panel.lock") as (token, fd),
+            ExitStack() as signals,
+            self.screen,
+        ):
+            self.host.panel = token
+            self.manager.progress = self.draw
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signals.callback(signal.signal, sig, signal.signal(sig, interrupt))
+            try:
+                yield
+            except KeyboardInterrupt:
+                if not self.attached:
+                    raise
+            finally:
+                self.manager.progress = None
+                if self.attached:
+                    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                        signal.signal(sig, signal.SIG_IGN)
+                    self.shutdown(fd)
+        if self.attached:
+            print("Kasumi 已停止。", flush=True)
+
+    def shutdown(self, fd: int):
+        # Invalidate the lifetime token while keeping the lock exclusive. Workers
+        # and any in-flight upgrade immediately see that this terminal is closing.
+        os.ftruncate(fd, 0)
+        try:
+            self.draw("stop")
+        except (OSError, Failure):
+            pass
+        until = time.monotonic() + max(
+            self.host.seconds, self.host.settings.service.shutdown_seconds + 10
+        )
+        while active_id(self.host.root / "release.lock") is not None:
+            if time.monotonic() >= until:
+                raise Failure("仍在等待当前发布任务退出，请检查服务日志。")
+            time.sleep(POLL_SECONDS)
+        with self.manager.locked():
+            self.host.stop()
+
+    def follow(self) -> int:
+        while True:
+            if self.host.process is not None:
+                self.host.process.poll()
+            phase = active_id(self.host.root / "release.lock")
+            if phase is None and not self.host.running():
+                # The worker lock is intentionally free mid-upgrade.
+                if active_id(self.host.root / "release.lock") is None:
+                    return 0 if self.host.health.stopped() else 1
+                continue
+            self.draw(phase)
+            time.sleep(POLL_SECONDS)
+
+
 def execute(settings: Settings, args) -> int:
     host = Daemon(settings, args.config, args.timeout, getattr(args, "log_level", None))
     manager = Manager(settings.home.resolve(), host, directory="background")
@@ -237,24 +336,43 @@ def execute(settings: Settings, args) -> int:
             code, detail = host.health.check(launch=launch)
             print(detail)
             return code
-        with manager.locked():
-            launch = host.guard()
-            if args.action == "down":
-                if launch:
-                    host.stop()
-                print("后台服务已停止。" if launch else "后台服务未运行。")
-            elif args.action == "rollback":
-                manager.rollback()
-            else:
-                if not (manager.project / "uv.lock").is_file():
-                    raise Failure(
-                        "启动或更新需要在 Kasumi 源码仓库使用 uv run --locked kasumi up。"
-                    )
-                name = release_name()
-                print("正在构建独立版本", name, flush=True)
-                manager.build(name)
-                manager.activate(name)
-            print("后台日志", host.log)
+        panel = None
+        with ExitStack() as lifetime:
+            with manager.locked():
+                launch = host.guard()
+                owner = active_id(host.root / "panel.lock")
+                if args.action == "down":
+                    manager.phase("stop")
+                    if launch:
+                        host.stop()
+                    print("后台服务已停止。" if launch else "后台服务未运行。")
+                elif args.action == "rollback":
+                    if owner == "":
+                        raise Failure("前台面板正在停止。")
+                    host.panel = owner or ""
+                    manager.rollback()
+                else:
+                    if owner is not None:
+                        raise Failure("已有前台面板，请在原终端按 Ctrl+C 停止，或由主人请求重启。")
+                    if not (manager.project / "uv.lock").is_file():
+                        raise Failure(
+                            "启动或更新需要在 Kasumi 源码仓库使用 uv run --locked kasumi up。"
+                        )
+                    name = release_name()
+                    if not args.detach:
+                        panel = Foreground(host, manager)
+                        lifetime.enter_context(panel.lifetime())
+                        host.attach_version = name
+                    with redirect_stdout(io.StringIO()) if panel else nullcontext():
+                        print("正在构建独立版本", name, flush=True)
+                        manager.build(name)
+                        manager.activate(name)
+                        if panel:
+                            panel.attached = True
+                if not panel:
+                    print("后台日志", host.log)
+            if panel:
+                return panel.follow()
         return 0
     except Failure as exc:
         print(f"Kasumi: {exc}", file=sys.stderr)

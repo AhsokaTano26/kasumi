@@ -104,6 +104,7 @@ def backup(settings: Settings, destination: Path):
 
 
 LAUNCH_ENV = "_KASUMI_LAUNCH_ID"
+PANEL_ENV = "_KASUMI_PANEL_ID"
 HEARTBEAT_SECONDS = 5
 CONTROL_INTERVAL = 0.25
 
@@ -151,6 +152,9 @@ class Health:
         self.instance = ""
         self.stats = metrics.Counters()
         self.launch = os.environ.get(LAUNCH_ENV, "")
+        self.panel = os.environ.get(PANEL_ENV, "") if self.launch else ""
+        if self.panel and not re.fullmatch("[a-f0-9]{32}", self.panel):
+            raise ConfigError("终端面板标识无效。")
         if self.launch and not re.fullmatch("[a-f0-9]{32}", self.launch):
             raise ConfigError("后台服务标识无效。")
 
@@ -215,6 +219,12 @@ class Health:
         except (OSError, KeyError, ValueError):
             return False
 
+    def stopped(self) -> bool:
+        try:
+            return self._read().get("status") == "stopped" and self.active_instance() is None
+        except (OSError, ValueError):
+            return False
+
     def snapshot(self, launch: str | None = None) -> dict:
         """Never render stale records or free-form content from the state directory."""
         try:
@@ -268,7 +278,9 @@ class Health:
         )
 
     async def watch(self, app: "Engine", gateway: "Gateway", *, parent: asyncio.Task | None = None):
-        stop = app.config.home / "background" / f"{self.launch}.stop"
+        root = app.config.home / "background"
+        stop = root / f"{self.launch}.stop"
+        period = min(HEARTBEAT_SECONDS, 1) if self.panel else HEARTBEAT_SECONDS
         resume = self.instance if self.launch else os.environ.pop(notice.RESUME_ENV, "")
         if not re.fullmatch("[a-f0-9]{32}", resume):
             resume = ""
@@ -302,9 +314,13 @@ class Health:
                 continue
             # A deployment never signals a PID from a file. Only the matching
             # background process honours the request, including after a QQ restart.
-            for _ in range(max(1, int(HEARTBEAT_SECONDS / CONTROL_INTERVAL))):
+            for _ in range(max(1, int(period / CONTROL_INTERVAL))):
                 await asyncio.sleep(CONTROL_INTERVAL)
-                if self.launch and stop.is_file():
+                try:
+                    gone = self.panel and active_id(root / "panel.lock") != self.panel
+                except (ConfigError, OSError):
+                    gone = True
+                if self.launch and (gone or stop.is_file()):
                     parent.cancel()
                     return
                 if gateway.ready != (state == "ready"):

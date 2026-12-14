@@ -28,8 +28,6 @@ def _switch_window():
 
     def handle(signum, frame):
         nonlocal cancelled
-        if signum == signal.SIGHUP:
-            return
         if checking:
             raise KeyboardInterrupt
         cancelled = True
@@ -61,6 +59,7 @@ class Manager:
         self.project = project or Path(__file__).resolve().parents[2]
         self.host = host
         self._lock = None
+        self.progress = None
 
     @contextmanager
     def locked(self):
@@ -90,6 +89,11 @@ class Manager:
                 self._lock.flush()
             except OSError:
                 pass  # The display cannot block recovery.
+        if self.progress:
+            try:
+                self.progress(name)
+            except OSError:
+                self.progress = None
 
     def version(self, name: str, *, prepared=True) -> Path:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", name):
@@ -140,6 +144,7 @@ class Manager:
             [
                 "uv",
                 "sync",
+                "--quiet",
                 "--locked",
                 "--no-dev",
                 "--no-editable",
