@@ -51,7 +51,7 @@ class Query:
     match: regex.Pattern | None = None
 
     @classmethod
-    def parse(cls, arg: str, *, fts: bool) -> "Query":
+    def parse(cls, arg: str, *, fts: bool, scope: tuple[str, str, int]) -> "Query":
         op, _, rest = arg.partition(" ")
         result = cls("", [])
         if op in {"files", "recent", "regex"}:
@@ -71,6 +71,11 @@ class Query:
                     raise ValueError("昵称限 1 至 40 字。")
                 result.where += "AND instr(lower(label),lower(?))>0 "
                 result.args.append(value)
+            elif sep and name in ("after", "before") and value.startswith("#"):
+                # A missing, expired or out-of-scope boundary resolves to NULL.
+                operator = ">" if name == "after" else "<"
+                result.where += f"AND (stamp,n){operator}(SELECT stamp,n FROM qq_history WHERE bot=? AND room=? AND stamp>=? AND n=?) "
+                result.args.extend((*scope, positive(value[1:])))
             elif sep and name in ("after", "before"):
                 result.where += "AND stamp>=? " if name == "after" else "AND stamp<? "
                 result.args.append(timestamp(value))

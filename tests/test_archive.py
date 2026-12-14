@@ -441,3 +441,26 @@ async def test_existing_archives_keep_legacy_number_and_file_search(tmp_path):
         assert "旧歌谱" in await send("/a history files 歌谱")
         assert "旧记录" in await send("/a history show 1")
         assert "没有找到" in await send("/a history show idx=unknown")
+
+
+async def test_message_boundaries_use_time_and_sequence_and_never_cross_rooms(tmp_path):
+    import time
+
+    async with server(tmp_path, options(archive_private=True)) as (send, calls, app, gw, admin):
+        stamp = int(time.time()) - 90
+        for i, when in enumerate([1, 2, 1, 1, 4]):
+            admin.archive.record(Message(ALICE, f"m{i}", f"场次{i}", sent_at=stamp + when))
+        admin.archive.record(Message(BOB, "someone", "另一份", sent_at=stamp + 1))
+        middle = number(await send("/a history 场次2"))
+        other = number(await send("/a history 另一份", BOB))
+        later = number(await send("/a history 场次1"))
+        prev = await send("/a history recent before=#" + middle)
+        assert prev.count("场次") == 1 and "场次0" in prev
+        following = await send("/a history order=asc after=#" + middle)
+        assert following.index("场次3") < following.index("场次1") < following.index("场次4")
+        assert "场次2" not in following
+        between = await send(f"/a history after=#{middle} before=#{later}")
+        assert "场次3" in between and between.count("场次") == 1
+        for key in ["before", "after"]:
+            assert "没有找到" in await send(f"/a history {key}=#{other}")
+        assert "场次" not in await send(f"/a history after=#{middle}", BOB)

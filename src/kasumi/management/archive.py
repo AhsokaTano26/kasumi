@@ -275,7 +275,7 @@ class Archive:
                 return self._show(select, scope, row)
             count = radius(option.removeprefix("context=")) if option else 2
             return self.render(self._window(select, scope, row, count))
-        query = Query.parse(arg, fts=self.fts)
+        query = Query.parse(arg, fts=self.fts, scope=scope)
         if key == "files":
             select = "SELECT n,stamp,label," + query.filename_sql + " " + where
         rows = query.rows(self.db.execute(select + query.where, (*scope, *query.args)))

@@ -193,7 +193,7 @@ audio_ids = []
 | --- | --- |
 | `/a history status` | 查看归档数量、保留天数和检索方式 |
 | `/a history 排练 from=用户OpenID after=2026-12-01 before=2027-01-01 page=2` | 按关键词、发言人和本地日期检索，含起始时间，不含截止时间。也可写 `after=2026-12-01T18:00+08:00`。机器人发言用 `from=bot`，昵称片段用 `name=小香` |
-| `/a history recent order=asc limit=5` | 按事件时间正序查看，默认倒序，每页 1 至 10 条 |
+| `/a history recent order=asc limit=5` | 按事件时间正序查看，默认倒序，每页 1 至 10 条。用 `before=#42` 或 `after=#42` 从当前聊天的一条记录向前或向后查，不含该条记录 |
 | `/a history regex 第[一二]场 context=1` | 有限正则检索，限 100 字，禁用花括号、扩展分组和反向引用。正则和普通检索都可用 `context=0` 至 `5` 取前后文。每页连同上下文最多 11 条，相邻命中去重 |
 | `/a history show 编号`、`/a history around 编号` | 查看该条记录和能匹配的引用，或查看前后各两条。可用 `id=消息ID` 或 `idx=引用索引` 替代编号，也可引用原消息后直接发送 `/a history show` |
 | `/a history files 文件名`、`/a read 编号 问题` | 单独检索附件清单，在临时链接仍有效时提问。可用 `/a read name=排练.txt 概括` 精确匹配不含空格的唯一文件名 |
