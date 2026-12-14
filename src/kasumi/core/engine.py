@@ -981,7 +981,8 @@ class Engine:
                 self.store.history(peer.key, job.sid),
                 text.strip(),
                 images,
-                web_search=peer.owner(self.config.access) and self.config.openai.web_search,
+                web_search=peer.can_search(self.config),
+                markdown_citations=message.markdown,
                 pdf=pdf,
                 context=f"[对话背景]\n{background}" if background else "",
                 tools=Toolbox.build(

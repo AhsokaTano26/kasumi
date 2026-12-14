@@ -39,6 +39,7 @@ class ModelLog:
         self.kind, self.model, self.log_id = kind, model, log_id
         self.elapsed = 0.0
         self.rounds: list[dict[str, int]] = []
+        self.search_calls = 0
 
     def __enter__(self):
         return self
@@ -54,6 +55,11 @@ class ModelLog:
 
     def observe(self, response):
         self.rounds[-1] = token_counts(response_field(response, "usage"))
+        output = response_field(response, "output")
+        if isinstance(output, list):
+            self.search_calls += sum(
+                response_field(item, "type") == "web_search_call" for item in output
+            )
 
     def __exit__(self, exc_type, exc, tb):
         if isinstance(exc, asyncio.CancelledError):
@@ -70,7 +76,8 @@ class ModelLog:
 
         log.info(
             "%s %s%s model=%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "
-            "input_tokens=%s output_tokens=%s total_tokens=%s cached_tokens=%s reasoning_tokens=%s",
+            "input_tokens=%s output_tokens=%s total_tokens=%s cached_tokens=%s reasoning_tokens=%s "
+            "web_search_calls=%d",
             self.log_id,
             self.kind,
             result,
@@ -84,4 +91,5 @@ class ModelLog:
             total("total_tokens"),
             total("cached_tokens"),
             total("reasoning_tokens"),
+            self.search_calls,
         )

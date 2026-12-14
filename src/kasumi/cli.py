@@ -177,6 +177,11 @@ def main() -> int:
                 f" · 输出上限 {opts.max_output_tokens} token · 推理强度 {effort}"
                 f" · 日志等级 {level}"
             )
+            if opts.web_search:
+                local = "开" if opts.web_search_terminal else "关"
+                print(
+                    f"按需联网 · 主人私聊 · 群授权 {len(set(opts.web_search_groups))} 个 · 终端 {local}"
+                )
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0
         return asyncio.run(run(settings, terminal=terminal, prompt=getattr(args, "prompt", None)))

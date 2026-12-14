@@ -40,7 +40,7 @@ uv run kasumi run
 
 ```text
 收到消息 #12 GROUP_MESSAGE_CREATE 群聊 直接 @
-#12 生成完成 model=mini 模型耗时=1480ms 轮次=1 用量返回=1/1 input_tokens=120 output_tokens=38 total_tokens=158 cached_tokens=0 reasoning_tokens=10
+#12 生成完成 model=mini 模型耗时=1480ms 轮次=1 用量返回=1/1 input_tokens=120 output_tokens=38 total_tokens=158 cached_tokens=0 reasoning_tokens=10 web_search_calls=0
 发送成功 #12 群聊 Markdown seq=1
 收到消息 #13 GROUP_MESSAGE_CREATE · 已过滤 未直接 @ 且群未列入 full_groups
 ```
@@ -371,7 +371,24 @@ reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
 - `resume_attempts` 默认 0。若模型和服务支持 [Responses 后台模式](https://developers.openai.com/api/docs/guides/background)，可在 `protocol = "responses"` 且 `stream = true` 时设为 1 或 2。断流后只按本轮响应 ID 和事件序号续读，收到取消指令或达到总超时时尝试停止后台响应。进程退出后不保留续读位置。Chat Completions 不支持此选项。
 
 - 默认用 [Responses API](https://developers.openai.com/api/docs/quickstart) 和 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。可通过 `OPENAI_MODEL`、`OPENAI_BASE_URL`、`OPENAI_PROTOCOL` 覆盖，根地址通常以 `/v1` 结尾。仅支持 Chat Completions 的服务改用 `chat_completions`。不会自动跨接口重试。
-- `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。`web_search = true` 仅为主人私聊和本地终端启用 Responses 的联网搜索，可能产生额外费用。
+- `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。
+
+### 按需联网
+
+使用支持 [OpenAI 网页搜索](https://developers.openai.com/api/docs/guides/tools-web-search) 的 Responses 模型。在现有 `[openai]` 段按需设置以下选项。
+
+```toml
+web_search = true
+web_search_groups = ["GROUP_OPENID"] # 替换为实际群 OpenID
+web_search_terminal = false
+```
+
+总开关默认关闭。打开后主人私聊可以搜索，`web_search_groups` 中各群获准聊天的成员也能使用。群列表默认为空。终端开关默认开启，受总开关约束。以上示例只允许主人私聊和指定群搜索，保留原有的群准入和 @ 要求。私聊与群聊的 OpenID 不通用。
+
+可直接问「帮我查一下今天的官方公告，附上来源」。模型按需决定是否检索，闲聊和改写无需强制搜索。搜索可能产生额外费用，避免发送需要保密的查询。QQ Markdown 支持显示行内来源链接，纯文本保留来源网址。`web_search_calls` 是本轮模型返回的网页工具调用条数，不等同于计费次数。日志不输出搜索词、结果或来源地址。
+
+### 图片和附件
+
 - 默认接收 QQ 图片，使用配置中允许的 HTTPS 主机下载 PNG、JPEG、WebP，每轮最多 3 张、单张最多 4 MB。可设 `[qq].images = false`。引用与嵌套转发里的文字只作为聊天上下文。
 - `[qq]` 里的 `pdf`、`documents`、`motion` 独立控制 PDF、其他文档和动图视频。三者默认 `"off"`，`"owner"` 只允许主人私聊，`"all"` 允许全部获准聊天。先检查权限，再从 `image_hosts` 中的 HTTPS 主机下载，不跟随重定向。
 - 语音优先使用 [QQ 事件里的转写参考文字](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)。缺少参考文字时，可设置 `[qq].voice = "owner"` 和 `[openai].transcription_model = "gpt-transcribe"`，或用 `OPENAI_TRANSCRIPTION_MODEL` 指定模型。`voice` 同样支持 `"off"`（默认）和 `"all"`。每轮只处理一条直接发送的 WAV，限 120 秒，`max_voice_bytes` 默认 4 MB。[OpenAI 转写](https://developers.openai.com/api/docs/guides/speech-to-text)会额外上传音频并计费，转写文本只作为本轮资料，和文档共用字符预算。启用前请告知用户。语音内容不能触发管理命令。

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-from kasumi.config import TEMPLATES, Access, Scope
+from kasumi.config import TEMPLATES, Access, Scope, Settings
 from kasumi.core.bubbles import Bubble as Bubble
 from kasumi.core.bubbles import bubbles as bubbles
 from kasumi.core.stickers import catalogue
@@ -39,6 +39,16 @@ class Peer:
 
     def allowed(self, access: Access) -> bool:
         return not self.denial(access)
+
+    def can_search(self, config: Settings) -> bool:
+        opts = config.openai
+        if not opts.web_search or not self.allowed(config.access):
+            return False
+        if self.bot == "terminal":
+            return opts.web_search_terminal
+        if self.group:
+            return self.group in opts.web_search_groups
+        return self.owner(config.access)
 
     def denial(self, access: Access) -> str:
         if self.bot == "terminal":

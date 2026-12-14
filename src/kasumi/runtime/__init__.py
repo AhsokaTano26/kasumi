@@ -26,6 +26,7 @@ class Request:
         default=None, repr=False, compare=False
     )
     log_id: str = field(default="-", repr=False, compare=False)
+    markdown_citations: bool = False
 
 
 class ModelError(Exception):

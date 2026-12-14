@@ -211,7 +211,7 @@ class Workers:
                 self.store.history(item.peer.key, item.sid),
                 item.prompt,
                 context=f"[对话背景]\n{recalled}" if recalled else "",
-                web_search=self.cfg.openai.web_search,
+                web_search=item.peer.can_search(self.cfg),
                 tools=Toolbox.build(
                     self.cfg,
                     item.peer,
