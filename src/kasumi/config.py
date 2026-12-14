@@ -259,6 +259,8 @@ class Management(Options):
     archive_groups: list[OpenID] = []
     member_history_groups: list[OpenID] = []
     archive_private: bool = False
+    history_tool_groups: list[OpenID] = []
+    history_tool_private: bool = False
     archive_limit: int = Field(5000, ge=10, le=100000)
     sync_seconds: int = Field(300, ge=0, le=86400)
     join_rules: list[JoinRule] = []
@@ -284,6 +286,10 @@ class Management(Options):
             self.archive_groups
         ):
             raise ValueError("历史群需先纳管，群内搜索需先启用对应群归档")
+        if set(self.history_tool_groups) - set(self.member_history_groups) or (
+            self.history_tool_private and not self.archive_private
+        ):
+            raise ValueError("模型历史查询需先启用对应群或私聊的历史查询")
         if set(self.review_groups) - set(self.groups):
             raise ValueError("审核群必须包含在 management.groups 中")
         if any(rule.group not in self.review_groups for rule in self.join_rules):

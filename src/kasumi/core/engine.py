@@ -128,11 +128,18 @@ class Engine:
         message = self.groups.expand(message)
         command = parse(message.text)
         if message.ambient:
-            if command or peer.group not in self.config.chat.group_context:
+            context = peer.group in self.config.chat.group_context
+            archive = (
+                self.admin
+                and peer.group in self.config.qq.full_groups
+                and self.admin.archive.enabled(peer)
+            )
+            if command or not (context or archive):
                 return
-            if not self.groups.is_reply(message):
+            if not context or not self.groups.is_reply(message):
                 if self.store.accept(peer.key, message.id, message.index):
-                    self.groups.add(message)
+                    if context:
+                        self.groups.add(message)
                     if self.admin:
                         self.admin.observe(message, False)
                 return

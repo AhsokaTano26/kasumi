@@ -169,12 +169,16 @@ audio_ids = []
 
 #### 可选的本地历史搜索
 
-归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 允许各自检索本人的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许成员在群中检索本群记录，结果所有群成员可见。收录未 @ 的普通发言还需开启全量接收和群上下文。
+归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 允许各自检索本人的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许成员在群中检索本群记录，结果所有群成员可见。收录未 @ 的普通发言还需平台开通全量接收权限并配置 `[qq].full_groups`。归档不依赖 `group_context`。
+
+要让模型通过 `qq_history` 查询当前聊天，还需配置 `history_tool_groups`（已开放群内检索的群）或 `history_tool_private = true`（已开启私聊归档）。查询结果会发给模型。两项默认关闭，工具不能切换聊天、清除记录或重新下载附件。
 
 | 命令 | 功能 |
 | --- | --- |
 | `/a history status` | 查看归档数量、保留天数和检索方式 |
-| `/a history 排练 from=用户OpenID after=2026-12-01 before=2027-01-01 page=2` | 按关键词、发言人和服务端本地日期检索，条件可省略。起始日包含在内，截止日不包含。机器人发言用 `from=bot` |
+| `/a history 排练 from=用户OpenID after=2026-12-01 before=2027-01-01 page=2` | 按关键词、发言人和本地日期检索，含起始时间，不含截止时间。也可写 `after=2026-12-01T18:00+08:00`。机器人发言用 `from=bot`，昵称片段用 `name=小香` |
+| `/a history recent order=asc limit=5` | 按事件时间正序查看，默认倒序，每页 1 至 10 条 |
+| `/a history regex 第[一二]场 context=1` | 有限正则检索，限 100 字，禁用花括号、扩展分组和反向引用。正则和普通检索都可用 `context=0` 至 `5` 取前后文。每页连同上下文最多 11 条，相邻命中去重 |
 | `/a history show 编号`、`/a history around 编号` | 查看该条记录，或再带上前后各两条 |
 | `/a history files 文件名`、`/a read 编号 问题` | 检索收到的附件标记，或在临时链接仍可用时再次提问。重新读取会检查当前权限并调用模型 |
 | `/a history clear confirm` | 清除当前聊天中自己的归档和相应回答。主人可用 `/a qq history 群ID clear confirm` 清除整群归档 |

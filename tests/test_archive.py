@@ -123,3 +123,131 @@ async def test_archive_stores_no_commands_and_quoted_search_cannot_expand_its_sc
             reply = await send("/a history " + query)
             assert "另外一位" not in reply and "没有找到" in reply
         assert "超" not in await send("/a history 乐队")
+
+
+async def test_ambient_archive_is_independent_of_model_context_and_requires_full_events(tmp_path):
+    cfg = options(archive_groups=["g1"])
+    async with server(tmp_path, cfg) as (send, calls, app, gateway, admin):
+        frame = {
+            "op": 0,
+            "t": "GROUP_MESSAGE_CREATE",
+            "d": {
+                "author": {"member_openid": "bob"},
+                "id": "raw1",
+                "group_openid": "g1",
+                "content": "普通发言",
+            },
+        }
+        gateway._dispatch(frame)
+        assert "归档 0 条" in await send("/a qq history g1 status")
+        app.config.qq.full_groups = ["g1"]
+        gateway._dispatch(frame)
+        gateway._dispatch(frame)
+        gateway._dispatch({**frame, "d": {**frame["d"], "id": "raw2", "content": "/a help"}})
+        assert "1 条" in await send("/a qq history g1 status")
+        assert "普通发言" in await send("/a qq history g1 普通")
+        assert not app.groups.rooms and not app.model.prompts
+        assert all("groups" not in url for _, url, _ in calls)
+
+
+async def test_archive_orders_by_event_time_filters_dates_and_deduplicates_context(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    cfg = options(archive_private=True, keep_days=2)
+    base = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    async with server(tmp_path, cfg) as (send, calls, app, gateway, admin):
+        for i in [1, 3, 2, 4, 5, 6]:
+            admin.archive.record(
+                Message(
+                    ALICE,
+                    "src" + str(i),
+                    f"曲目第{i}首",
+                    sender="阿香" if i <= 3 else "其他",
+                    sent_at=int(base.timestamp()) + i,
+                )
+            )
+        admin.archive.record(
+            Message(ALICE, "old", "过期消息", sent_at=int(base.timestamp()) - 86400 * 3)
+        )
+        assert "6 条" in await send("/a history status")
+        result = await send("/a history 曲目 name=香 order=asc limit=2")
+        assert result.index("1首") < result.index("2首") and "3首" not in result
+        assert "3首" in await send("/a history 曲目 name=香 order=asc limit=2 page=2")
+        result = await send("/a history 曲目 order=asc context=1 limit=2")
+        assert (
+            result.index("1首") < result.index("2首") < result.index("3首")
+            and result.count("曲目") == 3
+        )
+        assert "4首" not in result
+        since, until = (base + timedelta(seconds=i) for i in [2, 4])
+        result = await send(f"/a history 曲目 after={since.isoformat()} before={until.isoformat()}")
+        assert result.index("3首") < result.index("2首") and result.count("曲目") == 2
+        ref = number(await send("/a history 第3首"))
+        around = await send(f"/a history around {ref} context=1")
+        assert around.index("2首") < around.index("3首") < around.index("4首")
+        for arg in ["limit=99999", "order=bad", "context=6", "page=-1"]:
+            assert "曲目" not in await send("/a history 曲目 " + arg)
+        app.store.db.execute("UPDATE qq_history SET stamp=0")
+        assert "曲目" not in await send("/a history 曲目")
+        assert "归档 0 条" in await send("/a history status")
+
+
+async def test_archive_regular_expression_is_bounded_and_isolated(tmp_path):
+    async with server(tmp_path, options(archive_private=True)) as (
+        send,
+        calls,
+        app,
+        gateway,
+        admin,
+    ):
+        for i in range(4):
+            admin.archive.record(Message(ALICE, str(i), f"第{i}首"))
+        admin.archive.record(Message(BOB, "bob", "第3首机密"))
+        result = await send("/a history regex 第[13]首 order=asc")
+        assert (
+            result.index("1首") < result.index("3首")
+            and "机密" not in result
+            and "2首" not in result
+        )
+        assert "正则" in await send("/a history regex (")
+        assert "正则" in await send("/a history regex ")
+        assert "正则" in await send("/a history regex " + "字" * 101)
+        assert "正则" in await send("/a history regex (?:x){400000}")
+        admin.archive.record(Message(ALICE, "late", "旧" * 750 + "乐谱排版"))
+        assert "乐谱排版" in await send("/a history 乐谱排版")
+        assert "乐谱排版" in await send("/a history regex 乐.排版 context=1")
+
+
+async def test_history_tools_are_read_only_confined_and_revocable(tmp_path):
+    import json
+
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        options(history_tool_groups=["g1"])
+    with pytest.raises(ValidationError):
+        options(history_tool_private=True)
+    cfg = options(archive_private=True, archive_groups=["g1"], member_history_groups=["g1"])
+    async with server(tmp_path, cfg) as (send, calls, app, gateway, admin):
+        await send("私聊记录")
+        await send("他人记录", BOB)
+        await send("排练记录", GROUP)
+        assert all(not prompt.tools for prompt in app.model.prompts)
+        cfg.history_tool_groups = ["g1"]
+        await send("之前说了什么", GROUP)
+        box = app.model.prompts[-1].tools
+        assert [item["name"] for item in box.definitions()] == ["qq_history"]
+        data = await box.invoke("qq_history", json.dumps({"query": "记录"}))
+        assert "排练记录" in data and "私聊记录" not in data and "他人记录" not in data
+        assert "参数无效" in await box.invoke("qq_history", json.dumps({"query": "clear confirm"}))
+        assert "排练记录" in await send("/a history 记录", GROUP)
+        cfg.member_history_groups.clear()
+        assert "排练记录" not in await box.invoke("qq_history", json.dumps({"query": "记录"}))
+        cfg.history_tool_private = True
+        await send("上一次说了什么")
+        box = app.model.prompts[-1].tools
+        data = await box.invoke("qq_history", json.dumps({"query": "记录"}))
+        assert "私聊记录" in data and "他人记录" not in data and "排练记录" not in data
+        cfg.history_tool_private = False
+        assert "私聊记录" not in await box.invoke("qq_history", json.dumps({"query": "记录"}))
