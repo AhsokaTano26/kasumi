@@ -157,8 +157,11 @@ def main() -> int:
             raise ConfigError("缺少环境变量 " + "、".join(missing) + "。请参考 .env.example。")
         if args.check:
             channel = "终端" if terminal else "QQ WebSocket"
+            opts = settings.openai
+            effort = opts.reasoning_effort_by_model.get(opts.model, "默认")
             print(
-                f"配置检查通过 · {channel} · {settings.openai.protocol} · {settings.openai.model}"
+                f"配置检查通过 · {channel} · {opts.protocol} · {opts.model}"
+                f" · 输出上限 {opts.max_output_tokens} token · 推理强度 {effort}"
             )
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0

@@ -55,6 +55,7 @@ def test_init_creates_private_templates_without_overwriting(tmp_path):
         '[openai]\nmodel="   "',
         '[openai]\nbase_url="file:///tmp/api"',
         '[openai]\nprotocol="other"',
+        '[openai]\nreasoning_effort_by_model={"mini"="invalid"}',
         '[access]\nallowed_group=["x"]',
         '[access]\nowners=["../foo"]',
         '[access]\nallowed_users="*"',

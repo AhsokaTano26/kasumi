@@ -304,3 +304,52 @@ async def test_router_uses_independent_endpoint_and_credential_and_never_inherit
     assert calls[0][2]["model"] == "classify"
     assert "tools" not in calls[0][2] and "上次" not in str(calls[0])
     assert runtime.router.is_closed() and runtime.client.is_closed()
+
+
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+async def test_reasoning_effort_is_per_model_and_does_not_change_router_budget(protocol):
+    from dataclasses import replace
+
+    bodies = []
+
+    async def endpoint(req):
+        bodies.append(json.loads(req.content))
+        if protocol == "responses":
+            return httpx.Response(200, json=response("queue"))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chat_test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "queue"},
+                    }
+                ],
+            },
+        )
+
+    options = OpenAI(
+        api_key="example",
+        protocol=protocol,
+        model="gpt-6.3-astra",
+        router_model="gpt-6.3-astra",
+        max_output_tokens=4096,
+        reasoning_effort_by_model={"gpt-6.3-astra": "low"},
+    )
+    async with ai.Runtime(options, transport=httpx.MockTransport(endpoint)) as runtime:
+        await runtime.generate(replace(request(), model=options.model))
+        await runtime.generate(request())
+        await runtime.route("复习", "接着说")
+    field = "max_output_tokens" if protocol == "responses" else "max_completion_tokens"
+    assert [body[field] for body in bodies] == [4096, 4096, 128]
+    if protocol == "responses":
+        assert bodies[0]["reasoning"] == {"effort": "low"} and "reasoning_effort" not in bodies[0]
+    else:
+        assert bodies[0]["reasoning_effort"] == "low" and "reasoning" not in bodies[0]
+    assert all("reasoning" not in body and "reasoning_effort" not in body for body in bodies[1:])
+    assert all(body["store"] is False for body in bodies)

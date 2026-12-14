@@ -169,6 +169,9 @@ class Runtime(AbstractAsyncContextManager):
         exchange = Exchange(self.config, request, route=route)
         client = self.router if route else self.client
         protocol = (self.config.router_protocol if route else None) or self.config.protocol
+        # Opt in by exact model name. A compatible endpoint or independent
+        # classifier may not accept the reasoning parameter at all.
+        effort = None if route else self.config.reasoning_effort_by_model.get(request.model)
         if protocol == "responses":
             tools = loop.schemas(chat=False)
             if request.web_search and self.config.web_search:
@@ -181,6 +184,7 @@ class Runtime(AbstractAsyncContextManager):
                     instructions=request.instructions + (GUIDANCE if request.tools else ""),
                     input=inputs,
                     max_output_tokens=limit,
+                    reasoning={"effort": effort} if effort else openai.omit,
                     store=False,
                     tools=tools or openai.omit,
                     include=["reasoning.encrypted_content"] if request.tools else openai.omit,
@@ -208,6 +212,7 @@ class Runtime(AbstractAsyncContextManager):
                 model=request.model,
                 messages=messages,
                 max_completion_tokens=limit,
+                reasoning_effort=effort or openai.omit,
                 store=False,
                 tools=tools or openai.omit,
             )

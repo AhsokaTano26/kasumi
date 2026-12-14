@@ -26,7 +26,8 @@ image_hosts = ["multimedia.nt.qq.com", "multimedia.nt.qq.com.cn", "gchat.qpic.cn
 protocol = "responses" # 可改成 "chat_completions"
 model = "gpt-5.4-mini"
 models = ["gpt-4.1-mini"] # 允许在聊天中切换的额外模型
-max_output_tokens = 1200
+max_output_tokens = 1200 # 每次生成共用的推理和正文上限。推理模型可先试 4096
+# reasoning_effort_by_model = { "gpt-6.3-astra" = "low" } # 只影响精确匹配的回答模型
 timeout_seconds = 60
 stream = false # 读取流式事件，QQ 私聊实时显示还需开启 stream_private
 stream_idle_seconds = 30

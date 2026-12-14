@@ -56,3 +56,19 @@ def test_bad_config_exits_cleanly_without_traceback(tmp_path):
     result = cli(tmp_path, "--config", "bad.toml", "--check")
     assert result.returncode == 2 and "queue_size" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_offline_check_shows_effective_token_budget_and_reasoning_only_for_selected_model(tmp_path):
+    (tmp_path / "kasumi.toml").write_text(
+        '[openai]\nmax_output_tokens=4096\nreasoning_effort_by_model={"gpt-6.3-astra"="low"}\n'
+    )
+    for model, effort in [("gpt-6.3-astra", "low"), ("custom", "默认")]:
+        result = cli(
+            tmp_path,
+            "--check",
+            "chat",
+            env={"OPENAI_MODEL": model, "OPENAI_API_KEY": "secret-for-test"},
+        )
+        assert result.returncode == 0 and "4096" in result.stdout
+        assert f"推理强度 {effort}" in result.stdout
+        assert "secret-for-test" not in result.stdout + result.stderr

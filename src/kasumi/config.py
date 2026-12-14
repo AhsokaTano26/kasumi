@@ -68,6 +68,9 @@ class OpenAI(Options):
     protocol: Literal["responses", "chat_completions"] = "responses"
     models: list[ModelName] = []
     max_output_tokens: int = Field(1200, ge=32, le=32768)
+    reasoning_effort_by_model: dict[
+        ModelName, Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    ] = {}
     timeout_seconds: float = Field(60, gt=0, le=300)
     stream: bool = False
     stream_idle_seconds: float = Field(30, gt=0, le=300)

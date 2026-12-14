@@ -327,6 +327,20 @@ groups = false
 
 用 `[memory]` 的 `recall_chars` 和 `summary_chars` 调整两个预算，设为 0 分别关闭。`enabled = false` 关闭记忆读取、添加和自动摘要。`history_turns = 0` 不保留新问答和自动摘要，仍能使用显式保存的笔记。相关片段会随当前请求发送给模型。所有本地记录均为明文。
 
+### 推理和回答长度
+
+聊天里建议的字数和 API 的输出上限分开控制。`[openai].max_output_tokens` 默认是 1200。对[推理模型](https://developers.openai.com/api/docs/guides/reasoning)，推理 token 和可见正文共用这份预算，可能在写出第一句前就用完。不要为了缩短闲聊而压低这个上限。
+
+使用 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 聊天时，可在当前生效的 `kasumi.toml` 内调整已有的 `[openai]` 段。下面的配置给生成留出更多空间，降低这个模型的推理强度。上限提高后，长回答可能消耗更多 token。
+
+```toml
+[openai]
+max_output_tokens = 4096
+reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
+```
+
+推理强度按模型名精确匹配，默认不传。Responses 使用 `reasoning.effort`，Chat Completions 使用 `reasoning_effort`，请只填写所用服务和模型支持的值。独立追问分类仍使用自己的 128 token 上限。`uv run kasumi --check` 可以离线查看默认回答模型的有效配置，修改后重启生效。
+
 ### OpenAI 与附件
 
 - `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。
