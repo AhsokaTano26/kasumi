@@ -21,6 +21,27 @@ class Function:
     handler: Callable[[dict], Awaitable[str]]
 
 
+def lookup(description: str, stage: str, reader: Callable[[str], Awaitable[str]]) -> Function:
+    """The adapter binds the chat. A model may only supply a short query."""
+
+    async def handle(args: dict) -> str:
+        if set(args) != {"query"} or not isinstance(args["query"], str) or len(args["query"]) > 200:
+            raise ValueError
+        return await reader(args["query"].strip())
+
+    return Function(
+        description,
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["query"],
+            "properties": {"query": {"type": "string"}},
+        },
+        stage,
+        handle,
+    )
+
+
 class Toolbox:
     def __init__(self, config: Tools):
         self.config = config
@@ -34,10 +55,13 @@ class Toolbox:
         question: str,
         *,
         transcribe: Callable[[bytes, str], Awaitable[str]] | None = None,
+        lookups: dict[str, Function] | None = None,
     ) -> "Toolbox | None":
         if not peer.allowed(cfg.access):
             return None
         box = cls(cfg.tools)
+        if lookups:
+            box.functions.update(lookups)
 
         def allowed(scope: Scope) -> bool:
             return peer.permitted(scope, cfg.access)

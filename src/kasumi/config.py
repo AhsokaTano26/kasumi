@@ -250,6 +250,8 @@ class Management(Options):
     enabled: bool = False
     groups: list[OpenID] = []
     profile_groups: list[OpenID] = []
+    member_query_groups: list[OpenID] = []
+    member_tool_groups: list[OpenID] = []
     profile_private: bool = False
     owner_alerts: list[OpenID] = []
     send_groups: list[OpenID] = []
@@ -272,6 +274,10 @@ class Management(Options):
 
     @model_validator(mode="after")
     def check_scope(self) -> Self:
+        if set(self.member_tool_groups) - set(self.member_query_groups):
+            raise ValueError("模型成员查询群需要先启用对应群成员查询")
+        if set(self.member_query_groups) - set(self.groups):
+            raise ValueError("成员查询群必须包含在 management.groups 中")
         if set(self.profile_groups) - set(self.groups):
             raise ValueError("资料查询群必须包含在 management.groups 中")
         if set(self.archive_groups) - set(self.groups) or set(self.member_history_groups) - set(

@@ -151,12 +151,15 @@ audio_ids = []
 
 | 接在 `/a qq` 后的命令 | 功能 |
 | --- | --- |
-| `contacts`、`groups`、`events`，可附页码 | 查看本应用收到的用户、群关系和事件，包含添加、移除和主动推送开关变化。没有历史联系人全量导入 |
+| `contacts`、`groups` 后接关键词和 `page=页码`，`events [页码]` | 在本地收到或查过的用户、群资料中按名称或 OpenID 检索。纯数字关键词写成 `q=123`。关系事件含添加、移除和推送开关变化 |
 | `user 用户ID`、`group 群ID`、`bot 群ID` | 向 QQ 查询用户、群资料和机器人在群内的角色及接收设置 |
 | `members 群ID [页码] [段号]`、`member 群ID 成员ID` | 按游标分页查询群成员，单段最多 6 人。查询具体成员可查看角色和入群时间 |
+| `members 群ID 关键词 [page=页码]` | 按昵称、已见群名片、角色或成员 OpenID 搜索。每次最多新增 5 个平台页，按提示重复查询可继续。成员页在内存中复用 120 秒 |
 | `requests [页码]`、`resolve 请求ID` | 列出、办结访客登记的请求 |
 | `send user 用户ID 正文`、`send group 群ID 正文` | 只向 `send_users` 或 `send_groups` 明确列出的目标主动发文字，需平台授权。群还必须在管理名单中 |
 | `sent`、`recall 消息ID` | 列出或撤回本应用两分钟内有本地发送记录的机器人消息。不会撤回其他成员的消息 |
+
+`member_query_groups` 可列出允许群成员用 `/a members [关键词]` 查本群名单的纳管群。不会显示完整成员 OpenID。此功能依赖 QQ [群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html)权限。只有再加入 `member_tool_groups` 的群才会向模型开放只读的 `qq_members` 查询，命中的昵称和角色会交给模型。两项默认都关闭。管理启用后，通讯录中的私聊昵称、手动查询的群名与人数按 `keep_days` 保留，不存头像或跨应用标识。
 
 `owner_alerts` 仅可填入 `[access].owners` 中的用户。默认为空。配置后会尝试主动通知关系变化和访客请求，发送前检查推送开关。`first_contact = true` 可单独开启首次私聊提示，默认只显示 OpenID。`preview_chars` 可加入最多 60 字私聊预览，启用前请告知聊天对象。命令内容不进入预览。
 

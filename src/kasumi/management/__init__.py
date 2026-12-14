@@ -12,16 +12,19 @@ from kasumi.config import Settings
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.sessions import Store
 from kasumi.management.archive import Archive
+from kasumi.management.directory import Members, number, query
 from kasumi.management.profiles import Profiles
 from kasumi.management.records import Records, short, valid
 from kasumi.management.reviews import Reviews
+from kasumi.tools import Function, lookup
 
 log = logging.getLogger(__name__)
 
 HELP = """仅主人私聊 · /a qq 后接以下操作
-groups、contacts、events、sent [页码]
+groups、contacts [关键词] [page=页码]，events、sent [页码]
 user 用户ID、group 群ID、bot 群ID
 members 群ID [页码] [段号]、member 群ID 成员ID
+members 群ID 关键词 [page=页码]
 send user或group 目标ID 内容、recall 消息ID
 requests [页码]、resolve 请求ID
 history 群ID 关键词
@@ -59,12 +62,6 @@ GROUP_GREETING = re.compile(
 )
 
 
-def number(text: str, maximum: int = 1000) -> int:
-    if text and (not text.isdecimal() or len(text) > 5 or not 1 <= int(text) <= maximum):
-        raise ValueError("无效页码。")
-    return int(text or 1)
-
-
 class Console:
     def __init__(self, cfg: Settings, store: Store, api: QQClient):
         self.cfg, self.api, self.opts = cfg, api, cfg.management
@@ -73,7 +70,7 @@ class Console:
         self.archive = Archive(self.opts, store.db, self.bot)
         self.profiles = Profiles(cfg, api)
         self.tasks: set[asyncio.Task] = set()
-        self.cursors: dict[tuple[str, int], str] = {}
+        self.directory = Members(cfg, api, self.profiles)
         self.next_cleanup = 0
         self.reviews = Reviews(self.opts, self.records, api, self.alert)
         self.members = self.reviews.enabled
@@ -97,6 +94,27 @@ class Console:
     def managed(self, group: str) -> bool:
         return valid(group) and group in self.opts.groups
 
+    def lookups(self, peer: Peer) -> dict[str, Function]:
+        def permitted():
+            return self.opts.enabled and peer.bot == self.bot and peer.allowed(self.cfg.access)
+
+        tools = {}
+        if not permitted():
+            return tools
+        if peer.group and peer.group in self.opts.member_tool_groups:
+
+            async def members(word: str) -> str:
+                if not permitted() or peer.group not in self.opts.member_tool_groups:
+                    raise ValueError
+                return await self.directory.show(peer.group, word, public=True)
+
+            tools["qq_members"] = lookup(
+                "只在询问本群成员时使用。按昵称、群名片或角色查询，query 可附 page=页码。只返回本群信息。",
+                "查询本群成员",
+                members,
+            )
+        return tools
+
     def sent(self, peer: Peer, mid: str):
         if not peer.group or self.managed(peer.group):
             self.records.note_sent(peer, mid)
@@ -108,6 +126,13 @@ class Console:
             return
         self.cleanup()
         self.reviews.event(kind, data)
+        group_id = data.get("group_openid")
+        if kind in {"GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE", "GROUP_DEL_ROBOT"} and self.managed(
+            group_id
+        ):
+            self.directory.forget(group_id)
+            if kind == "GROUP_MEMBER_REMOVE" and valid(member_id := data.get("member_openid")):
+                self.profiles.clear(Peer(self.bot, member_id, group_id))
         if kind not in EVENTS:
             return
         group = kind.startswith("GROUP_")
@@ -177,6 +202,8 @@ class Console:
             return
         self.profiles.observe(msg)
         first = self.records.first(peer)
+        if not peer.group and msg.sender:
+            self.records.remember_name("user", peer.user, msg.sender)
         if not is_command:
             self.archive.record(msg)
         if first and self.opts.first_contact and not peer.group and not peer.owner(self.cfg.access):
@@ -217,12 +244,17 @@ class Console:
             reply = "未开启 QQ 管理。"
         elif msg.peer.bot != self.bot or not msg.peer.allowed(self.cfg.access):
             return
-        elif name != "request" and not msg.peer.owner(self.cfg.access):
+        elif name not in {"request", "members"} and not msg.peer.owner(self.cfg.access):
             reply = "管理命令仅限主人私聊。"
         else:
             try:
                 async with asyncio.timeout(25):
-                    reply = self.request(msg, arg) if name == "request" else await self.execute(arg)
+                    if name == "members":
+                        reply = await self.directory.show(msg.peer.group or "", arg, public=True)
+                    elif name == "request":
+                        reply = self.request(msg, arg)
+                    else:
+                        reply = await self.execute(arg)
             except ValueError as error:
                 reply = str(error)
             except (httpx.HTTPError, QQError, TimeoutError) as error:
@@ -241,7 +273,16 @@ class Console:
             return await self.reviews.command(
                 key, first, rest, number(rest) if key == "pending" else 1
             )
-        if key in {"groups", "contacts", "events", "sent"}:
+        if key in {"groups", "contacts"}:
+            word, page = query(params)
+            return self.records.directory(
+                "group" if key == "groups" else "user",
+                word,
+                page,
+                self.opts.groups,
+                self.cfg.access.ignored_users,
+            )
+        if key in {"events", "sent"}:
             return self.records.recent(key, number(params))
         if key == "history" and self.managed(first):
             return self.archive.search(Peer(self.bot, "bot", first), rest, admin=True)
@@ -259,51 +300,51 @@ class Console:
             return "已撤回。"
         if key == "user" and valid(params) and params not in self.cfg.access.ignored_users:
             result = await self.api.user_info(params)
+            self.records.remember_name("user", params, result.get("username"))
             return f"{params} · {short(result.get('username'))} · 主动消息 {result.get('allow_proactive_msg') is True}"
         if key not in {"group", "member", "members", "bot"} or not self.managed(first):
             return "操作无效或没有权限，请用 /a qq 查看。"
         if key == "member":
-            if not valid(rest):
+            if not valid(rest) or rest in self.cfg.access.ignored_users:
                 return "没有权限查询此成员。"
             result = await self.api.member(first, rest)
-            return f"{rest} · {short(result.get('username'))} · {short(result.get('member_role'))} · {short(result.get('joined_at'))}"
-        if key == "members":
-            page_arg, _, part = rest.partition(" ")
-            page = number(page_arg)
-            segment = number(part, 5)
-            if page == 1:
-                self.cursors = {k: v for k, v in self.cursors.items() if k[0] != first}
-            start = max((n for g, n in self.cursors if g == first and n <= page), default=1)
-            if page - start > 4:
-                return "请按页查询，避免短时间大量请求。"
-            cursor = self.cursors.get((first, start), "")
-            for i in range(start, page + 1):
-                result = await self.api.members(first, cursor)
-                cursor = short(result.get("next_cursor"), 2048)
-                if cursor:
-                    self.cursors[first, i + 1] = cursor
-                if i != page and not cursor:
-                    return "已到末页。"
-            entries = result.get("members")
-            if not isinstance(entries, list):
-                raise QQError("无效列表")
-            labels = [
-                f"{short(member.get('username'), 28)} · {member['member_openid']}"
-                for member in entries[:30]
-                if isinstance(member, dict) and valid(member.get("member_openid"))
-            ]
-            pages = max(1, (len(labels) + 5) // 6)
-            return (
-                f"第 {page} 页 · 第 {segment}/{pages} 段"
-                + (" · 还有下一页" if cursor else "")
-                + "\n"
-                + "\n".join(labels[(segment - 1) * 6 : segment * 6])
+            if result.get("member_openid", rest) != rest:
+                raise QQError("成员标识不一致")
+            return " · ".join(
+                filter(
+                    None,
+                    [
+                        rest,
+                        self.profiles.card(first, rest),
+                        short(result.get("username")),
+                        short(result.get("member_role")),
+                        short(result.get("joined_at")),
+                        "机器人" if result.get("bot") is True else "",
+                    ],
+                )
             )
+        if key == "members":
+            return await self.directory.show(first, rest)
         result = await self.api.group_info(first, state=key == "bot")
         if key == "bot":
-            return f"{first} · {short(result.get('member_role'))} · {short(result.get('recv_msg_setting'))}"
+            return f"{first} · {short(result.get('member_role'))} · {short(result.get('recv_msg_setting'))} · 主动消息 {result.get('allow_proactive_msg') is True}\n{short(result.get('joined_at'))}"
+        if result.get("group_openid", first) != first:
+            raise QQError("群标识不一致")
         count = result.get("group_member_num")
-        return f"{short(result.get('group_name'))} · {count if type(count) is int else '未知'} 人\n{short(result.get('group_finger_memo'))}"
+        self.records.remember_name("group", first, result.get("group_name"), count)
+        tags = result.get("group_tags")
+        summary = "、".join(short(tag, 30) for tag in tags[:12]) if isinstance(tags, list) else ""
+        return "\n".join(
+            filter(
+                None,
+                [
+                    f"{short(result.get('group_name'))} · {count if type(count) is int else '未知'} 人",
+                    short(result.get("group_class_text")),
+                    summary,
+                    short(result.get("group_finger_memo"), 400),
+                ],
+            )
+        )
 
     async def send(self, kind: str, params: str) -> str:
         ident, _, body = params.partition(" ")

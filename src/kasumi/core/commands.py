@@ -21,6 +21,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a id  查看当前 OpenID
 /a image 目录别名/文件名  发送已授权的本地图片
 /a qq  管理帮助（主人私聊）
+/a members [关键词]  在已开启的群查询本群成员
 /a request 内容  向主人登记请求（需开启）
 /a history 关键词 · /a read 编号 问题  检索已开启的本地归档
 /a remember 内容 · /a memory [关键词] · /a forget 编号  私聊笔记
@@ -31,6 +32,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 _COMMANDS = {
     "help",
     "qq",
+    "members",
     "request",
     "history",
     "read",

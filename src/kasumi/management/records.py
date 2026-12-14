@@ -32,6 +32,10 @@ class Records:
             CREATE TABLE IF NOT EXISTS qq_events(
                 bot TEXT,tag TEXT,body TEXT,received INTEGER,PRIMARY KEY(bot,tag)
             );
+            CREATE TABLE IF NOT EXISTS qq_names(
+                bot TEXT,kind TEXT,oid TEXT,label TEXT,members INTEGER,stamp INTEGER,
+                PRIMARY KEY(bot,kind,oid)
+            );
             CREATE TABLE IF NOT EXISTS qq_greetings(
                 bot TEXT,oid TEXT,added INTEGER,scene INTEGER,PRIMARY KEY(bot,oid)
             );
@@ -48,6 +52,9 @@ class Records:
     def purge(self, days: int):
         now = int(time.time())
         with self.db:
+            self.db.execute(
+                "DELETE FROM qq_names WHERE bot=? AND stamp<?", (self.bot, now - 86400 * days)
+            )
             self.db.execute(
                 "DELETE FROM qq_greetings WHERE bot=? AND added<=?", (self.bot, now - 120)
             )
@@ -120,6 +127,48 @@ class Records:
                 ).rowcount
             )
 
+    def remember_name(self, kind: str, oid: str, name: object, members: object = None):
+        if not (label := short(name, 48)):
+            return
+        count = members if type(members) is int and 0 <= members < 1_000_000 else None
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO qq_names VALUES(?,?,?,?,?,?)",
+                (self.bot, kind, oid, label, count, int(time.time())),
+            )
+
+    def directory(
+        self, kind: str, word: str, page: int, groups: list[str], ignored: list[str]
+    ) -> str:
+        rows = self.db.execute(
+            "WITH ids AS (SELECT oid FROM qq_contacts WHERE bot=? AND kind=? "
+            "UNION SELECT oid FROM qq_names WHERE bot=? AND kind=?) "
+            "SELECT ids.oid,c.allowed,n.label,n.members FROM ids "
+            "LEFT JOIN qq_contacts c ON c.oid=ids.oid AND c.bot=? AND c.kind=? "
+            "LEFT JOIN qq_names n ON n.oid=ids.oid AND n.bot=? AND n.kind=? "
+            "ORDER BY max(coalesce(c.updated,0),coalesce(n.stamp,0)) DESC,ids.oid",
+            (self.bot, kind) * 4,
+        )
+        entries = []
+        skip = (page - 1) * 6
+        for oid, allowed, name, count in rows:
+            if (kind == "group" and oid not in groups) or (kind == "user" and oid in ignored):
+                continue
+            if word not in oid.casefold() and word not in (name or "").casefold():
+                continue
+            if skip:
+                skip -= 1
+                continue
+            label = oid + (" · " + name if name else "")
+            if count is not None:
+                label += f" · {count} 人"
+            if allowed == 0:
+                label += " · 已关闭推送或已移除"
+            entries.append(label)
+            if len(entries) == 6:
+                break
+        return "\n".join(entries) or "暂无匹配的关系记录。"
+
     def recent(self, kind: str, page: int) -> str:
         if kind == "events":
             rows = self.db.execute(
@@ -136,15 +185,7 @@ class Records:
                 "\n".join(f"{msg} · {category} {oid}" for msg, category, oid in rows)
                 or "暂无可撤回的消息。"
             )
-        rows = self.db.execute(
-            "SELECT oid,allowed FROM qq_contacts WHERE bot=? AND kind=? "
-            "ORDER BY updated DESC,rowid DESC LIMIT 8 OFFSET ?",
-            (self.bot, "group" if kind == "groups" else "user", (page - 1) * 8),
-        ).fetchall()
-        return (
-            "\n".join(oid + ("" if enabled else " · 已关闭推送或已移除") for oid, enabled in rows)
-            or "暂无关系记录。"
-        )
+        raise ValueError("未知记录类型。")
 
     def note_sent(self, peer: Peer, mid: str) -> None:
         now = int(time.time())
@@ -215,6 +256,10 @@ class Records:
         with self.db:
             self.db.execute("DELETE FROM qq_tickets WHERE peer=?", (peer.key,))
             if not peer.group:
+                self.db.execute(
+                    "DELETE FROM qq_names WHERE bot=? AND kind='user' AND oid=?",
+                    (self.bot, peer.user),
+                )
                 self.db.execute(
                     "DELETE FROM qq_greetings WHERE bot=? AND oid=?", (self.bot, peer.user)
                 )

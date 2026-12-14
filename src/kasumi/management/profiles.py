@@ -62,13 +62,17 @@ class Profiles:
         )
 
     def observe(self, msg: Message):
-        if not self.enabled(msg.peer) or not msg.sender:
+        if (not self.enabled(msg.peer) and not msg.peer.group) or not msg.sender:
             return
         e = self._entry(msg.peer.group or "", msg.peer.user)
         e.name = short(msg.username, 40) or ("" if msg.peer.group else short(msg.sender, 40))
         e.card = short(msg.sender, 40) if msg.peer.group and msg.sender != msg.username else ""
         e.role = ROLES.get(msg.role, "")
         e.updated = self.now()
+
+    def card(self, group: str, user: str) -> str:
+        item = self.cache.get((group, user))
+        return item.card if item and self.now() - item.updated < DAY else ""
 
     def _budget(self, kind: str, now: float) -> bool:
         recent = self.calls[kind]

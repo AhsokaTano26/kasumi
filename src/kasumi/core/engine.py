@@ -378,7 +378,7 @@ class Engine:
                         reply = archive.search(peer, arg)
                     except ValueError as exc:
                         reply = str(exc)
-            case "qq" | "request":
+            case "qq" | "request" | "members":
                 if self.admin:
                     self._spawn(self.admin.handle(message, name, arg))
                     return
@@ -876,6 +876,7 @@ class Engine:
                     peer,
                     message.text,
                     transcribe=getattr(self.model, "transcribe", None),
+                    lookups=self.admin.lookups(peer) if self.admin else None,
                 ),
                 progress=job.advance,
             )
