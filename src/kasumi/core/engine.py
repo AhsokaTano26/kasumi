@@ -14,7 +14,16 @@ from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.bubbles import clean_reply
 from kasumi.core.commands import HELP, Command, parse
-from kasumi.core.conversation import Attachment, Channel, Message, Peer, Receipt, bubbles, persona
+from kasumi.core.conversation import (
+    Attachment,
+    Channel,
+    Message,
+    Peer,
+    Receipt,
+    bubbles,
+    persona,
+    reply_guide,
+)
 from kasumi.core.groups import GroupContext
 from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
@@ -399,6 +408,10 @@ class Engine:
                 reply = f"用户 OpenID {peer.user}"
                 if peer.group:
                     reply += f"\n群 OpenID {peer.group}"
+                elif peer.owner(self.config.access):
+                    reply += "\n身份：主人"
+                else:
+                    reply += "\n身份：普通用户"
             case "status" | "jobs":
                 reply = status_page(self._status(peer, history=name == "jobs"), name, arg)
             case "bg" | "job" | "after":
@@ -913,7 +926,11 @@ class Engine:
                     ],
                 )
             )
-            instructions = context.instructions
+            instructions = (
+                context.instructions
+                + "\n"
+                + reply_guide(group=bool(peer.group), style=self._style(peer))
+            )
             if roots := folders(self.config, peer):
                 instructions += (
                     "\n仅当用户明确要求图片且已知文件名时，可用 [image:目录别名/相对路径] 发图。"
@@ -925,8 +942,6 @@ class Engine:
                 )
             elif message.index or message.ref:
                 instructions += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
-            if self._style(peer) == "short":
-                instructions += "\n对方喜欢短句。每句话只讲一件事，尽量用简短的口语回答。"
             prompt = Request(
                 job.model,
                 instructions,

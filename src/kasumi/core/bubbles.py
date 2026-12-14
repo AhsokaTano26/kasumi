@@ -110,6 +110,7 @@ def bubbles(
     if limit <= 0:
         return []
     size = chat.bubble_chars
+    style = style or chat.bubble_style
     tokens = _CONTROL.split(clean_reply(text))
     parts: list[Bubble] = []
     for token in tokens:
@@ -122,9 +123,12 @@ def bubbles(
             elif images:
                 parts.append("[图片不可用]")
         elif token != "[[split]]" and token.strip():
-            parts.extend(
-                _wrap(token.strip(), size, style or chat.bubble_style, prefix if not parts else "")
-            )
+            parts.extend(_wrap(token.strip(), size, style, prefix if not parts else ""))
+    # A few words split into several notifications read poorly, especially in
+    # groups. Preserve deliberate short/plain mode, stickers and long answers.
+    if style == "smart" and len(parts) > 1 and all(isinstance(p, str) for p in parts):
+        if sum(map(len, parts)) + len(parts) - 1 <= min(size, 100):
+            limit = min(limit, 1 if group else 2)
     if (
         len(parts) > limit
         and sum(len(s) + 1 for s in parts[limit - 1 :] if isinstance(s, str)) > size + 1

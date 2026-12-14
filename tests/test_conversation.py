@@ -47,6 +47,41 @@ def test_persona_changes_are_loaded_without_crossing_private_boundaries(tmp_path
     assert "NEW" in prompt("bob")
 
 
+def test_default_character_is_shared_but_custom_personas_can_replace_it(tmp_path):
+    from kasumi.config import initialize
+
+    access = Access(owners=["alice"])
+
+    def voice(user, group=None):
+        return chat.persona(tmp_path, chat.Peer("1", user, group), access).instructions
+
+    for initialized in (False, True):
+        if initialized:
+            initialize(tmp_path)
+        for prompt in (voice("alice"), voice("bob"), voice("alice", "g")):
+            assert "户山香澄" in prompt and "Poppin'Party" in prompt and "吉他" in prompt
+            assert "alice" not in prompt and "bob" not in prompt
+    (tmp_path / "SOUL_LIGHT.md").write_text("我叫小雨")
+    assert "我叫小雨" in voice("bob") and "户山香澄" not in voice("bob")
+    assert "户山香澄" in voice("alice")
+
+
+def test_smart_chat_folds_bursts_without_dropping_content_or_fragments(tmp_path):
+    text = "哇！[[split]]你真的弹下来了！[[split]]哪一段最开心？"
+    assert chat.bubbles(text, {}, Chat()) == ["哇！", "你真的弹下来了！\n哪一段最开心？"]
+    assert chat.bubbles(text, {}, Chat(), group=True) == ["哇！\n你真的弹下来了！\n哪一段最开心？"]
+    assert len(chat.bubbles(text, {}, Chat(), style="short", group=True)) == 3
+    assert len(chat.bubbles(text, {}, Chat(), style="plain", group=True)) == 3
+    sticker = tmp_path / "hey.png"
+    assert chat.bubbles("哇！[sticker:hey]来啦！", {"hey": sticker}, Chat(), group=True) == [
+        "哇！",
+        sticker,
+        "来啦！",
+    ]
+    long = "先从这个和弦开始。" * 35
+    assert "".join(chat.bubbles(long, {}, Chat(), group=True)) == long
+
+
 def test_stickers_only_resolve_public_files_and_silence_must_be_explicit(tmp_path):
     folder = tmp_path / "stickers"
     folder.mkdir()
