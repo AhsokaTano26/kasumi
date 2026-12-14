@@ -12,6 +12,55 @@ A = Peer("1", "a", "room")
 B = Peer("1", "b", "room")
 
 
+async def test_group_ping_is_local_but_a_question_in_the_same_burst_takes_priority(tmp_path):
+    from test_engine import running
+
+    cfg = Chat(debounce_ms=20, group_repeat_limit=0)
+    async with running(tmp_path, chat=cfg) as (send, app, model, chat, _):
+
+        def ping(mid):
+            app.submit(Message(A, mid, "[仅 @ 了你]", bare_mention=True))
+
+        ping("1")
+        ping("2")
+        await app.drain()
+        assert not model.prompts and len(chat.messages) == 1 and chat.answer("2")
+        ping("3")
+        send("怎么调弦？", A, mid="question")
+        ping("4")
+        await app.drain()
+        assert [p.text for p in model.prompts] == ["怎么调弦？"]
+        assert chat.answer("question") and len(chat.messages) == 2
+        send("[仅 @ 了你]", A, mid="literal")
+        await app.drain()
+        assert model.prompts[-1].text == "[仅 @ 了你]"
+        ping("5")
+        await app.settle()
+        assert chat.answer("5") and len(model.prompts) == 2
+
+
+async def test_group_ping_respects_access_duplicates_and_limits_while_model_is_busy(tmp_path):
+    from test_engine import running
+
+    from kasumi.config import Access, OpenAI
+
+    async with running(
+        tmp_path,
+        access=Access(ignored_users=["b"]),
+        openai=OpenAI(router_model="router"),
+        chat=Chat(debounce_ms=0, group_repeat_limit=1),
+    ) as (send, app, model, chat, _):
+        send("slow", A)
+        await model.started.wait()
+        for peer, mid in [(B, "denied"), (A, "ping"), (A, "ping"), (A, "repeat")]:
+            app.submit(Message(peer, mid, "[仅 @ 了你]", bare_mention=True))
+        await chat.wait_for(1)
+        assert chat.answer("ping") and not model.cancelled.is_set()
+        model.release.set()
+        await app.drain()
+        assert len(chat.messages) == 2 and len(model.prompts) == 1
+
+
 def test_platform_full_messages_are_opt_in_and_unaddressed_events_are_passive():
     frame = {
         "op": 0,

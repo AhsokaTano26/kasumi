@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import random
 import re
 import time
 from collections import deque
@@ -153,7 +154,7 @@ class Engine:
             return
         if self.admin:
             self.admin.observe(message, command is not None)
-        if len(message.text) > self.config.chat.input_chars:
+        if not message.bare_mention and len(message.text) > self.config.chat.input_chars:
             self._notice(message, "消息太长了，请分段发送。")
         elif command:
             self._command(message, command)
@@ -243,7 +244,7 @@ class Engine:
         for bucket in (self.routing, self.waiting):
             if pending := bucket.pop(peer, None):
                 pending.task.cancel()
-                self._enqueue(pending.message, self.store.active(peer.key), ordinary=True)
+                self._dispatch(pending.message, route=False)
 
     def _finish_route(self, job: Job) -> None:
         # Only the classified turn may consume its pending follow-up. Other branches
@@ -489,9 +490,27 @@ class Engine:
                 return
         self._notice(message, reply)
 
-    def _dispatch(self, message: Message) -> None:
+    async def _acknowledge(self, message: Message) -> None:
+        text = random.choice(("嗯嗯，我在！", "诶，叫我吗？", "来啦～", "听见啦！"))
+        receipts = await self.channel.send(message, [text])
+        self._record_reply(message, text, receipts[0] if receipts else Receipt())
+
+    def _record_reply(self, message: Message, body: str, receipt: Receipt) -> None:
+        if self.admin:
+            self.admin.archive.record(message, reply=body, receipt=receipt)
+        self.groups.add(message, reply=body, index=receipt.index)
+
+    def _dispatch(self, message: Message, *, route: bool = True) -> None:
+        # A ping goes through admission and debounce but never interrupts a
+        # running answer or leaves the decision to respond up to the model.
+        if message.bare_mention:
+            self._spawn(self._acknowledge(message))
+            return
         peer = message.peer
         sid = self.store.active(peer.key)
+        if not route:
+            self._enqueue(message, sid, ordinary=True)
+            return
         job = self.jobs.get(sid)
         if peer in self.routing:
             self._flush(peer)
@@ -758,9 +777,7 @@ class Engine:
                     if isinstance(part, LocalImage)
                     else "[表情]"
                 )
-                if self.admin:
-                    self.admin.archive.record(message, reply=body, receipt=receipt)
-                self.groups.add(message, reply=body, index=receipt.index)
+                self._record_reply(message, body, receipt)
         if self.jobs.get(job.sid) is job:
             notify = None
             self.groups.commit(job.peer, job.sid, job.group_seen)

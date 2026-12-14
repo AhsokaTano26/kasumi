@@ -102,6 +102,7 @@ class Message:
     embedded: tuple[Embedded, ...] = ()
     assets: tuple[Attachment, ...] = ()
     archive_number: int = 0
+    bare_mention: bool = False
 
     @property
     def has_media(self) -> bool:

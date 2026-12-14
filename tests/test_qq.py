@@ -59,7 +59,7 @@ def test_only_the_real_event_body_is_used_for_commands_and_routing():
         {"d": {**event()["d"], "author": {"id": "../room"}}},
         {"d": {**event()["d"], "id": ""}},
         {"d": {**event()["d"], "content": 123}},
-        {"d": {**event()["d"], "content": "  "}},
+        {"t": "C2C_MESSAGE_CREATE", "d": {**event()["d"], "content": "  "}},
     ],
 )
 def test_ignore_non_at_bot_malformed_and_empty_events(change):
@@ -294,6 +294,44 @@ async def test_visible_reference_is_separate_from_passive_reply_and_only_on_firs
     assert [ref.reference for ref in refs] == ["quoted==", ""]
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"content": ""},
+        {"content": " \t\u3000"},
+        {"content": " \u200b \ufeff\t\u200b "},
+        {"content": None, "message_type": 0},
+        {"message_type": 0},
+        {"content": " ", "message_type": "0", "attachments": []},
+    ],
+)
+def test_group_at_itself_identifies_a_direct_call_without_redundant_fields(fields):
+    frame = event()
+    del frame["d"]["content"]
+    frame["d"].update(fields)
+    msg = qq.decode("1234", frame)
+    assert msg and msg.bare_mention and msg.text == "[仅 @ 了你]" and not msg.ambient
+    frame["t"] = "GROUP_MESSAGE_CREATE"
+    assert qq.decode("1234", frame, full_groups=["my_group"]) is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"message_type": 1},
+        {"message_type": False},
+        {"message_type": 103},
+        {"attachments": [{"content_type": "other"}]},
+        {"msg_elements": [{}]},
+    ],
+)
+def test_group_at_does_not_turn_unknown_types_or_unreadable_media_into_a_call(extra):
+    frame = event()
+    frame["d"].update(content="", **extra)
+    assert qq.decode("1234", frame) is None
+
+
 def test_bare_group_mention_can_be_distinguished_from_an_unusable_attachment():
     frame = event()
     frame["d"].update(content="", message_type=0)
@@ -301,6 +339,9 @@ def test_bare_group_mention_can_be_distinguished_from_an_unusable_attachment():
     frame["d"]["content"] = "<@robot>"
     frame["d"]["mentions"] = [{"member_openid": "robot", "is_you": True}]
     assert qq.decode("1234", frame).text == "[仅 @ 了你]"
+    frame["t"] = "GROUP_MESSAGE_CREATE"
+    assert qq.decode("1234", frame, full_groups=["my_group"]).bare_mention
+    frame["t"] = "GROUP_AT_MESSAGE_CREATE"
     frame["d"].update(attachments=[{"content_type": "voice"}])
     assert qq.decode("1234", frame) is None
     frame["t"] = "C2C_MESSAGE_CREATE"

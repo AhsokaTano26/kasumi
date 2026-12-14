@@ -159,11 +159,15 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
                 "id": "group",
             },
         }
+        ping = {**group, "s": 5, "d": {**group["d"], "id": "ping"}}
+        del ping["d"]["content"]
         for frame in (
             dm,
             dm,
             {**dm, "s": 3, "d": {**dm["d"], "id": "second", "content": "我是谁"}},
             group,
+            ping,
+            ping,
         ):
             await ws.send(json.dumps(frame))
         await ws.send(json.dumps({"op": 7}))
@@ -220,6 +224,10 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
         for path, auth, data in calls
         if auth == "QQBot qq-from-platform" and path.endswith("/messages")
     ]
+    ping = [m for m in messages if m[1] == "ping"]
+    assert len(ping) == 1 and ping[0][:3] == ("/v2/groups/room/messages", "ping", 1)
+    assert 1 <= len(ping[0][3]) <= 16 and "@" not in ping[0][3]
+    messages.remove(ping[0])
     assert sorted(messages) == [
         ("/v2/groups/room/messages", "group", 1, "你好"),
         *(

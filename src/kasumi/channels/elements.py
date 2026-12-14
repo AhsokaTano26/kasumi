@@ -240,6 +240,8 @@ def decode(
         return None
     user = author.get("member_openid" if group else "user_openid") or author.get("id")
     msg_id, content = data.get("id"), data.get("content", "")
+    if group and content is None:
+        content = ""
     if (
         not isinstance(user, str)
         or not isinstance(msg_id, str)
@@ -263,14 +265,19 @@ def decode(
         if isinstance(parent, str) and INDEX.fullmatch(parent) and parent != refs.get("msg_idx"):
             refs["ref_msg_idx"] = parent
     text = "" if auxiliary else content.strip()
-    if not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx")):
-        # GROUP_AT strips the leading bot mention and normally excludes it from
-        # mentions. A valid empty text event is different from unreadable media.
-        bare = self_mention or (not full and data.get("message_type") == 0 and "content" in data)
+    if re.fullmatch(r"[\s\u200b\ufeff]+", text):
+        text = ""
+    bare = not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx"))
+    if bare:
+        # GROUP_AT itself is the address. QQ strips the leading mention, so
+        # neither an echo in mentions nor a redundant text field is required.
+        typ = data.get("message_type")
         if (
-            not (group and addressed and bare)
+            not (group and addressed)
+            or (typ is not None and str(typ) != "0")
             or data.get("attachments")
             or data.get("msg_elements")
+            or data.get("ark_data")
         ):
             return None
         text = "[仅 @ 了你]"
@@ -296,6 +303,7 @@ def decode(
         index=refs.get("msg_idx", ""),
         ref=refs.get("ref_msg_idx", ""),
         ambient=not addressed,
+        bare_mention=bare,
         files=files,
         names=tuple(
             name
