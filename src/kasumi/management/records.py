@@ -47,6 +47,11 @@ class Records:
             CREATE TABLE IF NOT EXISTS qq_sent(
                 bot TEXT,msg TEXT,kind TEXT,oid TEXT,created INTEGER,PRIMARY KEY(bot,msg)
             );
+            CREATE TABLE IF NOT EXISTS qq_push(
+                bot TEXT,kind TEXT,oid TEXT,stamp REAL
+            );
+            CREATE INDEX IF NOT EXISTS push_by_bot ON qq_push(bot,kind,stamp);
+            CREATE INDEX IF NOT EXISTS push_by_target ON qq_push(bot,kind,oid,stamp);
         """)
 
     def purge(self, days: int):
@@ -65,6 +70,7 @@ class Records:
                 "DELETE FROM qq_tickets WHERE bot=? AND created<?", (self.bot, now - 86400 * days)
             )
             self.db.execute("DELETE FROM qq_sent WHERE bot=? AND created<?", (self.bot, now - 120))
+            self.db.execute("DELETE FROM qq_push WHERE bot=? AND stamp<=?", (self.bot, now - 86400))
 
     def update(self, kind: str, oid: str, allowed: bool, stamp: int) -> bool:
         with self.db:
@@ -116,6 +122,32 @@ class Records:
             (self.bot, *target(peer)),
         ).fetchone()
         return not row or bool(row[0])
+
+    def reserve_push(self, peer: Peer, *, now: float | None = None) -> bool:
+        """Reserve before POST. An unknown delivery outcome still consumes a slot."""
+        if peer.bot != self.bot:
+            return False
+        now = time.time() if now is None else now
+        kind, oid = target(peer)
+        with self.db:
+            self.db.execute(
+                "DELETE FROM qq_push WHERE bot=? AND kind=? AND stamp<=?",
+                (self.bot, kind, now - 86400),
+            )
+            minute, second = self.db.execute(
+                "SELECT count(*),count(*) FILTER (WHERE stamp>?) FROM qq_push WHERE bot=? AND kind=? AND stamp>?",
+                (now - 1, self.bot, kind, now - 60),
+            ).fetchone()
+            if minute >= 30 or (kind == "user" and second >= 5):
+                return False
+            day, recent = self.db.execute(
+                "SELECT count(*),count(*) FILTER (WHERE stamp>?) FROM qq_push WHERE bot=? AND kind=? AND oid=?",
+                (now - 60, self.bot, kind, oid),
+            ).fetchone()
+            if day >= 1000 or recent >= 20:
+                return False
+            self.db.execute("INSERT INTO qq_push VALUES (?,?,?,?)", (self.bot, kind, oid, now))
+        return True
 
     def event(self, identity: str, text: str) -> bool:
         tag = hashlib.sha256(identity.encode()).hexdigest()

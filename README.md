@@ -157,7 +157,11 @@ audio_ids = []
 | `members 群ID 关键词 [page=页码]` | 按昵称、已见群名片、角色或成员 OpenID 搜索。每次最多新增 5 个平台页，按提示重复查询可继续。成员页在内存中复用 120 秒 |
 | `requests [页码]`、`resolve 请求ID` | 列出、办结访客登记的请求 |
 | `send user 用户ID 正文`、`send group 群ID 正文` | 只向 `send_users` 或 `send_groups` 明确列出的目标主动发文字，需平台授权。群还必须在管理名单中 |
+| `send-image group 群ID 乐队/合照.png`、`send-image user 用户ID 乐队/合照.png` | 发送单张图片，要求发送者和目标同时获准使用该目录。上传失败不会再发文字 |
+| `send group 群ID reply=last 明天见` | 引用该目标最近一条已观察的非命令来信。可将 `last` 换为 QQ 消息 ID 或引用索引，文字和图片均可用。仅匹配内存中同一聊天一小时内可引用的消息，最多 2048 个查找键 |
 | `sent`、`recall 消息ID` | 列出或撤回本应用两分钟内有本地发送记录的机器人消息。不会撤回其他成员的消息 |
+
+主动发送前同时检查本地拒收记录和平台的 [好友推送开关](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_info.get.html) 或 [群推送开关](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)。无法确认允许时不发送。按 [单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html) 和 [群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html) 分别限制每分钟 30 条，单聊另限每秒 5 条。同一目标每分钟最多 20 条、滚动 24 小时最多 1000 条。按发送尝试计数，跨重启保留目标和时间。平台可能另有限制。[原生表情表态](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/trans/emoji.html)只适用于频道，群聊和私聊不调用该接口。
 
 `member_query_groups` 可列出允许群成员用 `/a members [关键词]` 查本群名单的纳管群。不会显示完整成员 OpenID。此功能依赖 QQ [群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html)权限。只有再加入 `member_tool_groups` 的群才会向模型开放只读的 `qq_members` 查询，命中的昵称和角色会交给模型。两项默认都关闭。管理启用后，通讯录中的私聊昵称、手动查询的群名与人数按 `keep_days` 保留，不存头像或跨应用标识。
 

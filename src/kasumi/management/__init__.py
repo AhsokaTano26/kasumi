@@ -7,12 +7,13 @@ import time
 
 import httpx
 
-from kasumi.channels.qq import QQClient, QQError
+from kasumi.channels.qq import PushDenied, QQClient, QQError
 from kasumi.config import Settings
-from kasumi.core.conversation import Message, Peer
+from kasumi.core.conversation import Message, Peer, Receipt
 from kasumi.core.sessions import Store
 from kasumi.management.archive import Archive
 from kasumi.management.directory import Members, number, query
+from kasumi.management.outbound import Outbound
 from kasumi.management.profiles import Profiles
 from kasumi.management.records import Records, short, valid
 from kasumi.management.reviews import Reviews
@@ -25,7 +26,9 @@ groups、contacts [关键词] [page=页码]，events、sent [页码]
 user 用户ID、group 群ID、bot 群ID
 members 群ID [页码] [段号]、member 群ID 成员ID
 members 群ID 关键词 [page=页码]
-send user或group 目标ID 内容、recall 消息ID
+send user或group 目标ID [reply=消息ID] 内容
+send-image user或group 目标ID [reply=消息ID] 目录别名/文件名
+recall 消息ID
 requests [页码]、resolve 请求ID
 history 群ID 关键词
 pending 群ID [页码]、sync 群ID、review 申请编号
@@ -68,6 +71,7 @@ class Console:
         self.bot = cfg.qq.app_id
         self.records = Records(store.db, self.bot)
         self.archive = Archive(self.opts, store.db, self.bot)
+        self.outbound = Outbound(cfg, api)
         self.profiles = Profiles(cfg, api)
         self.tasks: set[asyncio.Task] = set()
         self.directory = Members(cfg, api, self.profiles)
@@ -76,6 +80,7 @@ class Console:
         self.members = self.reviews.enabled
         self.monitor: asyncio.Task | None = None
         api.may_push = self.records.may_push
+        api.reserve_push = self.records.reserve_push
         if self.opts.enabled:
             api.on_sent = self.sent
             self.cleanup()
@@ -129,9 +134,10 @@ class Console:
             )
         return tools
 
-    def sent(self, peer: Peer, mid: str):
+    def sent(self, peer: Peer, receipt: Receipt):
         if not peer.group or self.managed(peer.group):
-            self.records.note_sent(peer, mid)
+            self.records.note_sent(peer, receipt.id)
+            self.outbound.remember(peer, receipt.id, receipt.index)
 
     def event(self, frame: dict):
         kind = frame.get("t")
@@ -163,6 +169,10 @@ class Console:
         label, allowed = EVENTS[kind]
         if not self.records.update("group" if group else "user", oid, allowed, stamp):
             return
+        if not allowed:
+            self.outbound.forget(
+                Peer(self.bot, "bot", oid) if group else Peer(self.bot, oid), whole=True
+            )
         if kind == "FRIEND_DEL":
             self.profiles.clear(Peer(self.bot, oid))
         if kind == "GROUP_DEL_ROBOT":
@@ -219,6 +229,7 @@ class Console:
         if not peer.group and msg.sender:
             self.records.remember_name("user", peer.user, msg.sender)
         if not is_command:
+            self.outbound.remember(peer, msg.id, msg.index, incoming=True)
             self.archive.record(msg)
         if first and self.opts.first_contact and not peer.group and not peer.owner(self.cfg.access):
             body = f"首次私聊 · {peer.user}"
@@ -268,15 +279,15 @@ class Console:
                     elif name == "request":
                         reply = self.request(msg, arg)
                     else:
-                        reply = await self.execute(arg)
-            except ValueError as error:
+                        reply = await self.execute(msg.peer, arg)
+            except (ValueError, PushDenied) as error:
                 reply = str(error)
             except (httpx.HTTPError, QQError, TimeoutError) as error:
                 log.warning("QQ 管理请求失败 %s", type(error).__name__)
                 reply = "未确认操作结果。请检查机器人权限、目标状态和平台记录，避免重复提交。"
         await self.api.send(msg, [reply[:1250]])
 
-    async def execute(self, arg: str) -> str:
+    async def execute(self, actor: Peer, arg: str) -> str:
         key, _, params = arg.partition(" ")
         params = params.strip()
         first, _, rest = params.partition(" ")
@@ -304,8 +315,8 @@ class Console:
             return self.records.tickets(number(params))
         if key == "resolve":
             return "已处理。" if self.records.resolve(params) else "没有该待处理请求。"
-        if key == "send":
-            return await self.send(first, rest)
+        if key in {"send", "send-image"}:
+            return await self.outbound.send(actor, first, rest, image=key == "send-image")
         if key == "recall":
             route = self.records.take_message(params)
             if not route or (route[0] == "group" and not self.managed(route[1])):
@@ -360,26 +371,8 @@ class Console:
             )
         )
 
-    async def send(self, kind: str, params: str) -> str:
-        ident, _, body = params.partition(" ")
-        if not valid(ident) or not body.strip() or len(body) > 900:
-            return "用法 /a qq send user或group 目标ID 文字，限 900 字。"
-        if (
-            kind == "user"
-            and ident in self.opts.send_users
-            and ident not in self.cfg.access.ignored_users
-        ):
-            peer = Peer(self.bot, ident)
-        elif kind == "group" and ident in self.opts.send_groups and self.managed(ident):
-            peer = Peer(self.bot, "bot", ident)
-        else:
-            return "没有该目标的主动消息权限。"
-        if not self.records.may_push(peer):
-            return "目标已拒绝主动推送或已解除关系。"
-        msg_id = await self.api.push(peer, body)
-        return f"已发送 {msg_id}"
-
     def clear(self, peer: Peer):
+        self.outbound.forget(peer)
         self.profiles.clear(peer)
         self.records.clear(peer)
         self.archive.clear(peer)

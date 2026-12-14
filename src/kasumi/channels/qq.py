@@ -35,6 +35,10 @@ class InvalidToken(QQError):
     pass
 
 
+class PushDenied(QQError):
+    """Fixed, local preflight messages, safe for the operator."""
+
+
 def _check(response: httpx.Response) -> dict:
     if response.status_code == 401:
         raise InvalidToken("QQ HTTP 401")
@@ -73,8 +77,9 @@ class QQClient(AbstractAsyncContextManager):
         self._expires = 0.0
         self._lock = asyncio.Lock()
         self._uploads = asyncio.Semaphore(2)
-        self.on_sent: Callable[[Peer, str], None] | None = None
+        self.on_sent: Callable[[Peer, Receipt], None] | None = None
         self.may_push: Callable[[Peer], bool] | None = None
+        self.reserve_push: Callable[[Peer], bool] | None = None
 
     async def __aexit__(self, *exc):
         await self.http.aclose()
@@ -110,9 +115,18 @@ class QQClient(AbstractAsyncContextManager):
                 self._expires = time.monotonic() + lifetime - min(60, lifetime / 10)
             return self._token
 
-    async def _request(self, path: str, data: dict | None = None, *, delete: bool = False) -> dict:
+    async def _request(
+        self,
+        path: str,
+        data: dict | None = None,
+        *,
+        delete: bool = False,
+        guard: Callable[[], None] | None = None,
+    ) -> dict:
         for attempt in range(2):
             token = await self.token()
+            if guard:
+                guard()
             resp = await self.http.request(
                 "DELETE" if delete else "GET" if data is None else "POST",
                 API + path,
@@ -149,7 +163,9 @@ class QQClient(AbstractAsyncContextManager):
             raise QQError("无效表情")
         return data
 
-    async def _upload(self, target: str, path: Path | LocalImage) -> str:
+    async def _upload(
+        self, target: str, path: Path | LocalImage, *, guard: Callable[[], None] | None = None
+    ) -> str:
         async with self._uploads:
             data = (
                 await asyncio.to_thread(path.read)
@@ -161,7 +177,7 @@ class QQClient(AbstractAsyncContextManager):
                 "srv_send_msg": False,
                 "file_data": base64.b64encode(data).decode(),
             }
-            info = (await self._request(target + "/files", payload)).get("file_info")
+            info = (await self._request(target + "/files", payload, guard=guard)).get("file_info")
         if not isinstance(info, str) or not info:
             raise QQError("QQ 未返回图片上传结果")
         return info
@@ -210,30 +226,68 @@ class QQClient(AbstractAsyncContextManager):
         path = "groups" if kind == "group" else "users"
         await self._request(f"/v2/{path}/{ident}/messages/" + quote(msg_id, safe=""), delete=True)
 
-    def _record(self, peer: Peer, result: dict) -> str:
+    def _record(self, peer: Peer, result: dict, reference: str = "") -> Receipt:
         mid = result.get("id")
-        if not isinstance(mid, str) or not 0 < len(mid) <= 512:
-            return ""
-        if self.on_sent:
-            self.on_sent(peer, mid)
-        return mid
-
-    async def push(self, peer: Peer, text: str) -> str:
-        if peer.bot != self.config.app_id:
-            raise QQError("无法跨应用发送消息")
-        if self.may_push and not self.may_push(peer):
-            raise QQError("目标已拒绝机器人主动消息")
-        if not peer.group:
-            info = await self.user_info(peer.user)
-            if info.get("allow_proactive_msg") is not True or (
-                self.may_push and not self.may_push(peer)
-            ):
-                raise QQError("目标没有开启机器人主动消息")
-        target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
-        return self._record(
-            peer,
-            await self._request(target + "/messages", {"msg_type": 0, "content": plain_text(text)}),
+        detail = result.get("ext_info")
+        idx = detail.get("ref_idx") if isinstance(detail, dict) else None
+        receipt = Receipt(
+            mid if isinstance(mid, str) and 0 < len(mid) <= 512 else "",
+            idx if isinstance(idx, str) and INDEX.fullmatch(idx) else "",
+            reference,
         )
+        if self.on_sent:
+            self.on_sent(peer, receipt)
+        return receipt
+
+    async def push(
+        self,
+        peer: Peer,
+        text: str | LocalImage,
+        *,
+        reference: str = "",
+        allowed: Callable[[], bool] | None = None,
+    ) -> str:
+        if peer.bot != self.config.app_id or (reference and not INDEX.fullmatch(reference)):
+            raise PushDenied("目标或引用不属于当前应用。")
+
+        def check():
+            if (self.may_push and not self.may_push(peer)) or (allowed and not allowed()):
+                raise PushDenied("目标已拒绝主动推送或未获授权。")
+
+        check()
+        info = (
+            await self.group_info(peer.group, state=True)
+            if peer.group
+            else await self.user_info(peer.user)
+        )
+        if info.get("allow_proactive_msg") is not True:
+            raise PushDenied("目标拒绝或没有开启机器人主动消息。")
+        check()
+        target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
+        if isinstance(text, LocalImage):
+            try:
+                image = await self._upload(target, text, guard=check)
+            except (OSError, ValueError):
+                raise PushDenied("图片不可读取或格式无效，未发送。") from None
+            data = {"msg_type": 7, "media": {"file_info": image}}
+        else:
+            data = {"msg_type": 0, "content": plain_text(text)}
+        if reference:
+            data["message_reference"] = {"message_id": reference}
+        reserved = False
+
+        def before_send():
+            nonlocal reserved
+            check()
+            if not reserved and self.reserve_push and not self.reserve_push(peer):
+                raise PushDenied("主动消息达到本地频率上限，未发送。")
+            reserved = True
+
+        result = await self._request(target + "/messages", data, guard=before_send)
+        receipt = self._record(peer, result, reference)
+        if not receipt.id:
+            raise QQError("未收到消息回执")
+        return receipt.id
 
     async def send(self, message: Message, parts: list[Bubble]) -> list[Receipt]:
         receipts = []
@@ -263,15 +317,8 @@ class QQClient(AbstractAsyncContextManager):
             else:
                 data.update(msg_type=0, content=plain_text(part))
             result = await self._request(target + "/messages", data)
-            mid = self._record(peer, result)
-            detail = result.get("ext_info")
-            idx = detail.get("ref_idx") if isinstance(detail, dict) else None
             receipts.append(
-                Receipt(
-                    mid,
-                    idx if isinstance(idx, str) and INDEX.fullmatch(idx) else "",
-                    target_ref if seq == message.seq and target_ref else "",
-                )
+                self._record(peer, result, data.get("message_reference", {}).get("message_id", ""))
             )
         return receipts
 

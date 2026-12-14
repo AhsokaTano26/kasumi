@@ -361,6 +361,8 @@ async def test_passive_replies_never_turn_literal_text_into_a_group_wide_ping():
     async def http(req):
         if "getAppAccessToken" in req.url.path:
             return httpx.Response(200, json={"access_token": "x", "expires_in": 3600})
+        if req.url.path.endswith("/bot_state"):
+            return httpx.Response(200, json={"allow_proactive_msg": True})
         bodies.append(json.loads(req.content))
         return httpx.Response(200, json={"id": "m"})
 
