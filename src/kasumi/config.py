@@ -235,6 +235,8 @@ class JoinRule(Options):
 class Management(Options):
     enabled: bool = False
     groups: list[OpenID] = []
+    profile_groups: list[OpenID] = []
+    profile_private: bool = False
     owner_alerts: list[OpenID] = []
     send_groups: list[OpenID] = []
     review_groups: list[OpenID] = []
@@ -255,6 +257,8 @@ class Management(Options):
 
     @model_validator(mode="after")
     def check_scope(self) -> Self:
+        if set(self.profile_groups) - set(self.groups):
+            raise ValueError("资料查询群必须包含在 management.groups 中")
         if set(self.archive_groups) - set(self.groups) or set(self.member_history_groups) - set(
             self.archive_groups
         ):

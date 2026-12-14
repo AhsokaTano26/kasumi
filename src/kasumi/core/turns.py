@@ -120,6 +120,10 @@ def merge(first: Message, last: Message) -> Message:
         files=tuple(dict.fromkeys(first.files + last.files)),
         names=tuple(dict.fromkeys(first.names + last.names)),
         handoff=last.handoff or first.handoff,
+        sender=last.sender or first.sender,
+        username=last.username or first.username,
+        role=last.role or first.role,
+        scene=last.scene or first.scene,
     )
 
 

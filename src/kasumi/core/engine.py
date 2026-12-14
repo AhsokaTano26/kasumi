@@ -804,6 +804,7 @@ class Engine:
                 persona, self.config.home, peer, self.config.access, include_memory=opts.enabled
             )
             recalled = await context_for(self.config, self.store, peer, job.sid, message.text)
+            profile = await self.admin.profiles.describe(message) if self.admin else ""
             text, images, pdf, excerpts = await self._inputs(job, message)
             job.seen, notes = self.store.notes(peer.key, job.sid)
             job.group_seen, group = self.groups.context(message, job.sid)
@@ -814,6 +815,7 @@ class Engine:
                     None,
                     [
                         recalled,
+                        profile,
                         message.handoff,
                         *excerpts,
                         *notes,

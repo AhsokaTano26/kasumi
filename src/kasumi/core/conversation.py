@@ -70,6 +70,8 @@ class Message:
     reference: str | None = None
     files: tuple[Attachment, ...] = ()
     names: tuple[str, ...] = ()
+    username: str = ""
+    scene: str = ""
 
     @property
     def has_media(self) -> bool:

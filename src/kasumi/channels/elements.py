@@ -178,6 +178,8 @@ def decode(
         ):
             return None
         text = "[仅 @ 了你]"
+    scene = data.get("message_scene")
+    source = scene.get("source") if isinstance(scene, dict) else None
     return Message(
         peer,
         msg_id,
@@ -186,6 +188,10 @@ def decode(
         quote,
         pdf,
         sender=_label(author),
+        username=_string(author.get("username"), 40),
+        scene=source
+        if isinstance(source, str) and re.fullmatch(r"[a-zA-Z_]{1,32}", source)
+        else "",
         role=_string(author.get("member_role"), 16),
         index=refs.get("msg_idx", ""),
         ref=refs.get("ref_msg_idx", ""),

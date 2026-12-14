@@ -12,6 +12,7 @@ from kasumi.config import Settings
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.sessions import Store
 from kasumi.management.archive import Archive
+from kasumi.management.profiles import Profiles
 from kasumi.management.records import Records, short, valid
 from kasumi.management.reviews import Reviews
 
@@ -51,6 +52,7 @@ class Console:
         self.bot = cfg.qq.app_id
         self.records = Records(store.db, self.bot)
         self.archive = Archive(self.opts, store.db, self.bot)
+        self.profiles = Profiles(cfg, api)
         self.tasks: set[asyncio.Task] = set()
         self.cursors: dict[tuple[str, int], str] = {}
         self.greetings: OrderedDict[str, float] = OrderedDict()
@@ -104,6 +106,10 @@ class Console:
         label, allowed = EVENTS[kind]
         if not self.records.update("group" if group else "user", oid, allowed, stamp):
             return
+        if kind == "FRIEND_DEL":
+            self.profiles.clear(Peer(self.bot, oid))
+        if kind == "GROUP_DEL_ROBOT":
+            self.profiles.leave(oid)
         if not group and self.opts.auto_greetings:
             if kind in {"FRIEND_ADD", "FRIEND_DEL"}:
                 self.greetings.pop(oid, None)
@@ -140,6 +146,7 @@ class Console:
         peer = msg.peer
         if peer.group and not self.managed(peer.group):
             return
+        self.profiles.observe(msg)
         first = self.records.first(peer)
         if not is_command:
             self.archive.record(msg)
@@ -289,6 +296,7 @@ class Console:
         return f"已发送 {msg_id}"
 
     def clear(self, peer: Peer):
+        self.profiles.clear(peer)
         self.records.clear(peer)
         self.archive.clear(peer)
 

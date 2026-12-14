@@ -145,6 +145,8 @@ audio_ids = []
 
 `[management]` 默认关闭。设 `enabled = true` 并配置 `groups` 后，可在主人私聊中发送 `/a qq` 查看帮助。此处的 `groups` 是单独的管理名单，空列表表示不管理任何群。管理命令不交给模型。
 
+当前消息的昵称、群名片和群内角色可以作为聊天背景提供给模型，不影响权限。需要自动补全时，在 `[management]` 开启 `profile_private = true` 或在 `profile_groups` 列出已纳管的群。前者仅在缺少私聊昵称时查询[好友资料](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_info.get.html)，后者可查询[群名](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_info.get.html)和缺少的[成员昵称](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members_member_openid.get.html)。接口需要相应权限。资料按群和私聊隔离，仅在内存中缓存，24 小时后按需刷新，查询失败时最多沿用到 48 小时。普通旁听消息不触发额外查询。
+
 | 接在 `/a qq` 后的命令 | 功能 |
 | --- | --- |
 | `contacts`、`groups`、`events`，可附页码 | 查看本应用收到的用户、群关系和事件，包含添加、移除和主动推送开关变化。没有历史联系人全量导入 |
