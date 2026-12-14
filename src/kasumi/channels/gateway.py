@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 import random
+import time
 from collections.abc import Callable
 
 import httpx
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
+from kasumi import metrics
 from kasumi.channels.qq import QQClient, QQError, decode
 from kasumi.core.conversation import QQ_EVENT_BYTES, Message
 
@@ -76,6 +78,8 @@ class Gateway:
             full_groups=self.api.config.full_groups,
             record_all=self.record_all,
         ):
+            if stats := metrics.current.get():
+                stats.received += 1
             self.on_message(message)
         elif self.on_event:
             self.on_event(frame)
@@ -121,9 +125,13 @@ class Gateway:
                     return
                 case 11:
                     awaiting_ack = False
+                    if stats := metrics.current.get():
+                        stats.ack = int(time.time())
 
     async def connect_once(self) -> None:
         self.ready = False
+        if stats := metrics.current.get():
+            stats.ack = 0
         url = await self.api.gateway()
         async with connect(
             url,

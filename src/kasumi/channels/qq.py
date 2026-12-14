@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
+from kasumi import metrics
 from kasumi.channels import markdown
 from kasumi.channels.elements import INDEX
 from kasumi.channels.elements import decode as decode
@@ -342,6 +343,8 @@ class QQClient(AbstractAsyncContextManager):
         elif stream and data["input_state"] != 10:
             log.debug("分片已确认 %s index=%d", label, data["index"])
         else:
+            if stats := metrics.current.get():
+                stats.sent += 1
             log.info("发送成功 %s", label)
         return result
 

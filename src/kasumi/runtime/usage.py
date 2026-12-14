@@ -9,6 +9,7 @@ from contextvars import ContextVar
 import httpx
 import openai
 
+from kasumi import metrics
 from kasumi.runtime.diagnostics import failure_detail
 
 log = logging.getLogger(__name__)
@@ -126,6 +127,8 @@ class ModelLog:
 
     def __exit__(self, exc_type, exc, tb):
         failure = exc is not None and not isinstance(exc, asyncio.CancelledError)
+        if stats := metrics.current.get():
+            stats.model(self.elapsed, failure, self.search_calls, self.rounds)
         if isinstance(exc, asyncio.CancelledError):
             result = "取消"
         elif isinstance(exc, (TimeoutError, openai.APITimeoutError, httpx.TimeoutException)):

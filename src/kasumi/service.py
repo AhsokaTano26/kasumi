@@ -12,12 +12,12 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kasumi import notice
+from kasumi import metrics, notice
 from kasumi.config import ConfigError, Settings
 
 if os.name == "posix":
@@ -149,6 +149,7 @@ class Health:
         self.path = settings.database.parent / f"qq-{settings.qq.app_id}.json"
         self.lock = self.path.with_suffix(".lock")
         self.instance = ""
+        self.stats = metrics.Counters()
         self.launch = os.environ.get(LAUNCH_ENV, "")
         if self.launch and not re.fullmatch("[a-f0-9]{32}", self.launch):
             raise ConfigError("后台服务标识无效。")
@@ -178,6 +179,7 @@ class Health:
             "status": status,
             "foreground": foreground,
             "background": background,
+            "stats": self.stats.snapshot(),
         }
         fd, tmp = tempfile.mkstemp(dir=self.path.parent)
         try:
@@ -212,6 +214,34 @@ class Health:
             )
         except (OSError, KeyError, ValueError):
             return False
+
+    def snapshot(self, launch: str | None = None) -> dict:
+        """Never render stale records or free-form content from the state directory."""
+        try:
+            body = self._read()
+            fields = ("time", "foreground", "background")
+            if (
+                (launch is not None and body.get("launch") != launch)
+                or not body["instance"]
+                or body["instance"] != self.active_instance()
+                or body["status"] not in ("ready", "connecting", "stopping")
+                or any(type(body[k]) is not int or not 0 <= body[k] < 10**16 for k in fields)
+                or not 0 <= int(time.time()) - body["time"] <= 35
+            ):
+                return {}
+            data = body.get("stats", {})
+            stats = (
+                {
+                    key: value
+                    for key, value in data.items()
+                    if key in metrics.FIELDS and type(value) is int and 0 <= value < 10**16
+                }
+                if isinstance(data, dict)
+                else {}
+            )
+            return {key: body[key] for key in fields} | {"status": body["status"], "stats": stats}
+        except (OSError, KeyError, ValueError):
+            return {}
 
     def check(self, idle: bool = False, *, launch: str | None = None) -> tuple[int, str]:
         try:
@@ -288,10 +318,9 @@ class Health:
 
 
 async def serve(app: "Engine", gateway: "Gateway", *, health: Health | None = None):
-    if health is not None:
-        return await _serve(app, gateway, health)
-    health = Health(app.config)
-    with health.exclusive():
+    owned = health is None
+    health = health or Health(app.config)
+    with health.exclusive() if owned else nullcontext(), metrics.track(health.stats):
         await _serve(app, gateway, health)
 
 
