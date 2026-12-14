@@ -119,3 +119,32 @@ async def test_a_gateway_that_never_confirms_login_is_reconnected(monkeypatch):
         monkeypatch.setattr(gateway, "LOGIN_TIMEOUT", 0.1, raising=False)
         with pytest.raises(QQError, match="登录确认"):
             await asyncio.wait_for(gateway.Gateway(api, lambda m: None).connect_once(), 1)
+
+
+async def test_qq_gateway_loads_the_async_system_socks_connector(monkeypatch):
+    """macOS may advertise both HTTP and SOCKS even without proxy environment variables."""
+    from urllib import request
+
+    from python_socks.async_.asyncio import Proxy
+
+    async def stop_at_proxy(self, dest_host, dest_port, **kwargs):
+        assert (dest_host, dest_port) == ("qq-gateway.invalid", 443)
+        raise OSError("test proxy reached")
+
+    monkeypatch.setattr(request, "proxy_bypass", lambda host: False)
+    monkeypatch.setattr(
+        request,
+        "getproxies",
+        lambda: {"socks": "http://127.0.0.1:1", "https": "http://127.0.0.1:2"},
+    )
+    monkeypatch.setattr(Proxy, "connect", stop_at_proxy)
+
+    async def gateway_url():
+        return "wss://qq-gateway.invalid/websocket/"
+
+    async with QQClient(
+        QQ(app_id="12", secret="s"), transport=httpx.MockTransport(token_endpoint)
+    ) as api:
+        monkeypatch.setattr(api, "gateway", gateway_url)
+        with pytest.raises(OSError, match="test proxy reached"):
+            await gateway.Gateway(api, lambda message: None).connect_once()
