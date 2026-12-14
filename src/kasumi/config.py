@@ -70,6 +70,7 @@ class OpenAI(Options):
     timeout_seconds: float = Field(60, gt=0, le=300)
     stream: bool = False
     stream_idle_seconds: float = Field(30, gt=0, le=300)
+    stream_idle_by_model: dict[ModelName, Annotated[float, Field(gt=0, le=300)]] = {}
     stream_tool_idle_seconds: float | None = Field(None, gt=0, le=300)
     resume_attempts: int = Field(0, ge=0, le=2)
     retry_transient: int = Field(0, ge=0, le=2)

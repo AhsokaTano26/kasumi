@@ -483,3 +483,48 @@ async def test_only_assistant_output_text_is_eligible_for_the_live_preview():
         seen.clear()
         await model.generate(request(on_text=delta, web_search=True))
         assert not seen
+
+
+async def test_model_specific_idle_and_retry_budget_never_override_global_timeout():
+    from kasumi.runtime.streams import Exchange
+
+    cfg = OpenAI(
+        api_key="test",
+        stream=True,
+        stream_idle_seconds=2,
+        stream_idle_by_model={"mini": 9},
+        stream_tool_idle_seconds=11,
+        timeout_seconds=16,
+        resume_attempts=2,
+    )
+    exchange = Exchange(cfg, request())
+    assert exchange.idle_budget(0) == 9
+    assert exchange.idle_budget(1) == 16
+    assert exchange.idle_budget(2) == 16
+    assert exchange.idle_budget(1, tool=True) == 11
+    from dataclasses import replace
+
+    other = Exchange(cfg, replace(request(), model="fast"))
+    assert other.idle_budget(0) == 2 and other.idle_budget(1) == 4 and other.idle_budget(2) == 8
+    with pytest.raises(ValueError):
+        OpenAI(stream_idle_by_model={"mini": 0})
+
+
+async def test_second_resume_moves_its_cursor_and_allows_a_slower_connection():
+    calls = []
+
+    class Pause(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(0.14)
+            yield f"data: {json.dumps(events('responses')[2])}\n\n".encode()
+
+    async def endpoint(req):
+        calls.append(req.url.params.get("starting_after"))
+        if len(calls) < 3:
+            return sse(events("responses")[: len(calls)], done=False)
+        return httpx.Response(200, stream=Pause(), headers={"content-type": "text/event-stream"})
+
+    cfg = OpenAI(api_key="test", stream=True, stream_idle_seconds=0.05, resume_attempts=2)
+    async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as model:
+        assert await model.generate(request()) == "hello world"
+    assert calls == [None, "0", "1"]

@@ -310,6 +310,7 @@ groups = false
 ### OpenAI 与附件
 
 - `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。
+- 对等待较久的模型，可按准确名称设置 `stream_idle_by_model = { "gpt-5.4" = 50 }`。第一次、第二次续读分别允许初始空闲时长的 2 倍、4 倍。显式设置的工具空闲上限保持不变。整轮超时始终优先。
 - 打开 `[qq].stream_private = true` 后，支持[流式单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_stream_messages.post.html)的应用可以在模型回答完成前显示首个气泡的纯文字。短答、群聊、含媒体的输入、自动引用、带工具或联网搜索的请求仍走普通回复。首次发送前遇到可能改变显示结果的控制标记会等待完整正文。已显示的文字无法收回，取消或断流时会尝试结束该条消息，未完成的内容不写入对话历史。仅首片明确返回 HTTP 403 或 404 时退回普通回复，送达不明时不重发。后续气泡沿用普通发送额度。
 - `retry_transient` 默认 0，可设 1 或 2，仅在连接建立失败、早期 HTTP 5xx 或明确的临时限流时重试当前请求。已收到流式内容、额度耗尽或已执行的工具不会触发整轮重跑。
 - `resume_attempts` 默认 0。若模型和服务支持 [Responses 后台模式](https://developers.openai.com/api/docs/guides/background)，可在 `protocol = "responses"` 且 `stream = true` 时设为 1 或 2。断流后只按本轮响应 ID 和事件序号续读，收到取消指令或达到总超时时尝试停止后台响应。进程退出后不保留续读位置。Chat Completions 不支持此选项。

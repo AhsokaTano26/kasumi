@@ -57,8 +57,10 @@ class Exchange:
         self.streaming = cfg.stream and not route
         self.retries = 0 if route else cfg.retry_transient
         self.resumes = 0 if route else cfg.resume_attempts
-        self.idle = cfg.stream_idle_seconds
-        self.tool_idle = cfg.stream_tool_idle_seconds or self.idle
+        self.idle = cfg.stream_idle_by_model.get(request.model, cfg.stream_idle_seconds)
+        self.total = cfg.timeout_seconds
+        self.tool_idle = cfg.stream_tool_idle_seconds
+        self.attempt = 0
         self.progress = request.progress
         self.on_text = (
             request.on_text if not (route or request.tools or request.web_search) else None
@@ -108,10 +110,14 @@ class Exchange:
                 self.show("等待模型服务恢复")
                 await asyncio.sleep(delay)
 
+    def idle_budget(self, attempt: int, *, tool: bool = False) -> float:
+        wait = self.tool_idle if tool and self.tool_idle else self.idle * (2**attempt)
+        return min(wait, self.total)
+
     def _reset(self, budget, *, tool: bool = False):
         self.started = True
         budget.reschedule(
-            asyncio.get_running_loop().time() + (self.tool_idle if tool else self.idle)
+            asyncio.get_running_loop().time() + self.idle_budget(self.attempt, tool=tool)
         )
 
     async def _text(self, budget, delta):
@@ -126,8 +132,9 @@ class Exchange:
         cursor = Cursor() if self.resumes else None
         try:
             for attempt in range(self.resumes + 1):
+                self.attempt = attempt
                 try:
-                    async with asyncio.timeout(self.idle) as budget:
+                    async with asyncio.timeout(self.idle_budget(attempt)) as budget:
                         if attempt:
                             stream = await resource.retrieve(
                                 cursor.id, stream=True, starting_after=cursor.sequence
