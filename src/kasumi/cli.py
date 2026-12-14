@@ -17,7 +17,7 @@ from kasumi.core.background import deadline
 from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
-from kasumi.service import Health, Restart, backup, serve
+from kasumi.service import LAUNCH_ENV, Health, Restart, active_id, backup, serve
 
 RESTART = 75
 
@@ -62,6 +62,13 @@ def check_restart(settings: Settings, config: Path | None, peer: Peer) -> bool:
             or current.database.resolve() != settings.database.resolve()
         ):
             return False
+        if launch := os.environ.get(LAUNCH_ENV):
+            root = settings.home / "background"
+            if (
+                active_id(root / "worker.lock") != launch
+                or active_id(root / "release.lock") is not None
+            ):
+                return False
         command = [sys.executable, "-m", "kasumi", "--check"]
         if config:
             command.extend(("--config", str(config)))
@@ -195,9 +202,26 @@ def main() -> int:
     wake.add_argument("prompt")
     actions.add_parser("init", help="初始化私有目录，保留已有文件")
     serve_qq = actions.add_parser("run", help="连接 QQ WebSocket（默认）")
+    background = {
+        "up": "构建当前源码并在后台启动或更新，启动失败自动回滚",
+        "down": "收尾并停止由 up 启动的后台进程",
+        "status": "查看后台版本、日志位置和 QQ 健康状态",
+        "rollback": "切回上一后台版本并检查 QQ 连接",
+    }
+    log_options = [parser, serve_qq]
+    for name, description in background.items():
+        action = actions.add_parser(name, help=description, description=description)
+        if name == "status":
+            action.set_defaults(timeout=120)
+        else:
+            action.add_argument(
+                "--timeout", type=int, default=120, help="单阶段等待秒数（默认 120）"
+            )
+        if name in ("up", "rollback"):
+            log_options.append(action)
     chat = actions.add_parser("chat", help="仅在终端对话，不连接 QQ")
     chat.add_argument("prompt", nargs="?", help="单次提问，留空进入交互模式")
-    for command in (parser, serve_qq, chat):
+    for command in (*log_options, chat):
         command.add_argument(
             "--log-level",
             type=str.upper,
@@ -206,6 +230,8 @@ def main() -> int:
             help="临时覆盖 Kasumi 日志等级（默认 INFO）",
         )
     args = parser.parse_args()
+    if args.action in background and not 5 <= args.timeout <= 1800:
+        parser.error("超时应在 5 至 1800 秒之间。")
 
     try:
         settings = load(args.config)
@@ -250,8 +276,9 @@ def main() -> int:
             print(f"已初始化 {settings.home}，保留已有配置和人格文件。")
             return 0
         terminal = args.action == "chat"
-        if missing := settings.missing(terminal=terminal):
-            raise ConfigError("缺少环境变量 " + "、".join(missing) + "。请参考 .env.example。")
+        if args.check or args.action not in {"status", "down"}:
+            if missing := settings.missing(terminal=terminal):
+                raise ConfigError("缺少环境变量 " + "、".join(missing) + "。请参考 .env.example。")
         if args.check:
             channel = "终端" if terminal else "QQ WebSocket"
             opts = settings.openai
@@ -271,6 +298,12 @@ def main() -> int:
                 print(qq_features(settings))
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0
+        if args.action in background:
+            if os.name != "posix":
+                raise ConfigError("后台版本管理需要 macOS 或 Linux。")
+            from kasumi.daemon import execute
+
+            return execute(settings, args)
         result = asyncio.run(
             run(
                 settings,

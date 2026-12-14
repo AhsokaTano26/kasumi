@@ -4,13 +4,14 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 import stat
 import tempfile
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -78,11 +79,55 @@ def backup(settings: Settings, destination: Path):
         os.link(tmp, dest)
 
 
+LAUNCH_ENV = "_KASUMI_LAUNCH_ID"
+HEARTBEAT_SECONDS = 5
+CONTROL_INTERVAL = 0.25
+
+
+@contextmanager
+def instance_lock(path: Path):
+    """The last open descriptor releases the lock, including across a managed exec."""
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, 0o600), "r+b") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ConfigError("QQ 服务锁文件无效。")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        identity = uuid.uuid4().hex
+        f.truncate(0)
+        f.write(identity.encode("ascii"))
+        f.flush()
+        yield identity, f.fileno()
+
+
+def active_id(path: Path) -> str | None:
+    """A stale unlocked file never identifies a running process."""
+    if os.name != "posix":
+        raise ConfigError("当前平台不支持 QQ 服务锁检查。")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ConfigError("QQ 服务锁文件无效。")
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return f.read(33).decode("ascii", errors="replace")
+        return None
+
+
 class Health:
     def __init__(self, settings: Settings):
         self.path = settings.database.parent / f"qq-{settings.qq.app_id}.json"
         self.lock = self.path.with_suffix(".lock")
         self.instance = ""
+        self.launch = os.environ.get(LAUNCH_ENV, "")
+        if self.launch and not re.fullmatch("[a-f0-9]{32}", self.launch):
+            raise ConfigError("后台服务标识无效。")
 
     @contextmanager
     def exclusive(self):
@@ -90,43 +135,21 @@ class Health:
         if os.name != "posix":
             yield
             return
-        self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(self.lock, flags, 0o600), "r+b") as f:
-            info = os.fstat(f.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ConfigError("QQ 服务锁文件无效。")
+        with ExitStack() as stack:
             try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.instance, _ = stack.enter_context(instance_lock(self.lock))
             except BlockingIOError:
                 raise ConfigError("该状态目录已有相同 AppID 的 QQ 服务在运行。") from None
-            self.instance = uuid.uuid4().hex
-            f.truncate(0)
-            f.write(self.instance.encode("ascii"))
-            f.flush()
             yield
 
     def active_instance(self) -> str | None:
-        """The kernel releases this lock even if the process exits without a final heartbeat."""
-        if os.name != "posix":
-            raise ConfigError("当前平台不支持 QQ 服务锁检查。")
-        try:
-            fd = os.open(self.lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            return None
-        with os.fdopen(fd, "rb") as f:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ConfigError("QQ 服务锁文件无效。")
-            try:
-                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return f.read(33).decode("ascii", errors="replace")
-            return None
+        return active_id(self.lock)
 
     def write(self, status: str, *, foreground: int = 0, background: int = 0):
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         payload = {
             "instance": self.instance,
+            "launch": self.launch,
             "time": int(time.time()),
             "status": status,
             "foreground": foreground,
@@ -146,11 +169,31 @@ class Health:
         except OSError:
             log.warning("停服时更新健康记录失败")
 
-    def check(self, idle: bool = False) -> tuple[int, str]:
+    def _read(self) -> dict:
+        if self.path.is_symlink() or self.path.stat().st_size > 4096:
+            raise ValueError
+        body = json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(body, dict):
+            raise ValueError
+        return body
+
+    def matches(self, launch: str) -> bool:
         try:
-            if self.path.is_symlink() or self.path.stat().st_size > 4096:
-                raise ValueError
-            body = json.loads(self.path.read_text(encoding="utf-8"))
+            body = self._read()
+            return bool(
+                launch
+                and body.get("launch") == launch
+                and body["instance"]
+                and body["instance"] == self.active_instance()
+            )
+        except (OSError, KeyError, ValueError):
+            return False
+
+    def check(self, idle: bool = False, *, launch: str | None = None) -> tuple[int, str]:
+        try:
+            body = self._read()
+            if launch is not None and (not launch or body.get("launch") != launch):
+                return 1, "QQ 心跳与本次后台启动不匹配。"
             if type(body["time"]) is not int:
                 raise ValueError
             age = int(time.time()) - body["time"]
@@ -170,7 +213,8 @@ class Health:
             f"QQ WebSocket 已就绪 · 前台 {counts[0]} · 后台 {counts[1]} · {age} 秒前更新",
         )
 
-    async def watch(self, app: "Engine", gateway: "Gateway"):
+    async def watch(self, app: "Engine", gateway: "Gateway", *, parent: asyncio.Task | None = None):
+        stop = app.config.home / "background" / f"{self.launch}.stop"
         while True:
             workers = app.workers
             pollers = [workers.poller, app.admin.monitor if app.admin else None]
@@ -194,7 +238,18 @@ class Health:
                 raise
             except OSError:
                 log.warning("更新健康记录失败")
-            await asyncio.sleep(5)
+            if not self.launch or parent is None:
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+                continue
+            # A deployment never signals a PID from a file. Only the matching
+            # background process honours the request, including after a QQ restart.
+            for _ in range(max(1, int(HEARTBEAT_SECONDS / CONTROL_INTERVAL))):
+                await asyncio.sleep(CONTROL_INTERVAL)
+                if stop.is_file():
+                    parent.cancel()
+                    return
+                if gateway.ready != (state == "ready"):
+                    break
 
 
 async def serve(app: "Engine", gateway: "Gateway", *, health: Health | None = None):
@@ -208,7 +263,7 @@ async def serve(app: "Engine", gateway: "Gateway", *, health: Health | None = No
 async def _serve(app: "Engine", gateway: "Gateway", health: Health):
     health.write("connecting")
     app.start(app.config.qq.app_id)
-    watch = asyncio.create_task(health.watch(app, gateway))
+    watch = asyncio.create_task(health.watch(app, gateway, parent=asyncio.current_task()))
     try:
         await gateway.run()
     finally:

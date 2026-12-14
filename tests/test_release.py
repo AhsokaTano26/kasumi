@@ -1,5 +1,6 @@
 import importlib.util
 import plistlib
+import signal
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,30 @@ def test_failure_recording_previous_version_rolls_back_and_cleans_temporary_link
     assert host.active == manager.link("current").name == "one"
     assert manager.link("previous") is None
     assert not list(manager.root.glob(".link-*"))
+
+
+@pytest.mark.parametrize("stage", ["stop", "start", "wait_online"])
+def test_interrupt_in_switch_window_restores_old_service_and_signal_handlers(
+    releases, monkeypatch, stage
+):
+    manager, host = releases
+    manager.activate("one")
+    handlers = {
+        sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+    }
+    action = getattr(host, stage)
+
+    def interrupt_once(*args):
+        action(*args)
+        monkeypatch.setattr(host, stage, action)
+        signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+
+    monkeypatch.setattr(host, stage, interrupt_once)
+    with pytest.raises((KeyboardInterrupt, release.Failure)):
+        manager.activate("two")
+    assert host.active == "one" and manager.link("current").name == "one"
+    assert manager.link("previous") is None
+    assert all(signal.getsignal(sig) == handler for sig, handler in handlers.items())
 
 
 def test_first_install_cannot_claim_an_existing_unmanaged_gateway(releases):

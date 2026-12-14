@@ -3,14 +3,49 @@
 import fcntl
 import os
 import re
+import signal
 import subprocess
+import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
 class Failure(Exception):
     pass
+
+
+@contextmanager
+def _switch_window():
+    """Finish stopping or spawning before acting on terminal cancellation."""
+    cancelled = False
+    checking = False
+
+    def handle(signum, frame):
+        nonlocal cancelled
+        if signum == signal.SIGHUP:
+            return
+        if checking:
+            raise KeyboardInterrupt
+        cancelled = True
+
+    def checkpoint(health_check=None):
+        nonlocal checking
+        if cancelled:
+            raise Failure("终端取消了发布。")
+        if health_check:
+            checking = True
+            try:
+                health_check()
+            finally:
+                checking = False
+
+    with ExitStack() as stack:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                previous = signal.signal(sig, handle)
+                stack.callback(signal.signal, sig, previous)
+        yield checkpoint
 
 
 class Manager:
@@ -73,8 +108,19 @@ class Manager:
         dest.mkdir(parents=True, mode=0o700, exist_ok=False)
         env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(dest)}
         env.pop("VIRTUAL_ENV", None)
+        # Source-only updates must invalidate the non-editable local wheel even
+        # when neither the distribution version nor pyproject.toml changed.
         subprocess.run(
-            ["uv", "sync", "--locked", "--no-dev", "--no-editable", "--no-sources"],
+            [
+                "uv",
+                "sync",
+                "--locked",
+                "--no-dev",
+                "--no-editable",
+                "--no-sources",
+                "--reinstall-package",
+                "kasumi",
+            ],
             cwd=self.project,
             check=True,
             env=env,
@@ -82,7 +128,7 @@ class Manager:
         if self.host.command(dest, "--help"):
             raise Failure("新版本无法运行。")
         (dest / ".complete").touch(mode=0o600, exist_ok=False)
-        print("已构建", dest)
+        print("已构建", dest, flush=True)
 
     def activate(self, name: str, *, rollback: bool = False):
         new = self.version(name)
@@ -94,13 +140,20 @@ class Manager:
         if old:
             self.host.wait_idle(old, allow_offline=rollback)
             self.host.backup(new if rollback else old)
-            self.host.stop()
         else:
             self.host.require_stopped(new)
+        with _switch_window() as checkpoint:
+            self._switch_and_verify(old, new, checkpoint)
+        print("已切换并确认 QQ 连接", new.name)
+
+    def _switch_and_verify(self, old: Path | None, new: Path, checkpoint):
+        if old:
+            self.host.stop()
         try:
+            checkpoint()
             self.switch("current", new)
             self.host.start(new)
-            self.host.wait_online(new)
+            checkpoint(lambda: self.host.wait_online(new))
             if old:
                 self.switch("previous", old)
         except (Failure, OSError, subprocess.SubprocessError, KeyboardInterrupt) as original:
@@ -116,10 +169,9 @@ class Manager:
                     self.host.discard_first_install()
             except (Failure, OSError, subprocess.SubprocessError) as recovery:
                 raise Failure("升级和恢复均未确认，请检查服务日志、版本链接和备份。") from recovery
-            raise Failure(
-                "升级失败，已恢复上一版本。" if old else "首次启动失败，已取消本次切换。"
-            ) from original
-        print("已切换并确认 QQ 连接", new.name)
+            result = "升级失败，已恢复上一版本。" if old else "首次启动失败，已取消本次切换。"
+            cause = str(original) if isinstance(original, Failure) else type(original).__name__
+            raise Failure(f"{result} 原因 · {cause}") from original
 
     def rollback(self):
         previous = self.link("previous")

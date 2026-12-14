@@ -2,6 +2,8 @@
 
 2026-12-14 复核 [Madoka `40be367`](https://github.com/majmadoka/madoka/tree/40be367b19676f126fedb6b0e005311fc0fcf360) 和 Kasumi `1824b98`。上游相对[上次 QQ 核对用的 `824421c`](https://github.com/majmadoka/madoka/compare/824421c6ddeaf4add2796a3d48601aad771991e5...40be367b19676f126fedb6b0e005311fc0fcf360) 前进 6 个提交，涉及 30 个文件。主要新增文件是 HTML 渲染链路和跨平台媒体抽帧脚本，另有音频、流式传输和发布脚本改动。Telegram 和 Claude 在上次基线里已有实现。
 
+2026-12-15 增补发布流程。对照 Madoka 的[独立构建和切换](https://github.com/majmadoka/madoka/blob/6fc4f1a3ac2ec3c63c71121ae55279612b8fb528/scripts/core/reincarnate.sh#L135-L152)以及[连接稳定期检查](https://github.com/majmadoka/madoka/blob/6fc4f1a3ac2ec3c63c71121ae55279612b8fb528/scripts/core/reincarnate-worker.sh#L693-L780)，Kasumi 新增 [`kasumi up`](operations.md#后台启动与回滚)。它切换独立 Python 环境，依据 QQ 官方 WebSocket 的就绪记录和本地实例锁判断健康。发布不操作远端 Git 仓库。
+
 ## Harness 怎么工作
 
 Madoka 没有单独名为 `Harness` 的模块。[渠道适配器](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/channel/mod.rs#L16-L93)负责平台事件，[核心层](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/core/state.rs#L108-L132)维护会话，[AgentRuntime](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/runtime/mod.rs#L22-L151)约定请求、答复、流式事件、取消和模型列表。启动时选择 [Antigravity CLI / ACP](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/runtime/agy.rs#L519-L577)、[OpenAI](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/runtime/llm_http.rs#L703-L827) 或 [Claude](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/runtime/llm_http.rs#L969-L1050)。原生 OpenAI 路径用 Chat Completions 发送历史和本轮图片，不能把 ACP 的外部执行能力都算给这个 HTTP 后端。
