@@ -69,6 +69,8 @@ class OpenAI(Options):
     timeout_seconds: float = Field(60, gt=0, le=300)
     stream: bool = False
     stream_idle_seconds: float = Field(30, gt=0, le=300)
+    stream_tool_idle_seconds: float | None = Field(None, gt=0, le=300)
+    resume_attempts: int = Field(0, ge=0, le=2)
     retry_transient: int = Field(0, ge=0, le=2)
     web_search: bool = False
     router_model: ModelName | None = None
@@ -110,6 +112,8 @@ class OpenAI(Options):
             self.router_base_url = self.validate_url(self.router_base_url)
         if self.web_search and self.protocol != "responses":
             raise ValueError("web_search 需要使用 responses")
+        if self.resume_attempts and not (self.stream and self.protocol == "responses"):
+            raise ValueError("resume_attempts 需要开启 responses 流式读取")
         return self
 
     @property

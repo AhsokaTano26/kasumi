@@ -297,7 +297,9 @@ groups = false
 
 ### OpenAI 与附件
 
-- `[openai].stream = true` 启用内部[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。进度可显示检索、准备工具参数或撰写回答，只有完整回复会发送、保存。`stream_idle_seconds` 默认 30 秒，`timeout_seconds` 默认 60 秒并覆盖全部工具轮次。`retry_transient` 默认 0，可设 1 或 2，仅在连接建立失败或尚未收到流式内容就返回 HTTP 5xx 时重试当前请求。已执行的工具不会随之重跑。
+- `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。
+- `retry_transient` 默认 0，可设 1 或 2，仅在连接建立失败、早期 HTTP 5xx 或明确的临时限流时重试当前请求。已收到流式内容、额度耗尽或已执行的工具不会触发整轮重跑。
+- `resume_attempts` 默认 0。若模型和服务支持 [Responses 后台模式](https://developers.openai.com/api/docs/guides/background)，可在 `protocol = "responses"` 且 `stream = true` 时设为 1 或 2。断流后只按本轮响应 ID 和事件序号续读，收到取消指令或达到总超时时尝试停止后台响应。进程退出后不保留续读位置。Chat Completions 不支持此选项。
 
 - 默认用 [Responses API](https://developers.openai.com/api/docs/quickstart) 和 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。可通过 `OPENAI_MODEL`、`OPENAI_BASE_URL`、`OPENAI_PROTOCOL` 覆盖，根地址通常以 `/v1` 结尾。仅支持 Chat Completions 的服务改用 `chat_completions`。不会自动跨接口重试。
 - `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。`web_search = true` 仅为主人私聊和本地终端启用 Responses 的联网搜索，可能产生额外费用。
@@ -308,7 +310,7 @@ groups = false
 - 其他文档支持 DOC、DOCX、PPTX、XLSX、ODT、ODS、ODP、EPUB、HTML、RTF、TXT、Markdown 和 CSV，默认每份最多 8 MB。每轮的本地文本摘录共用 `document_chars`，默认 6000 字符。只提取可读文字，不执行宏或表格公式。
 - GIF 最多抽取 6 帧，MP4 最多抽取 9 帧，按时间顺序拼成一张带编号的图片。视频默认最多 20 MB、10 分钟，不解析音轨。拼图占用 `max_images` 名额。每条消息最多处理 3 份这类媒体和其他文档，另计第一份 PDF。
 - 本地解析使用有超时的独立子进程和临时目录。Linux 另限解析进程的地址空间。子进程不提供完整的系统隔离，建议保持最小权限并及时更新解码器。Docker 镜像包含 MP4 所需的 FFmpeg 与 FFprobe 和旧 DOC 所需的 antiword，本机运行时需自行安装相应工具。原件、附件链接和提取正文不会作为输入写入历史，模型回答可能引用其中的内容。
-- 每次推理会将当前内容、适用的人格、私聊记忆及有限历史发给配置的服务。两种协议均设置 `store=false`。附件通过内联数据传输，不向模型传递临时下载地址，不在本地持久化原始附件。服务端另有自己的数据处理规则。
+- 每次推理会将当前内容、适用的人格、私聊记忆及有限历史发给配置的服务。两种协议均设置 `store=false`。**启用 `resume_attempts` 后，后台模式仍会在服务端临时保存请求和响应**，请先核对[服务数据保留规则](https://developers.openai.com/api/docs/guides/your-data)。附件通过内联数据传输，不向模型传递临时下载地址，不在本地持久化原始附件。
 - SQLite 按会话保存最近 16 轮且总计不超过 18000 个字符的问答，明文存储。将 `history_turns` 设为 0 可不再保留新问答正文。请保护私有目录及备份。模型不具备本机终端、任意文件读写或代用户主动发送 QQ 消息的权限。
 
 ## Docker Compose

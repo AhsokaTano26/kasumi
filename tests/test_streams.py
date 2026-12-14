@@ -183,3 +183,250 @@ async def test_streaming_tool_calls_reuse_the_same_budget_and_finalise_once(prot
     async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as model:
         assert await model.generate(request(tools=box)) == "hello world"
     assert len(requests) == 2 and invoked == [{}] and "found" in str(requests[-1])
+
+
+def recovering(**kwargs):
+    return OpenAI(api_key="test", stream=True, resume_attempts=1, **kwargs)
+
+
+def test_background_resume_is_an_explicit_responses_only_option():
+    from pydantic import ValidationError
+
+    assert OpenAI().resume_attempts == 0
+    for opts in [{}, {"protocol": "chat_completions", "stream": True}]:
+        with pytest.raises(ValidationError):
+            OpenAI(resume_attempts=1, **opts)
+
+
+async def test_resume_from_last_stored_event_not_keepalive_and_never_create_twice():
+    seen = []
+    stages = []
+
+    async def endpoint(req):
+        seen.append((req.method, req.url.path))
+        if len(seen) == 1:
+            opts = json.loads(req.content)
+            assert opts["stream"] and opts["background"] and opts["store"] is False
+            return sse(
+                [*events("responses")[:-1], {"type": "keepalive", "sequence_number": 456}],
+                done=False,
+            )
+        assert req.method == "GET"
+        assert req.url.path == "/v1/responses/resp_1"
+        assert req.url.params["starting_after"] == "1" and req.url.params["stream"] == "true"
+        return sse(events("responses")[1:])
+
+    async with Runtime(recovering(), transport=httpx.MockTransport(endpoint)) as model:
+        assert await model.generate(request(progress=stages.append)) == "hello world"
+    assert len(seen) == 2 and "恢复模型输出" in stages
+
+
+async def test_resume_when_tool_followup_disconnects_does_not_repeat_function():
+    from kasumi.config import Tools
+    from kasumi.tools import Function, Toolbox
+
+    calls = []
+    requests = []
+
+    async def function(args):
+        calls.append(args)
+        return "only once"
+
+    box = Toolbox(Tools())
+    box.functions["read"] = Function(
+        "lookup",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        "读",
+        function,
+    )
+
+    async def endpoint(req):
+        requests.append(req.method)
+        if len(requests) == 1:
+            result = response("")
+            result.update(
+                id="resp_other",
+                output=[
+                    {
+                        "type": "function_call",
+                        "name": "read",
+                        "call_id": "fc",
+                        "arguments": "{}",
+                        "id": "f1",
+                    }
+                ],
+            )
+            return sse([{"type": "response.completed", "response": result, "sequence_number": 3}])
+        if len(requests) == 2:
+            assert "only once" in str(json.loads(req.content)["input"])
+            return sse(events("responses")[:-1], done=False)
+        assert req.url.params["starting_after"] == "1" and req.url.path.endswith("/resp_1")
+        return sse(events("responses")[-1:])
+
+    async with Runtime(recovering(), transport=httpx.MockTransport(endpoint)) as model:
+        assert await model.generate(request(tools=box)) == "hello world"
+    assert requests == ["POST", "POST", "GET"] and calls == [{}]
+
+
+@pytest.mark.parametrize("case", ["malformed", "different", "failed", "exhausted"])
+async def test_resume_does_not_accept_unrelated_result_or_repeat_terminal_failures(case):
+    calls = []
+
+    async def endpoint(req):
+        calls.append(req.url.path)
+        if req.url.path.endswith("/cancel"):
+            return httpx.Response(200, json={**response(), "status": "cancelled"})
+        ev = events("responses")
+        if len(calls) == 1:
+            if case == "malformed":
+                ev[0]["response"]["id"] = "../other"
+            elif case == "failed":
+                ev[-1]["type"] = "response.failed"
+                return sse(ev)
+            return sse(ev[:2], done=False)
+        if case == "different":
+            ev[-1]["response"]["id"] = "resp_other"
+            return sse(ev[-1:])
+        assert req.url.params["starting_after"] == "1"
+        return sse([], done=False)
+
+    async with Runtime(
+        recovering(retry_transient=2), transport=httpx.MockTransport(endpoint)
+    ) as model:
+        with pytest.raises(ModelError):
+            await model.generate(request())
+    assert calls.count("/v1/responses") == 1
+    assert calls.count("/v1/responses/resp_1") == int(case in {"different", "exhausted"})
+    assert not any("other" in path for path in calls)
+
+
+async def test_cancelling_background_stream_cancels_remote_response_and_never_resumes():
+    started = asyncio.Event()
+    calls = []
+
+    class Stuck(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield f"data: {json.dumps(events('responses')[0])}\n\n".encode()
+            started.set()
+            await asyncio.Event().wait()
+
+    async def endpoint(req):
+        calls.append((req.method, req.url.path))
+        if len(calls) == 1:
+            return httpx.Response(
+                200, stream=Stuck(), headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(200, json={**response(), "status": "cancelled"})
+
+    async with Runtime(recovering(), transport=httpx.MockTransport(endpoint)) as model:
+        async with asyncio.timeout(2):
+            task = asyncio.create_task(model.generate(request()))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert calls == [("POST", "/v1/responses"), ("POST", "/v1/responses/resp_1/cancel")]
+
+
+async def test_hosted_search_idle_budget_ends_with_search_event():
+    stages = []
+
+    class Pause(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for item in [
+                {
+                    "type": "response.web_search_call.searching",
+                    "sequence_number": 0,
+                    "output_index": 0,
+                    "item_id": "s",
+                },
+                *events("responses")[1:],
+            ]:
+                yield f"data: {json.dumps(item)}\n\n".encode()
+                if item["type"].endswith("searching"):
+                    await asyncio.sleep(0.1)
+
+    async def endpoint(req):
+        return httpx.Response(200, stream=Pause(), headers={"content-type": "text/event-stream"})
+
+    cfg = OpenAI(api_key="test", stream=True, web_search=True, stream_tool_idle_seconds=1)
+    cfg.stream_idle_seconds = 0.04
+    async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as model:
+        assert (
+            await model.generate(request(web_search=True, progress=stages.append)) == "hello world"
+        )
+    assert stages == ["检索网页", "撰写回答"]
+
+
+@pytest.mark.parametrize(
+    "code,retry", [("rate_limit_exceeded", True), ("insufficient_quota", False)]
+)
+async def test_only_temporary_rate_limits_before_first_event_are_retried(code, retry):
+    called = 0
+
+    async def endpoint(req):
+        nonlocal called
+        called += 1
+        if called == 1:
+            return httpx.Response(
+                429,
+                json={"error": {"message": "hidden", "code": code}},
+                headers={"retry-after": "0"},
+            )
+        return sse(events("responses"))
+
+    cfg = OpenAI(api_key="test", stream=True, retry_transient=1)
+    async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as model:
+        if retry:
+            assert await model.generate(request()) == "hello world"
+        else:
+            with pytest.raises(ModelError, match="限流"):
+                await model.generate(request())
+    assert called == 1 + retry
+
+
+@pytest.mark.parametrize("cause", ["idle", "read", "timeout"])
+async def test_stalled_background_stream_resumes_or_cancels_at_overall_deadline(cause):
+    calls = []
+
+    class Pause(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield f"data: {json.dumps(events('responses')[0])}\n\n".encode()
+            if cause == "read":
+                raise httpx.ReadError("closed")
+            await asyncio.Event().wait()
+
+    async def endpoint(req):
+        calls.append((req.method, req.url.path))
+        if len(calls) == 1:
+            return httpx.Response(
+                200, stream=Pause(), headers={"content-type": "text/event-stream"}
+            )
+        if req.url.path.endswith("/cancel"):
+            return httpx.Response(503, json={"error": {"message": "unsuccessful cancellation"}})
+        assert req.url.params["starting_after"] == "0"
+        return sse(events("responses")[1:])
+
+    cfg = recovering(timeout_seconds=0.15 if cause == "timeout" else 3)
+    cfg.stream_idle_seconds = 2 if cause == "timeout" else 0.08
+    async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as model:
+        if cause == "timeout":
+            with pytest.raises(ModelError, match="超时"):
+                await model.generate(request())
+            assert calls[-1] == ("POST", "/v1/responses/resp_1/cancel")
+        else:
+            assert await model.generate(request()) == "hello world"
+            assert calls[-1] == ("GET", "/v1/responses/resp_1")
+    assert len(calls) == 2
+
+
+async def test_router_remains_stateless_non_streaming_when_resume_is_on():
+    async def endpoint(req):
+        data = json.loads(req.content)
+        assert not data.get("background") and not data.get("stream") and data["store"] is False
+        return httpx.Response(200, json=response("queue"))
+
+    async with Runtime(
+        recovering(router_model="mini"), transport=httpx.MockTransport(endpoint)
+    ) as model:
+        assert await model.route("slow", "new") == "queue"
