@@ -4,7 +4,7 @@ Kasumi（香澄）是一个使用 **QQ 官方机器人 WebSocket** 和 **OpenAI 
 
 Kasumi 参考 [Madoka](https://github.com/majmadoka/madoka)，用 Python 3.12+ 独立实现。聊天渠道使用 QQ OpenAPI v2，推理由 OpenAI 官方 Python SDK 完成。运行环境无需 OneBot、Kovi、Antigravity 或本地模型。
 
-查看[四阶段进度和 54 项功能现状](docs/implementation.md)、[最初与 Madoka 的源码对照](docs/madoka-comparison.md)、[消息处理流程](docs/architecture.md)或[部署与回滚](docs/operations.md)。
+查看[四阶段进度和 54 项功能现状](docs/implementation.md)、[本轮 12 项补齐与 QQ 接口范围](docs/qq-coverage.md)、[最初与 Madoka 的源码对照](docs/madoka-comparison.md)、[消息处理流程](docs/architecture.md)或[部署与回滚](docs/operations.md)。
 
 ## 快速启动
 

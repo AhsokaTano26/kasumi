@@ -41,3 +41,21 @@ def test_compose_forwards_qq_and_model_settings_from_example():
     for key in re.findall(r"^(?:# )?((?:QQ|OPENAI)_[A-Z_]+)=", example, re.M):
         default = "true" if key == "QQ_USE_WEBSOCKET" else ""
         assert f"{key}: ${{{key}:-{default}}}" in template
+
+
+def test_qq_followup_keeps_all_twelve_original_rows_and_pinned_sources():
+    progress = (DOCS / "implementation.md").read_text()
+    followup = (DOCS / "qq-coverage.md").read_text()
+    link = "https://github.com/majmadoka/madoka/blob/824421c6ddeaf4add2796a3d48601aad771991e5/"
+    names = dict(re.findall(r"^\| (\d+) \| ([^|\n]+) \|", progress, re.M))
+    rows = re.findall(
+        r"^\| (\d+) \| ([^|\n]+) \| ([^|\n]+) \| ([^|\n]+) \| ([^|\n]+) \|$", followup, re.M
+    )
+    assert [int(i) for i, *_ in rows] == [4, 7, 8, 26, 27, 32, 38, 39, 40, 41, 47, 49]
+    for i, name, upstream, accepted, remaining in rows:
+        assert names[i] == name and link in upstream
+        assert re.search(r"\x60[a-f0-9]{7}\x60", accepted)
+        assert "../tests/" in accepted and remaining.strip()
+    assert (
+        "qq-coverage.md" in progress and "docs/qq-coverage.md" in (ROOT / "README.md").read_text()
+    )
