@@ -1,6 +1,6 @@
 # 四阶段实现进度
 
-截至 2026-12-14，沿用[最初的 54 项源码对照](madoka-comparison.md)的顺序和粒度。原始基线为 Madoka `53396f5` 与 Kasumi `be4c82e`。本轮从 Kasumi `24b6601` 继续，按 [Madoka `824421c`](https://github.com/majmadoka/madoka/tree/824421c6ddeaf4add2796a3d48601aad771991e5) 复核[原来部分实现的 12 项](qq-coverage.md)。目标平台为 QQ 官方 WebSocket、QQ OpenAPI v2 与 OpenAI Python SDK。命令和默认值见 [README](../README.md) 和[配置模板](../src/kasumi/templates/kasumi.toml)。
+截至 2026-12-14，沿用[最初的 54 项源码对照](madoka-comparison.md)的顺序和粒度。原始基线为 Madoka `53396f5` 与 Kasumi `be4c82e`。本轮从 Kasumi `24b6601` 继续，按 [Madoka `824421c`](https://github.com/majmadoka/madoka/tree/824421c6ddeaf4add2796a3d48601aad771991e5) 复核[原来部分实现的 12 项](qq-coverage.md)。目标平台为 QQ 官方 WebSocket、QQ OpenAPI v2 与 OpenAI Python SDK。命令和默认值见[命令手册](usage.md)和[配置模板](../src/kasumi/templates/kasumi.toml)。
 
 本轮以 [Madoka `40be367`](madoka-current.md) 复查运行层和原表之外的差异。保留原 54 项的统计口径。
 

@@ -21,7 +21,7 @@
 
 - 入站字段按[事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)、[群内提及](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html)、[群全量事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)和[单聊事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)的公开结构核对。消息 ID、引用索引、成员 OpenID 各有用途，不跨聊天替换。
 - 出站按[群消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)、[单聊消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)和[消息类型](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/overview.html)的能力与额度核对。未见等价接口表示本次检查的公开群聊、单聊文档没有相应入口。实际可用性还受应用权限影响。
-- 可选能力的启用条件、数据范围和示例见 [README](../README.md) 与[配置模板](../src/kasumi/templates/kasumi.toml)。本地归档、群成员工具、模型历史工具、私聊实时显示、后台续读和仓库自动同步默认关闭。
+- 可选能力的启用条件、数据范围和示例见[配置指南](configuration.md)、[工具与 QQ 管理](tools.md)和[配置模板](../src/kasumi/templates/kasumi.toml)。本地归档、群成员工具、模型历史工具、私聊实时显示、后台续读和仓库自动同步默认关闭。
 
 ## 本地验证范围
 

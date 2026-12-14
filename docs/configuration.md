@@ -1,0 +1,169 @@
+# 配置与数据
+
+[返回首页](../README.md) · [配置模板](../src/kasumi/templates/kasumi.toml) · [环境变量示例](../.env.example) · [准入](#聊天准入) · [画像](#长期归档与个人画像) · [联网](#按需联网) · [附件](#图片和附件)
+
+## 配置文件与数据目录
+
+`uv run kasumi init` 只补齐缺少的模板。默认目录为 `~/.kasumi`，可用 `KASUMI_HOME` 修改。配置查找顺序为 `--config 路径`、`KASUMI_CONFIG`、启动目录的 `kasumi.toml`、私有目录的 `kasumi.toml`，全部缺省时使用内置默认值。进程变量优先于启动目录的 `.env`，二者覆盖对应的 TOML 选项。修改配置后重启，修改人格、记忆和表情后下一轮生效。
+
+| 文件 | 用途 |
+| --- | --- |
+| [kasumi.toml 模板](../src/kasumi/templates/kasumi.toml) | 模型、权限、合并延迟、并发、图片和 PDF 设置 |
+| [SOUL.md](../src/kasumi/templates/SOUL.md) | 主人私聊和本地终端人格 |
+| [SOUL_LIGHT.md](../src/kasumi/templates/SOUL_LIGHT.md) | 普通私聊和全部群聊人格 |
+| `memory/<AppID>/<用户OpenID>.md` | 只在对应账号的私聊中读取，最多 4000 字符。终端使用 `memory/terminal/local.md` |
+| `memory/<AppID>/<用户OpenID>/*.md` | 按问题检索这位用户的个人资料，仅对应私聊可用 |
+| `memory/owner/*.md` | 仅主人私聊和终端可检索的资料 |
+| `memory/shared/*.md` | **所有获准私聊和群都可检索**，只放可公开的资料 |
+| `stickers/smile.png` | 可公开发送的 PNG、JPEG、WebP 或 GIF 表情，每个不超过 4 MB。模型可用 `[sticker:smile]` 发送 |
+| `state/kasumi.sqlite3` | 本地会话、模型选择、去重记录、已启用的历史和画像。可用 `KASUMI_STATE_DIR` 指定目录 |
+
+## 表情库
+
+表情库可离线管理，不需要 QQ 或 OpenAI 凭证。也可以直接将图片放入 `stickers/`，用不重复的文件名作为 ID。`manifest.json` 记录描述和启用状态。每轮按文件名加载最多 64 个可用 ID，模型只能选择库内表情。GIF 保留原文件上传，实际动效取决于 QQ 客户端。上传失败会改发文字。
+
+```sh
+uv run kasumi stickers add wave ./wave.gif --description "开心地挥手打招呼"
+uv run kasumi stickers add concert ./concert.png --max-side 640
+uv run kasumi stickers describe wave "打招呼或告别"
+uv run kasumi stickers disable wave
+uv run kasumi stickers enable wave
+uv run kasumi stickers list
+uv run kasumi stickers check
+uv run kasumi stickers sync
+```
+
+`--max-side` 仅用于静态图，会校正方向、按比例缩小并以 WebP 加入表情库，保留输入文件。`sync` 校验图片和 ID 后生成 `stickers/catalogue.md`，方便人工浏览。`uv run kasumi stickers remove wave` 会移除标注，并将图片移到 `stickers/.removed/`，命令会打印保留路径。需要恢复时可以用 `add` 再次导入。
+
+## 聊天准入
+
+主人管理权限限于私聊。主人还可在已准入的群内直接 @ Kasumi 请求重启。QQ 官方的 OpenID 是字符串，和个人 QQ 号码不同。示例中关闭群聊，只允许主人和指定好友私聊。请直接修改已有的 `[access]` 段。
+
+```toml
+[access]
+owners = ["你的私聊OpenID"]
+allowed_users = ["好友的私聊OpenID"]
+allowed_groups = []
+ignored_users = []
+private = true
+groups = false
+```
+
+`allowed_users` 只限制私聊。`allowed_groups` 只限制群，群内按成员分开对话。空白名单表示不限，`ignored_users` 优先。主人在群内使用公开人格。
+
+## 香澄和主人
+
+默认语气参考[《BanG Dream!》的户山香澄](https://bang-dream.com/artist/poppinparty/toyama-kasumi/)。她会跟着朋友分享喜悦，也会在对方疲惫时安静陪伴。内置的[角色说明](../src/kasumi/templates/KASUMI.md)与默认的私聊、公开人格配合使用。如果自定义了私有目录内的 `SOUL.md` 或 `SOUL_LIGHT.md`，对应场景以你写的人格为准。
+
+私聊发送 `/a id`，把返回的用户 OpenID 填到当前生效配置的 `[access]` 段，如 `owners = ["你的用户OpenID"]`，重启后再私聊 `/a id` 确认身份。主人名单默认是空的。只填写你确认的账号，不会根据首位联系人、昵称、群职务或聊天里的自称认主。
+
+在主人私聊中，香澄知道对方是主人。群里发言者的 OpenID 与配置匹配，或共享画像能通过 QQ 关联到主人的私聊身份时，她也能认出对方，仍使用公开人格和群权限。给模型的身份提示不含主人名单，且要求在群里保密。主人笔记、主人专属工具和管理权限仍限于主人私聊或本地终端各自支持的范围。
+
+主人还可以在私聊或群里[请求重启](operations.md#主人从-qq-重启)。该权限只检查当前发言人的 OpenID。
+
+## 长期记忆
+
+`/a remember 演出日期是六月十日` 会创建一条私聊笔记。换会话和重启后仍可使用，笔记与聊天历史分开存储。`/a forget` 仅删除指定笔记，已写入其他历史的文字仍按历史策略保留。私聊笔记命令不会调用模型。
+
+每轮在本地按关键词和中文相邻字检索相关段落，优先匹配问题，剩余空间可放最近保存的个人偏好。每个资料目录最多读 32 份 Markdown，每份前 16000 字符。默认最多选 8 条、合计 2000 字符。超过对话窗口的旧问答会压缩成原会话内的简短摘录，默认另留 1200 字符。摘录会丢失细节，重要约定可显式记入笔记。
+
+用 `[memory]` 的 `recall_chars` 和 `summary_chars` 调整两个预算，设为 0 分别关闭。`enabled = false` 关闭记忆读取、添加和自动摘要。`history_turns = 0` 不保留新问答和自动摘要，仍能使用显式保存的笔记。相关片段会随当前请求发送给模型。所有本地记录均为明文。
+
+## 长期归档与个人画像
+
+在当前生效的 `kasumi.toml` 中修改已有的 `[history]` 段，运行 `uv run kasumi --check` 核对，重启后生效。模板默认关闭归档和画像。启用前请告知相关聊天对象画像的使用范围，并限制数据库和备份的读取权限。
+
+```toml
+[history]
+record_all = true
+profiles = true
+share_profiles = true # 开启画像时默认生效，设为 false 可按群和私聊分开
+```
+
+**收录范围**　保存此 AppID 实际收到、通过 `[access]` 的私聊、群 @ 和全量推送里的普通发言。保留合并前的各条正文、引用摘要、附件清单、发言者和时间，也记录超长、限流、未回复的来信。发送端按 QQ 回执逐个保存实际发出的气泡，流式回复在最后一片确认后合为一条。未推送的旧消息无法补录，打开本地选项也不能改变 QQ 平台的接收模式。
+
+**留存与检索**　长期记录不按天数、条数或 900 字截断。链接替换为标记，附件原件、临时地址、原始帧和密钥配置不入库。无法解析的附件保留占位。管理、笔记等操作保留命令类别，跳过参数和结果正文，清除确认不重新建档。命令记录不参加搜索。私聊可用 `/a history 关键词`，长记录用 `/a history show 123 page=2`。群成员检索、模型检索和共享群上下文仍需分别授权。关闭归档会停止新增长期记录，如需移除旧记录，请先执行清除命令。长期数据会增加磁盘和备份占用。
+
+**个人画像**　`profiles` 依赖 `record_all`。开启后，Kasumi 默认会在不同群和私聊中认出同一个人。比如你在私聊说「叫我小夏」，换到群里 @ 她，她也可以叫你小夏。你在群里说「以后叫我阿秋」，下次私聊会优先用阿秋。无需发送查询命令，也无需开放群历史检索。已有画像从下次启动起自动参与。
+
+**如何认人**　只在[同一个机器人 AppID](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/api-call-guide.html#唯一身份机制) 内匹配相同的发言者 OpenID。如果不同聊天中的 OpenID 不同，只有[单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)或[群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html)发言事件提供一致的 `author.union_openid` 时才关联。保存的是带 AppID 的摘要。标识冲突时只用当前聊天的画像，不按昵称、头像、群名片、自称或被引用的人猜测身份。
+
+**回答时共享的内容**　开启 `[memory].enabled` 后，前后台回答都可获得熟悉提示和最多 240 字的称呼、回答风格、兴趣及常聊话题。私聊偏好可能体现在公开群回复中。设 `[history].share_profiles = false` 可关闭跨聊天共享。聊天原文、私聊笔记、群名片、群角色、历史查询和工具权限仍按原范围处理。未 @ 的普通发言仅因归档不会触发下载、联网或模型调用。
+
+**查看和纠正**　发言统计和自述来源按原聊天保留。只从发言者本人的正文识别自述，引用、转发、模型回复和操作命令不作为自述。规则可能误判。在原聊天中用 `/a profile` 查看来源，`/a profile forget #编号` 移除该条自述，`/a profile clear confirm` 清除该处的画像。该来源将退出共享，其他聊天仍保留各自记录。删除画像不会修改历史或已进入会话窗口的内容。群内查询只展示本群资料。
+
+想让 Kasumi 接上群里刚聊过的话题，见[群聊上下文和引用](usage.md#群聊上下文和引用)。查找已归档的消息需要单独配置[本地历史搜索](tools.md#可选的本地历史搜索)。
+
+## 推理和回答长度
+
+聊天里建议的字数和 API 的输出上限分开控制。`[openai].max_output_tokens` 默认是 1200。对[推理模型](https://developers.openai.com/api/docs/guides/reasoning)，推理 token 和可见正文共用这份预算，可能在写出第一句前就用完。不要为了缩短闲聊而压低这个上限。
+
+使用 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 聊天时，可在当前生效的 `kasumi.toml` 内调整已有的 `[openai]` 段。下面的配置给生成留出更多空间，降低这个模型的推理强度。上限提高后，长回答可能消耗更多 token。
+
+```toml
+[openai]
+max_output_tokens = 4096
+reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
+```
+
+推理强度按模型名精确匹配，默认不传。Responses 使用 `reasoning.effort`，Chat Completions 使用 `reasoning_effort`，请只填写所用服务和模型支持的值。独立追问分类仍使用自己的 128 token 上限。`uv run kasumi --check` 可以离线查看默认回答模型的有效配置，修改后重启生效。
+
+如果回答提前结束，可用 `/a jobs` 查看最近一轮的原因。只有明确的长度限制才提示“输出上限”。上下文过长时可用 `/a new` 另开会话，内容过滤、服务取消和其他失败会分别提示。未完成的回答不写入对话历史，也不会因耗尽输出 token 而自动重新请求模型。
+
+本机日志中的 `limit` 是单次请求的上限，`output_tokens` 是已使用的输出 token 总数，`reasoning_tokens` 是其中用于推理的部分。服务没有提供的计数显示为 `-`。这条诊断日志只含固定原因和计数，不包含问题、回答或原始错误正文。
+
+## 模型接口和流式回复
+
+- `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。
+- 对等待较久的模型，可按准确名称设置 `stream_idle_by_model = { "gpt-5.4" = 50 }`。第一次、第二次续读分别允许初始空闲时长的 2 倍、4 倍。显式设置的工具空闲上限保持不变。整轮超时始终优先。
+- 打开 `[qq].stream_private = true` 后，支持[流式单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_stream_messages.post.html)的应用可以在模型回答完成前显示首个气泡，`content_type` 随 `[qq].markdown` 选择 `markdown` 或 `text`。短答、群聊、含媒体的输入、自动引用、带工具或联网搜索的请求仍走普通回复。首次发送前遇到可能改变显示结果的控制标记会等待完整正文。首片明确拒绝 Markdown，或流式接口返回没有业务错误码的 HTTP 403、404 时，退回一次普通文本回复。已有分片送达或送达情况不明时不重发，取消或断流时会尝试结束该条消息。未完成的内容不写入对话历史，后续气泡沿用普通发送额度。
+- `retry_transient` 默认 0，可设 1 或 2，仅在连接建立失败、早期 HTTP 5xx 或明确的临时限流时重试当前请求。已收到流式内容、额度耗尽或已执行的工具不会触发整轮重跑。
+- `resume_attempts` 默认 0。若模型和服务支持 [Responses 后台模式](https://developers.openai.com/api/docs/guides/background)，可在 `protocol = "responses"` 且 `stream = true` 时设为 1 或 2。断流后只按本轮响应 ID 和事件序号续读，收到取消指令或达到总超时时尝试停止后台响应。进程退出后不保留续读位置。Chat Completions 不支持此选项。
+
+- 默认用 [Responses API](https://developers.openai.com/api/docs/quickstart) 和 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。可通过 `OPENAI_MODEL`、`OPENAI_BASE_URL`、`OPENAI_PROTOCOL` 覆盖，根地址通常以 `/v1` 结尾。仅支持 Chat Completions 的服务改用 `chat_completions`。不会自动跨接口重试。
+- `[openai].models` 是允许切换的附加模型列表。默认关掉自动意图分类，忙碌时按顺序排队。设置 `router_model` 会对忙碌时的跟进消息额外请求一次分类。
+
+## 按需联网
+
+使用支持 [OpenAI 网页搜索](https://developers.openai.com/api/docs/guides/tools-web-search) 的 Responses 模型。在现有 `[openai]` 段按需设置以下选项。
+
+```toml
+web_search = true
+web_search_groups = ["GROUP_OPENID"] # 替换为实际群 OpenID
+web_search_terminal = false
+```
+
+总开关默认关闭。打开后主人私聊可以搜索，`web_search_groups` 中各群获准聊天的成员也能使用。群列表默认为空。终端开关默认开启，受总开关约束。以上示例只允许主人私聊和指定群搜索，保留原有的群准入和 @ 要求。请填写群 OpenID，新增群需另外列入。共享个人画像不会改变联网范围。
+
+可直接问「帮我查一下今天的官方公告，附上来源」。模型按需决定是否检索，闲聊和改写无需强制搜索。搜索可能产生额外费用，避免发送需要保密的查询。QQ Markdown 支持显示行内来源链接，纯文本保留来源网址。`web_search_calls` 是本轮模型返回的网页工具调用条数，不等同于计费次数。日志不输出搜索词、结果或来源地址。
+
+## 图片和附件
+
+- 默认接收 QQ 图片，使用配置中允许的 HTTPS 主机下载 PNG、JPEG、WebP，每轮最多 3 张、单张最多 4 MB。可设 `[qq].images = false`。引用与嵌套转发里的文字只作为聊天上下文。
+- 图片下载每次最多 12 秒。连接或读取超时、连接中断以及 HTTP 408、500、502、503、504 时，仅对失败的图片再试一次。超出大小限制、未知格式、权限拒绝和重定向直接停止。日志按消息编号和图片序号显示原因、尝试次数和耗时，不打印临时地址。看到「图片下载恢复」后，可在同一编号的「模型输入」核对实际附图数量。
+- 引用图片时，Kasumi 读取 QQ 随事件提供的图片附件，也能识别引用或转发节点里单独成行的「[附件1] 类型:图片 … URL:…」记录。后一种只接受 QQ 多媒体下载地址，普通文字里的链接不会触发看图。读取时沿用图片主机、大小和张数限制，临时地址不会写入模型对话历史。日志中的「读取图片」会显示收到和成功读取的张数。只有引用编号、没有可用地址或链接过期时，请将原图直接发给机器人。
+- 同时列入 `full_groups` 和 `group_context` 的群可在重试时使用同群原图地址。Kasumi 只在内存中暂存最近直接发来的图片地址，最多 256 条，有效期取 10 分钟和群上下文有效期的较短者。普通发言不会触发预下载。当前引用必须带有 QQ 结构化图片附件，且 32 位十六进制文件名、扩展名和文件大小都匹配。重试后再次核对权限、文件大小和内容摘要，校验通过才交给模型。没有匹配时重试当前链接。该机制不会开放历史查询，也不会把临时地址写入数据库。
+- `[qq]` 里的 `pdf`、`documents`、`motion` 独立控制 PDF、其他文档和动图视频。三者默认 `"off"`，`"owner"` 只允许主人私聊，`"all"` 允许全部获准聊天。先检查权限，再从 `image_hosts` 中的 HTTPS 主机下载，不跟随重定向。
+- 语音优先使用 [QQ 事件里的转写参考文字](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)。缺少参考文字时，可设置 `[qq].voice = "owner"` 和 `[openai].transcription_model = "gpt-transcribe"`，或用 `OPENAI_TRANSCRIPTION_MODEL` 指定模型。`voice` 同样支持 `"off"`（默认）和 `"all"`。每轮只处理一条直接发送的 WAV，限 120 秒，`max_voice_bytes` 默认 4 MB。[OpenAI 转写](https://developers.openai.com/api/docs/guides/speech-to-text)会额外上传音频并计费，转写文本只作为本轮资料，和文档共用字符预算。启用前请告知用户。语音内容不能触发管理命令。
+- 每条消息读取首份直接附带的 PDF，默认最多 4 MB。`pdf_mode = "model"` 使用 [OpenAI 文件输入](https://developers.openai.com/api/docs/guides/file-inputs)，发送原件，页数多时可能消耗较多输入额度。`pdf_mode = "text"` 仅发送本地提取的前 40 页文字，不做 OCR。加密或没有可读文字的文档会提示读取失败。
+- 其他文档支持 DOC、DOCX、PPTX、XLSX、ODT、ODS、ODP、EPUB、HTML、RTF、TXT、Markdown 和 CSV，默认每份最多 8 MB。每轮的本地文本摘录共用 `document_chars`，默认 6000 字符。只提取可读文字，不执行宏或表格公式。
+- GIF 最多抽取 6 帧，MP4 最多抽取 9 帧，按时间顺序拼成一张带编号的图片。视频默认最多 20 MB、10 分钟，不解析音轨。拼图占用 `max_images` 名额。每条消息最多处理 3 份这类媒体和其他文档，另计第一份 PDF。
+- 本地解析使用有超时的独立子进程和临时目录。Linux 另限解析进程的地址空间。子进程不提供完整的系统隔离，建议保持最小权限并及时更新解码器。Docker 镜像包含 MP4 所需的 FFmpeg 与 FFprobe 和旧 DOC 所需的 antiword，本机运行时需自行安装相应工具。原件、附件链接和提取正文不会作为输入写入历史，模型回答可能引用其中的内容。
+- 每次推理会将当前内容、适用的人格、私聊记忆及有限历史发给配置的服务。两种协议均设置 `store=false`。**启用 `resume_attempts` 后，后台模式仍会在服务端临时保存请求和响应**，请先核对[服务数据保留规则](https://developers.openai.com/api/docs/guides/your-data)。附件通过内联数据传输，不向模型传递临时下载地址，不在本地持久化原始附件。
+- SQLite 按会话保存最近 16 轮且总计不超过 18000 个字符的问答，明文存储。将 `history_turns` 设为 0 可不再保留新问答正文。请保护私有目录及备份。模型不具备本机终端、任意文件读写或代用户主动发送 QQ 消息的权限。
+
+## 从指定目录发送图片
+
+默认没有开放目录。每个目录和下级目录里的图片都可能发给获准的聊天，只指定专门的分享目录。容器中需将其只读挂载到对应路径。
+
+```toml
+[image_folders.club]
+path = "/srv/kasumi/photos"
+owner = true
+users = []
+groups = []
+```
+
+在获准的 QQ 聊天里用 `/a image` 查看目录别名，`/a image club/春天/海报.png` 直接发图，不调用模型。模型回复也可以包含 `[image:club/春天/海报.png]`，共享气泡条数上限。只将别名提供给模型，回复历史中的图片标记替换为 `[图片]`。兼容目录内绝对路径，建议使用别名，避免在聊天中暴露本机路径。用户和群独立授权，群内所有能使用机器人的成员均可使用该群获准的目录。
+
+只读取普通 PNG、JPEG、WebP、GIF 文件，最多 20 MB、2400 万像素。拒绝越界、隐藏文件、符号链接和硬链接。在本地校正方向、移除元数据并转成不超过 4.9 MB 的 PNG 或 JPEG，再通过 QQ [单聊上传](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_files.post.html)或[群聊上传](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_files.post.html)发送。此处动画只取首帧，动图可使用表情库。

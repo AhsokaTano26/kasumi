@@ -1,5 +1,7 @@
 # 运行与升级
 
+[返回首页](../README.md) · [终端面板](#后台启动与回滚) · [QQ 重启](#主人从-qq-重启) · [日志与排障](#日志与排障) · [备份](#健康检查与备份) · [Docker](#docker-compose) · [launchd](#macos-用户服务)
+
 同一 AppID、同一份状态库只运行一个 QQ 网关。离线检查不会连接 QQ 或 OpenAI，健康检查则需要已运行的服务。日志不应公开。私有目录和备份可能含有聊天、笔记和入群验证资料。
 
 macOS 和 Linux 通过文件锁阻止同一状态目录内相同 AppID 的第二个进程。健康记录带有本次启动的随机标识，异常退出后旧记录立即失效。`kasumi health --stopped` 在锁已释放时返回 0，启动、运行或收尾期间返回 3。锁文件本身可以长期存在，请勿在运行中删除。使用不同状态目录或独立容器卷时，仍需手动避免重复启动。
@@ -32,6 +34,8 @@ tail -F ~/.kasumi/background/kasumi.log
 
 ### 主人从 QQ 重启
 
+要设置主人，请先在私聊用 `/a id` 查询自己的 OpenID，按[身份设置](configuration.md#香澄和主人)修改配置。若要更换 AppID 或状态目录，请先在原配置下停止服务。
+
 私聊发「请重启一下」，群里直接 @ 后发「重启一下吧」。引用回复只检查发送者自己写的正文。只认当条消息发送者在 `[access].owners` 中的 OpenID。命令处理不调用模型，其他群管理权限保持不变。正在发布、配置不通过、权限已撤销或 QQ 未确认发送回执时会保留当前进程。
 
 `up` 和 `up --detach` 使用相同的[重启流程](../src/kasumi/upgrade.py)。
@@ -47,17 +51,70 @@ tail -F ~/.kasumi/background/kasumi.log
 
 本地已有锁定依赖和构建工具的 uv 缓存时，可执行 `uv run --locked python tests/daemon_smoke.py`。脚本在临时副本中替换 QQ 网关和回执，使用本地 Git 远端和伪终端，检查独立构建、主人重启、本地更新、远端快进、固定回执、自动与手动回滚、升级中按 Ctrl+C 和面板意外退出。没有正式 QQ 或 OpenAI 请求。
 
+## 日志与排障
+
+`uv run kasumi run` 默认按 `INFO` 输出到标准错误。每条 QQ 消息都有一个进程内临时编号，方便在并发对话中跟踪接收、过滤、合并、模型调用和 QQ 回执。重启后重新编号。示例中的数值均为模拟数据。
+
+```text
+收到消息 #12 GROUP_MESSAGE_CREATE 群聊 直接 @
+引用解析 #12 节点=1 原文=5000 整理后=5020 截断=False
+模型输入 #12 前台 历史=2 图片=1 PDF=0 本地工具=0 允许联网=False 本轮文本=5041 其中引用=5020 背景=180
+#12 生成完成 model=mini 模型耗时=1480ms 轮次=1 用量返回=1/1 input_tokens=5310 output_tokens=38 total_tokens=5348 cached_tokens=0 reasoning_tokens=10 web_search_calls=0
+发送成功 #12 群聊 Markdown seq=1
+收到消息 #13 GROUP_MESSAGE_CREATE · 已过滤 未直接 @ 且群未列入 full_groups
+仅归档 #14 普通发言，本群未列入 full_groups
+不回复 #15 普通发言已加入本群上下文
+群上下文 #16 近期发言=3 引用=0
+```
+
+消息编号只代表接收顺序，相邻编号可能来自不同群。`仅归档` 表示已记录该消息，未将其放入近期对话缓存。`已加入本群上下文` 表示后续回答可以参考。每次准备回答时，`群上下文` 显示本轮选取的近期发言和回溯引用条数，`模型输入` 中的 `历史` 是个人会话记录数。
+
+在 `kasumi.toml` 的 `[service]` 下设置 `log_level = "INFO"`。环境变量或 `.env` 的 `KASUMI_LOG_LEVEL` 覆盖文件配置，命令行 `uv run kasumi run --log-level DEBUG` 只覆盖这次启动。`uv run kasumi --check` 会显示生效等级、整轮超时、流式设置、重试次数和进度提醒间隔。可选等级从详细到精简依次为 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`。调试级别增加附件计数、断流续读和流式分片进度，不打开第三方 SDK 的请求日志。日志不记录消息正文、QQ 标识、密钥、原始事件或模型输出。
+
+模型耗时包括请求、等待重试和续读，扣除本地工具执行和流式回发时间。多轮工具调用的用量按服务返回值累加。缓存和推理 Token 属于输入和输出的细分项，不重复计入总量。若某轮缺少某个计数，该项显示 `-`，不估算费用。纯 @ 和本地命令没有模型用量。群消息过滤前提是网关收到了事件，发送成功表示 QQ 接口已返回消息回执。
+
+**排查慢回复**　先按消息编号查找 `WARNING` 级别的生成摘要。下面是两种常见情况，省略了末尾的用量字段。
+
+```text
+发送进度提示 #40 seq=1 已用=30s
+#40 生成超时 model=mini 原因=整轮超时 阶段=等待模型响应 网络阶段=等待响应头 整轮耗时=60001ms 整轮上限=60s 重试=0 续读=0
+发送模型错误提示 #40 seq=2
+#41 生成失败 model=mini 原因=服务端错误 HTTP=503 错误码=server_error 阶段=等待模型响应 网络阶段=读取响应体 整轮耗时=860ms 整轮上限=60s 重试=0 续读=0
+```
+
+`整轮超时` 表示本地生成计时器到期，包含工具执行、重试等待和流式回发。流式空闲超时会单独显示当时的空闲上限。连接、读写和连接池超时按实际异常分类。`网络阶段` 是传输层最后报告的操作，无法判断远端当时在排队、推理还是搜索。收到 HTTP 错误时只显示状态码和已知的错误码。没有拿到模型响应时，`web_search_calls=-` 表示搜索次数未知。进度和错误提示走普通文本，按 `seq` 对照 QQ 回执即可区分提示和正式回复。
+
+## 健康检查与备份
+
+`kasumi health` 检查本机连接状态和后台服务心跳，前台面板模式下约每秒更新，其他模式约每 5 秒更新，超过 35 秒或 WebSocket 未就绪会返回非零。它不验证 OpenAI 额度。`kasumi health --idle` 在有运行中任务时返回 3。macOS 和 Linux 还会验证同一状态目录与 AppID 的网关锁。`kasumi health --stopped` 可检查网关是否已完全退出。
+
+收到 SIGTERM 后停止接收消息并等待收尾，默认 `[service].shutdown_seconds = 60`，Compose 预留 90 秒。超过宽限期后前台任务会停止，独立任务归还队列。
+
+`uv run kasumi backup ./backups/kasumi-20261214.sqlite3` 使用 SQLite 在线备份，检查完整性，拒绝覆盖已有文件。备份可能包含聊天、私聊笔记、管理记录和未结束任务，请妥善保护。手写的人格、记忆、表情库和私有配置需另行备份。恢复时请先停服，并核对快照中的未完成任务和待审申请。
+
 ## Docker Compose
 
-在项目目录准备 `.env`，首次运行按 [README](../README.md#docker-compose) 初始化。Compose 以 UID 10001 运行，不开放入站端口。镜像包含 FFmpeg、antiword 和 Git。需要仓库读取时把单独的可公开 Git 副本以只读方式挂载到配置的绝对路径，并确保运行用户可以读取。不要挂载个人家目录、SSH 配置和 Docker 套接字。
+按[快速开始](../README.md#快速开始)在项目目录准备 `.env`，跳过宿主机上的 `kasumi up`。Compose 以 UID 10001 运行，不开放入站端口，私有目录保存在 `kasumi-data` 命名卷中。镜像包含 FFmpeg、antiword 和 Git。需要仓库读取时把单独的可公开 Git 副本以只读方式挂载到配置的绝对路径，并确保运行用户可以读取。不要挂载个人家目录、SSH 配置和 Docker 套接字。
 
 ```bash
 docker compose config --quiet
 docker compose build
+docker compose run --rm kasumi init
 docker compose run --rm kasumi --check
 docker compose up -d --wait --wait-timeout 120
 docker compose exec kasumi kasumi health --idle
 docker compose logs --tail 80 kasumi
+```
+
+用 `docker compose logs -f kasumi` 跟看日志，`docker compose down` 停止服务并保留数据卷。
+
+如果需要在宿主机编辑配置，可先把[配置模板](../src/kasumi/templates/kasumi.toml)复制成项目根目录的 `kasumi.toml`，然后在本地 `compose.override.yaml` 中追加只读挂载。
+
+```yaml
+services:
+  kasumi:
+    volumes:
+      - ./kasumi.toml:/app/kasumi.toml:ro
 ```
 
 健康检查读取连接记录和本地服务锁。正常返回 0，未就绪或记录过期返回 1，`--idle` 发现运行中任务时返回 3，包括通知和入群申请复核。停服时暂停下一次自动审批，宽限期内等待本次审批回执。中途退出留下的“待确认”记录不会自动重发，请先核实平台结果。

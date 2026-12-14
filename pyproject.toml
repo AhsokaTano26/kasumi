@@ -31,7 +31,7 @@ build-backend = "uv_build"
 dev = ["pytest>=8.4,<10", "pytest-asyncio>=1.1,<2", "ruff>=0.14", "pytest-cov>=6,<9"]
 
 [tool.uv.build-backend]
-source-include = [".env.example", "docs/*.md", "tests/*.py", "scripts/*.py", "uv.lock", "Dockerfile", "compose.yaml", ".dockerignore"]
+source-include = [".env.example", "docs/*.md", "docs/assets/*.svg", "tests/*.py", "scripts/*.py", "uv.lock", "Dockerfile", "compose.yaml", ".dockerignore"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

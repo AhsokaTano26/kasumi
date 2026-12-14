@@ -42,12 +42,26 @@ def test_readme_credits_and_repository_documentation_links():
     body = readme.read_text()
     assert "## 致谢" in body and "https://github.com/majmadoka/madoka" in body
     assert "docs/implementation.md" in body
-    for page in [readme, *DOCS.glob("*.md")]:
-        for link in re.findall(r"\]\(([^)\n]+)\)", page.read_text()):
-            if link.startswith(("https://", "#")):
+    pages = {page: page.read_text() for page in [readme, *DOCS.glob("*.md")]}
+    # Linked sections use plain headings with Chinese or English words.
+    anchors = {
+        page: {
+            heading.lower().replace(" ", "-")
+            for heading in re.findall(r"^#{1,6} (.+)$", content, re.M)
+        }
+        for page, content in pages.items()
+    }
+    for page, content in pages.items():
+        links = re.findall(r"\]\(([^)\n]+)\)", content)
+        links.extend(re.findall(r'<(?:a|img)\b[^>]*\b(?:href|src)="([^"]+)"', content))
+        for link in links:
+            if link.startswith(("https://", "http://")):
                 continue
-            destination = (page.parent / unquote(link.split("#", 1)[0])).resolve()
+            path, _, fragment = link.partition("#")
+            destination = (page.parent / unquote(path)).resolve() if path else page
             assert destination.is_relative_to(ROOT) and destination.is_file(), (page, link)
+            if fragment and destination in pages:
+                assert unquote(fragment) in anchors[destination], (page, link)
 
 
 def test_compose_forwards_qq_and_model_settings_from_example():
