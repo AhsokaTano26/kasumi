@@ -107,6 +107,26 @@ def test_automatic_rollback_health_check_and_no_switch_on_preflight_failure(rele
     assert host.active == "one"
 
 
+def test_failure_recording_previous_version_rolls_back_and_cleans_temporary_link(
+    releases, monkeypatch
+):
+    manager, host = releases
+    manager.activate("one")
+    replace = release.os.replace
+
+    def fail_history(src, dst):
+        if dst == manager.root / "previous":
+            raise OSError("disk full")
+        replace(src, dst)
+
+    monkeypatch.setattr(release.os, "replace", fail_history)
+    with pytest.raises(release.Failure, match="已恢复"):
+        manager.activate("two")
+    assert host.active == manager.link("current").name == "one"
+    assert manager.link("previous") is None
+    assert not list(manager.root.glob(".link-*"))
+
+
 def test_first_install_cannot_claim_an_existing_unmanaged_gateway(releases):
     manager, host = releases
     host.active = "manual"

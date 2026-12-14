@@ -197,7 +197,9 @@ class Health:
             await asyncio.sleep(5)
 
 
-async def serve(app: "Engine", gateway: "Gateway"):
+async def serve(app: "Engine", gateway: "Gateway", *, health: Health | None = None):
+    if health is not None:
+        return await _serve(app, gateway, health)
     health = Health(app.config)
     with health.exclusive():
         await _serve(app, gateway, health)

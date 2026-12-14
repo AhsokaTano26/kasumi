@@ -205,7 +205,7 @@ def test_run_reexecutes_after_cleanup_with_original_cli_options_only(tmp_path, m
     monkeypatch.setattr(sys, "argv", ["kasumi", *argv])
     steps = []
 
-    async def serve(engine, gateway):
+    async def serve(engine, gateway, *, health):
         async def ack(*args):
             steps.append("ack")
             return [Receipt("1")]

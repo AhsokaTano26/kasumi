@@ -69,6 +69,16 @@ def test_proc_lock_rejects_duplicates_and_detects_abrupt_exit_and_stale_heartbea
         assert cli(tmp_path, "health", "--stopped", env=env).returncode == 3
 
 
+@pytest.mark.skipif(os.name != "posix", reason="flock")
+def test_duplicate_run_is_rejected_before_opening_the_database(tmp_path):
+    cfg = Settings(home=tmp_path / "state", qq=QQ(app_id="123"))
+    env = {"QQ_BOT_ID": "123", "QQ_BOT_SECRET": "local", "OPENAI_API_KEY": "local"}
+    with Health(cfg).exclusive():
+        result = cli(tmp_path, "run", env=env)
+        assert result.returncode == 2 and "已有相同 AppID" in result.stderr
+        assert not cfg.database.exists()
+
+
 async def test_health_io_error_on_shutdown_does_not_interrupt_turns(tmp_path, monkeypatch):
     async with running(tmp_path) as (send, app, model, chat, store):
         app.config.qq.app_id = "123"

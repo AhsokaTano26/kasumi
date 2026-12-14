@@ -6,7 +6,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import get_args
@@ -89,7 +89,12 @@ async def run(
     from kasumi.runtime.openai import Runtime
 
     opts = settings.chat
-    with closing(Store(settings.database, opts.history_turns, opts.history_chars)) as store:
+    # Do not let an accidental second gateway initialise or migrate the live store.
+    health = None if terminal else Health(settings)
+    with (
+        health.exclusive() if health else nullcontext(),
+        closing(Store(settings.database, opts.history_turns, opts.history_chars)) as store,
+    ):
         async with Runtime(settings.openai) as model:
             if terminal:
                 channel = Terminal()
@@ -127,6 +132,7 @@ async def run(
                                 members=console.members,
                                 record_all=settings.history.record_all,
                             ),
+                            health=health,
                         )
                     except asyncio.CancelledError:
                         if not (task and task.cancelling() == 1 and engine.restart.requested):

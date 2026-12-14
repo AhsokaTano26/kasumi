@@ -49,7 +49,8 @@ async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, mon
             lambda opts, factory=factory: factory(opts, transport=httpx.MockTransport(respond)),
         )
 
-    async def replay(engine, gateway):
+    async def replay(engine, gateway, *, health):
+        assert health.active_instance() == health.instance
         # A profile can follow its speaker. The rest of this ordinary message must not.
         gateway._dispatch(ambient("我喜欢木吉他。排练地点在青松路。", "earlier", user="alice"))
         for user, text in (("alice", "请叫我小夏吧。"), ("bob", "我叫小冬。")):
