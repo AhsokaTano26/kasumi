@@ -250,7 +250,25 @@ def verify(tmp: Path):
         stopped()
         print("Verified foreground PTY, local Git fast-forward and Ctrl+C after handoff")
         with terminal() as (panel, _):
-            os.killpg(panel.pid, signal.SIGKILL)
+            before = (links / "current").resolve(strict=True)
+            update("interrupt")
+            (source / "restart").write_text("during-upgrade")
+            deadline = time.monotonic() + 35
+            while time.monotonic() < deadline:
+                if active_id(links / "release.lock") == "verify" and started()[-1] == "interrupt":
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Candidate never reached stability check")
+            os.killpg(panel.pid, signal.SIGINT)
+            panel.wait(timeout=15)
+        stopped()
+        assert (links / "current").resolve(strict=True) == before
+        assert (source / "ack").read_text().count("during-upgrade") == 1
+        assert not list((home / "state").glob(".restart-*.json"))
+        print("Verified Ctrl+C during upgrade restores links without relaunch or success notice")
+        with terminal() as (panel, _):
+            panel.kill()
             panel.wait(timeout=10)
         stopped()
         print("Verified worker exits on abrupt loss of terminal process")

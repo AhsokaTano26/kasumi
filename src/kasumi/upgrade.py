@@ -57,6 +57,7 @@ def _confirm(host: Daemon, ticket: notice.Ticket, result: notice.Result):
 
 def apply(host: Daemon, launch: str, instance: str, version: Path, ticket: notice.Ticket):
     manager = Manager(host.settings.home.resolve(), host, directory="background")
+    manager.guard = host.check_panel if host.panel else None
 
     def verify():
         host.check_panel()
@@ -77,7 +78,7 @@ def apply(host: Daemon, launch: str, instance: str, version: Path, ticket: notic
         try:
             manager.phase("source")
             manager.project, installed = source.read_origin(version)
-            print("重启检查 ·", source.sync(manager.project), flush=True)
+            print("重启检查 ·", source.sync(manager.project, guard=manager.guard), flush=True)
             changed = source.digest(manager.project) != installed
             name = release_name() if changed else version.name
             if changed:

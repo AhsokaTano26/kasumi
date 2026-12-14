@@ -14,7 +14,7 @@ from pathlib import Path
 
 from kasumi.config import Settings
 from kasumi.dashboard import Screen
-from kasumi.release import Failure, Manager, release_name
+from kasumi.release import Failure, Manager, PanelClosed, release_name, run_step
 from kasumi.service import LAUNCH_ENV, PANEL_ENV, Health, active_id, backup, instance_lock
 
 STABILITY_SECONDS = 6
@@ -41,7 +41,7 @@ class Daemon:
 
     def check_panel(self):
         if self.panel and active_id(self.root / "panel.lock") != self.panel:
-            raise Failure("前台面板已退出，取消启动。")
+            raise PanelClosed("前台面板已退出，取消启动。")
 
     def running(self) -> str | None:
         if self.root.is_symlink():
@@ -82,8 +82,9 @@ class Daemon:
         return env
 
     def command(self, version: Path, *args: str) -> int:
-        return subprocess.run(
+        return run_step(
             self.argv(version, *args),
+            guard=self.check_panel if self.panel else None,
             env=self.env(version),
             timeout=self.seconds,
             stdin=subprocess.DEVNULL,
@@ -269,6 +270,7 @@ class Foreground:
         ):
             self.host.panel = token
             self.manager.progress = self.draw
+            self.manager.guard = self.host.check_panel
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 signals.callback(signal.signal, sig, signal.signal(sig, interrupt))
             try:
@@ -340,6 +342,7 @@ def execute(settings: Settings, args) -> int:
         with ExitStack() as lifetime:
             with manager.locked():
                 launch = host.guard()
+                manager.restore_running = bool(launch)
                 owner = active_id(host.root / "panel.lock")
                 if args.action == "down":
                     manager.phase("stop")

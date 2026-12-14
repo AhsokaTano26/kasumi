@@ -1,6 +1,8 @@
 import importlib.util
 import plistlib
 import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -99,6 +101,36 @@ def test_restart_verifies_the_same_release_without_replacing_rollback_target(rel
     assert manager.link("current").name == "two" and manager.link("previous").name == "one"
     with pytest.raises(release.Failure):
         manager.activate("two")
+
+
+def test_slow_release_step_is_cancelled_and_reaped_when_the_terminal_goes_away(tmp_path):
+    from kasumi.release import run_step
+
+    started = tmp_path / "started"
+
+    def check():
+        if started.exists():
+            raise release.Failure("panel closed")
+
+    with pytest.raises(release.Failure, match="panel closed"):
+        run_step(
+            [
+                sys.executable,
+                "-c",
+                "import os,time,pathlib;pathlib.Path('started').write_text(str(os.getpid()));time.sleep(10)",
+            ],
+            cwd=tmp_path,
+            guard=check,
+            timeout=5,
+        )
+    with pytest.raises(ProcessLookupError):
+        release.os.kill(int(started.read_text()), 0)
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_step(
+            [sys.executable, "-c", "import time;time.sleep(10)"],
+            guard=lambda: None,
+            timeout=0.1,
+        )
 
 
 def test_automatic_rollback_health_check_and_no_switch_on_preflight_failure(releases):

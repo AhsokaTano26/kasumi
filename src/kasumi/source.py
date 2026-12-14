@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from kasumi.release import Failure
+from kasumi.release import Failure, run_step
 
 
 def digest(project: Path) -> str:
@@ -74,7 +74,7 @@ def read_origin(version: Path) -> tuple[Path, str]:
         raise Failure("无法核对原发布的源码目录，请在终端执行 kasumi up。") from exc
 
 
-def _git(root: Path, *args: str) -> str:
+def _git(root: Path, *args: str, guard=None) -> str:
     # The deployment checkout is selected locally by 'up'. Do not change the
     # separate read-only repository tool's protocol or credential permissions.
     env = {k: os.environ[k] for k in ("HOME", "PATH", "SSH_AUTH_SOCK", "TMPDIR") if k in os.environ}
@@ -88,7 +88,7 @@ def _git(root: Path, *args: str) -> str:
         GIT_NO_LAZY_FETCH="1",
         GIT_SSH_COMMAND="ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=5",
     )
-    proc = subprocess.run(
+    proc = run_step(
         [
             "git",
             "--no-pager",
@@ -107,7 +107,9 @@ def _git(root: Path, *args: str) -> str:
         ],
         cwd=root,
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        guard=guard,
         timeout=15,
         env=env,
         check=True,
@@ -166,7 +168,7 @@ def _branch(project: Path):
     return ref, commit, upstream, remote, branch, url
 
 
-def sync(project: Path) -> str:
+def sync(project: Path, *, guard=None) -> str:
     """Keep local edits and commits. Never stash, reset, rebase or push."""
     if not (project / ".git").exists():
         return "没有 Git 上游，使用本机源码"
@@ -186,6 +188,7 @@ def sync(project: Path) -> str:
             "--",
             remote,
             f"{branch}:{upstream}",
+            guard=guard,
         )
         target = _git(project, "rev-parse", "--verify", upstream + "^{commit}")
         if target == commit:
@@ -201,6 +204,8 @@ def sync(project: Path) -> str:
             return "工作区有改动，保留本机源码"
         if _branch(project) != before:
             raise Failure("检查更新期间分支或上游发生变化，保留当前版本。")
+        if guard:
+            guard()
         _git(
             project,
             "merge",

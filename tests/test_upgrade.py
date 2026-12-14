@@ -88,7 +88,7 @@ def test_real_switch_publishes_only_after_healthy_activation(
         if scenario == "failed":
             raise Failure("build error")
 
-    def sync(path):
+    def sync(path, *, guard=None):
         assert path == project and host.running() == first
         if scenario in ("updated", "broken", "failed"):
             (path / "src/kasumi/new.py").touch()

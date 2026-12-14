@@ -191,6 +191,20 @@ def test_panel_loss_ends_worker_and_prevents_upgrade_from_reviving_it(deployment
     assert not host.running()
 
 
+def test_failed_foreground_activation_does_not_revive_a_previously_stopped_release(
+    deployment, monkeypatch
+):
+    manager, host = deployment
+    with manager.locked():
+        manager.activate("one")
+        host.stop()
+    monkeypatch.setattr(daemon, "release_name", lambda: "exit")
+    monkeypatch.setattr(Manager, "build", lambda *args: None)
+    assert daemon.execute(host.settings, action(host)) == 1
+    assert not host.running() and not host.health.active_instance()
+    assert manager.link("current").name == "one"
+
+
 def test_real_process_survives_controller_exit_switches_and_rolls_back(deployment, tmp_path):
     manager, host = deployment
     with manager.locked():

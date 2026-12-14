@@ -8,12 +8,52 @@ import subprocess
 import threading
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 
 class Failure(Exception):
     pass
+
+
+class PanelClosed(Failure):
+    """Cancellation by the attached terminal, including during a release."""
+
+
+def run_step(args, *, guard=None, timeout=None, check=False, **options):
+    """Keep a slow fetch, build or preflight bounded by its terminal's lifetime."""
+    if guard is None:
+        return subprocess.run(args, timeout=timeout, check=check, **options)
+    guard()
+    end = time.monotonic() + timeout if timeout is not None else None
+    with subprocess.Popen(args, start_new_session=True, **options) as job:
+        try:
+            while True:
+                guard()
+                remaining = end - time.monotonic() if end is not None else 0.25
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                try:
+                    stdout, stderr = job.communicate(timeout=min(remaining, 0.25))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if job.poll() is None:
+                # Only signal the fresh process group created above. This covers
+                # child transports and build tools without trusting a stored PID.
+                with suppress(ProcessLookupError):
+                    os.killpg(job.pid, signal.SIGTERM)
+                try:
+                    job.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    with suppress(ProcessLookupError):
+                        os.killpg(job.pid, signal.SIGKILL)
+                    job.wait()
+        result = subprocess.CompletedProcess(args, job.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
 
 
 def release_name() -> str:
@@ -60,6 +100,8 @@ class Manager:
         self.host = host
         self._lock = None
         self.progress = None
+        self.guard = None
+        self.restore_running = True
 
     @contextmanager
     def locked(self):
@@ -92,7 +134,7 @@ class Manager:
         if self.progress:
             try:
                 self.progress(name)
-            except OSError:
+            except (OSError, Failure):
                 self.progress = None
 
     def version(self, name: str, *, prepared=True) -> Path:
@@ -140,7 +182,7 @@ class Manager:
         env.pop("VIRTUAL_ENV", None)
         # Source-only updates must invalidate the non-editable local wheel even
         # when neither the distribution version nor pyproject.toml changed.
-        subprocess.run(
+        run_step(
             [
                 "uv",
                 "sync",
@@ -154,6 +196,7 @@ class Manager:
             ],
             cwd=self.project,
             check=True,
+            guard=self.guard,
             env=env,
         )
         if self.host.command(dest, "--help"):
@@ -203,14 +246,19 @@ class Manager:
                 if old:
                     if old != new:
                         self.switch("current", old)
-                    self.host.start(old)
-                    self.host.wait_online(old)
+                    if self.restore_running:
+                        self.host.start(old)
+                        self.host.wait_online(old)
                 elif self.link("current") == new:
                     (self.root / "current").unlink()
                     self.host.discard_first_install()
+            except PanelClosed:
+                raise
             except (Failure, OSError, subprocess.SubprocessError) as recovery:
                 raise Failure("升级和恢复均未确认，请检查服务日志、版本链接和备份。") from recovery
             result = "升级失败，已恢复上一版本。" if old else "首次启动失败，已取消本次切换。"
+            if old and not self.restore_running:
+                result = "启动失败，保留原版本和停服状态。"
             cause = str(original) if isinstance(original, Failure) else type(original).__name__
             raise Failure(f"{result} 原因 · {cause}") from original
 
