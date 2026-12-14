@@ -33,6 +33,18 @@ def qq_features(settings: Settings) -> str:
     )
 
 
+def model_limits(settings: Settings) -> str:
+    opts = settings.openai
+    stream = "关"
+    if opts.stream:
+        idle = opts.stream_idle_by_model.get(opts.model, opts.stream_idle_seconds)
+        stream = f"开 · 默认模型空闲超时 {min(idle, opts.timeout_seconds):g}s"
+    return (
+        f"模型请求 · 整轮超时 {opts.timeout_seconds:g}s · 流式 {stream}"
+        f" · 临时重试 {opts.retry_transient} 次 · 进度提醒间隔 {settings.chat.progress_seconds}s"
+    )
+
+
 async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
     from kasumi.channels.gateway import Gateway
     from kasumi.channels.qq import QQClient
@@ -58,6 +70,7 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
             else:
                 async with QQClient(settings.qq) as api:
                     logging.getLogger(__name__).info(qq_features(settings))
+                    logging.getLogger(__name__).info(model_limits(settings))
                     console = Console(settings, store, api)
                     engine = Engine(settings, store, model, api, console)
                     loop = asyncio.get_running_loop()
@@ -203,6 +216,7 @@ def main() -> int:
                 print(
                     f"按需联网 · 主人私聊 · 群授权 {len(set(opts.web_search_groups))} 个 · 终端 {local}"
                 )
+            print(model_limits(settings))
             if not terminal:
                 print(qq_features(settings))
             print("仅离线校验，未连接 QQ 或 OpenAI。")

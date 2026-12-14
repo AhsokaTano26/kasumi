@@ -739,9 +739,12 @@ class Engine:
                     await self.channel.typing(part, typing)
                     typing = 0
                 else:
+                    log.info("发送进度提示 %s seq=%d 已用=%ds", part.log_id, part.seq, job.elapsed)
                     await self._send_text(part, f"正在{job.stage}，已用 {job.elapsed} 秒。")
             except Exception as error:
-                log.warning("进度通知失败 %s", type(error).__name__)
+                log.warning(
+                    "进度通知失败 %s seq=%d %s", part.log_id, part.seq, type(error).__name__
+                )
                 return
 
     async def _turn(self, job: Job, message: Message) -> str:
@@ -778,6 +781,7 @@ class Engine:
             elif self.jobs.get(job.sid) is job and not job.silent:
                 job.delivering = True
                 job.enter("发送错误提示")
+                log.info("发送模型错误提示 %s seq=%d", message.log_id, 1 + job.used)
                 await self._send_text(replace(message, seq=1 + job.used), str(error))
             return f"失败 · {error.stop_reason}" if error.stop_reason else "失败"
         if self.jobs.get(job.sid) is not job:

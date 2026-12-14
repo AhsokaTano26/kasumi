@@ -15,6 +15,7 @@ from kasumi.channels.gateway import Gateway
 from kasumi.channels.qq import QQClient, QQHTTPError, decode
 from kasumi.config import QQ, Access, Chat, ConfigError, load
 from kasumi.core.conversation import Message, Peer
+from kasumi.runtime import ModelError
 
 
 def test_log_level_default_file_and_environment(tmp_path, monkeypatch):
@@ -64,6 +65,7 @@ for name in ("kasumi.example", "openai", "httpx", "websockets", "asyncio"):
         check=True,
     )
     assert f"日志等级 {expected}" in p.stdout
+    assert "整轮超时 60s" in p.stdout and "临时重试 0" in p.stdout
     assert "probe-" not in p.stdout and "private-" not in p.stderr + p.stdout
     for priority in ("DEBUG", "INFO", "WARNING"):
         assert (f"probe-kasumi.example-{priority}" in p.stderr) == (
@@ -116,6 +118,26 @@ async def test_gateway_reports_direct_and_filtered_events_without_payloads(caplo
     assert "full_groups" in caplog.text and "机器人发言" in caplog.text
     assert "消息字段无效" in caplog.text
     assert "private-" not in caplog.text and QQ_CONFIG.app_id not in caplog.text
+
+
+async def test_progress_and_failure_are_identifiable_without_logging_the_notice(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="kasumi")
+    async with running(tmp_path) as (_, engine, model, channel, _):
+        engine.config.chat.progress_seconds = 0.01
+        engine.config.chat.max_bubbles = 2
+
+        async def generate(request):
+            await channel.wait_for(1)
+            raise ModelError("private-error")
+
+        model.generate = generate
+        msg = decode(QQ_CONFIG.app_id, group_frame())
+        engine.submit(msg)
+        await engine.drain()
+        assert len(channel.messages) == 2 and channel.messages[1][1] == ["private-error"]
+    assert f"发送进度提示 {msg.log_id} seq=1" in caplog.text
+    assert f"发送模型错误提示 {msg.log_id} seq=2" in caplog.text
+    assert "private-" not in caplog.text
 
 
 async def test_engine_reports_local_rejections_without_changing_delivery(tmp_path, caplog):

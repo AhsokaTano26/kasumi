@@ -4,10 +4,29 @@ import asyncio
 import logging
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 
+import httpx
 import openai
 
+from kasumi.runtime.diagnostics import failure_detail
+
 log = logging.getLogger(__name__)
+_active: ContextVar["ModelLog | None"] = ContextVar("active_model_call", default=None)
+_NETWORK = {
+    "connect_tcp": "建立连接",
+    "start_tls": "TLS握手",
+    "send_request_headers": "发送请求头",
+    "send_request_body": "上传请求体",
+    "receive_response_headers": "等待响应头",
+    "receive_response_body": "读取响应体",
+}
+
+
+async def trace_model_request(request: httpx.Request):
+    """The SDK client is shared. Associate each transport event with its own task."""
+    if metrics := _active.get():
+        request.extensions.setdefault("trace", metrics.network_event)
 
 
 def response_field(obj, key: str):
@@ -40,20 +59,50 @@ class ModelLog:
         self.elapsed = 0.0
         self.rounds: list[dict[str, int]] = []
         self.search_calls = 0
+        self.observed = 0
+        self.retries = self.resumes = 0
+        self.phase = "准备请求"
+        self.network = ""
+        self.deadline: asyncio.Timeout | None = None
+        self.idle: asyncio.Timeout | None = None
+        self.timeout_seconds = self.idle_seconds = 0.0
 
     def __enter__(self):
+        self.start = time.monotonic()
         return self
+
+    async def network_event(self, event: str, _info: dict):
+        # Do not read trace metadata. It can carry headers, URLs and exceptions.
+        _, _, name = event.partition(".")
+        if name.endswith(".started") and (stage := _NETWORK.get(name.removesuffix(".started"))):
+            self.network = stage
+
+    def budget(self, seconds: float, *, idle: bool = False) -> asyncio.Timeout:
+        # Elapsed time alone cannot identify which of two nested timers fired.
+        timer = asyncio.timeout(seconds)
+        if idle:
+            self.idle, self.idle_seconds = timer, seconds
+        else:
+            self.deadline, self.timeout_seconds = timer, seconds
+        return timer
 
     @contextmanager
     def measure(self):
+        self.phase = "等待模型响应"
         self.rounds.append({})
+        token = _active.set(self)
         start = time.monotonic()
         try:
             yield
         finally:
             self.elapsed += time.monotonic() - start
+            _active.reset(token)
 
     def observe(self, response):
+        self.phase = "处理模型结果"
+        self.network = ""
+        if response is not None:
+            self.observed += 1
         self.rounds[-1] = token_counts(response_field(response, "usage"))
         output = response_field(response, "output")
         if isinstance(output, list):
@@ -61,10 +110,25 @@ class ModelLog:
                 response_field(item, "type") == "web_search_call" for item in output
             )
 
+    def _diagnosis(self, exc: BaseException) -> str:
+        reason = failure_detail(exc)
+        if isinstance(exc, TimeoutError):
+            if self.deadline and self.deadline.expired():
+                reason = "原因=整轮超时"
+            elif self.idle and self.idle.expired():
+                reason = f"原因=流式空闲超时 空闲上限={self.idle_seconds:g}s"
+        wall = round((time.monotonic() - self.start) * 1000)
+        network = f" 网络阶段={self.network}" if self.network else ""
+        return (
+            f" {reason} 阶段={self.phase}{network} 整轮耗时={wall}ms"
+            f" 整轮上限={self.timeout_seconds:g}s"
+        )
+
     def __exit__(self, exc_type, exc, tb):
+        failure = exc is not None and not isinstance(exc, asyncio.CancelledError)
         if isinstance(exc, asyncio.CancelledError):
             result = "取消"
-        elif isinstance(exc, (TimeoutError, openai.APITimeoutError)):
+        elif isinstance(exc, (TimeoutError, openai.APITimeoutError, httpx.TimeoutException)):
             result = "超时"
         else:
             result = "完成" if exc_type is None else "失败"
@@ -74,14 +138,22 @@ class ModelLog:
                 return "-"
             return sum(row[key] for row in self.rounds)
 
-        log.info(
-            "%s %s%s model=%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "
+        attempts = (
+            f" 重试={self.retries} 续读={self.resumes}"
+            if (failure or self.retries or self.resumes)
+            else ""
+        )
+        log.log(
+            logging.WARNING if failure else logging.INFO,
+            "%s %s%s model=%s%s%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "
             "input_tokens=%s output_tokens=%s total_tokens=%s cached_tokens=%s reasoning_tokens=%s "
-            "web_search_calls=%d",
+            "web_search_calls=%s",
             self.log_id,
             self.kind,
             result,
             self.model,
+            self._diagnosis(exc) if failure else "",
+            attempts,
             round(self.elapsed * 1000),
             len(self.rounds),
             sum(map(bool, self.rounds)),
@@ -91,5 +163,5 @@ class ModelLog:
             total("total_tokens"),
             total("cached_tokens"),
             total("reasoning_tokens"),
-            self.search_calls,
+            self.search_calls if self.rounds and self.observed == len(self.rounds) else "-",
         )

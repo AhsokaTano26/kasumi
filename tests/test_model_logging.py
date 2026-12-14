@@ -148,3 +148,162 @@ async def test_usage_unavailable_and_cancelled_requests_emit_safe_summaries(capl
     [line] = reports(caplog)
     assert "取消" in line and "total_tokens=-" in line
     assert "private" not in caplog.text
+    assert "超时" not in line and "失败" not in line
+
+
+@pytest.mark.parametrize(
+    "status, code, reason",
+    [
+        (503, "server_error", "服务端错误"),
+        (502, "private-code", "服务端错误"),
+        (429, "insufficient_quota", "额度不足"),
+        (429, "rate_limit_exceeded", "服务限流"),
+        (401, "invalid_api_key", "鉴权失败"),
+        (400, "context_length_exceeded", "上下文过长"),
+        (404, "model_not_found", "模型不可用"),
+        (422, "private-code", "请求参数错误"),
+    ],
+)
+async def test_http_failure_preserves_safe_status_and_code_at_warning(status, code, reason, caplog):
+    caplog.set_level(logging.WARNING, logger="kasumi")
+
+    def provider(req):
+        return httpx.Response(
+            status,
+            headers={"x-request-id": "private-id"},
+            json={"error": {"code": code, "message": "private-body", "type": "private-type"}},
+        )
+
+    cfg = OpenAI(api_key="private-key", base_url="https://private-host.example/v1")
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        with pytest.raises(ModelError) as caught:
+            await model.generate(request(log_id="#25"))
+    [line] = reports(caplog)
+    assert "#25 生成失败" in line and f"原因={reason}" in line and f"HTTP={status}" in line
+    assert ("错误码=" + code in line) == (code != "private-code")
+    assert "用量返回=0/1" in line and "total_tokens=-" in line and "web_search_calls=-" in line
+    assert "private-" not in caplog.text + str(caught.value)
+    assert all(token not in str(caught.value) for token in ("HTTP=", code, "阶段="))
+
+
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (httpx.ConnectTimeout, "连接超时"),
+        (httpx.ReadTimeout, "读取超时"),
+        (httpx.WriteTimeout, "写入超时"),
+        (httpx.PoolTimeout, "连接池等待超时"),
+        (httpx.ConnectError, "连接失败"),
+        (httpx.RemoteProtocolError, "远端协议错误"),
+    ],
+)
+async def test_sdk_transport_errors_keep_the_network_stage_without_details(error, reason, caplog):
+    def provider(req):
+        raise error("private-address", request=req)
+
+    cfg = OpenAI(api_key="private-key", timeout_seconds=60)
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        with pytest.raises(ModelError):
+            await model.generate(request(log_id="#18"))
+    [line] = reports(caplog)
+    result = "超时" if issubclass(error, httpx.TimeoutException) else "失败"
+    assert f"#18 生成{result}" in line and f"原因={reason}" in line
+    assert "整轮上限=60s" in line and "原因=整轮超时" not in line and "HTTP=" not in line
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "protocol, stream, reason",
+    [
+        ("responses", False, "整轮超时"),
+        ("responses", True, "流式空闲超时"),
+        ("chat_completions", True, "流式空闲超时"),
+    ],
+)
+async def test_deadlines_are_identified_by_the_timer_that_fired(protocol, stream, reason, caplog):
+    async def provider(req):
+        await asyncio.Event().wait()
+
+    cfg = OpenAI(
+        api_key="private-key",
+        protocol=protocol,
+        stream=stream,
+        timeout_seconds=2 if stream else 0.05,
+        stream_idle_seconds=0.05,
+    )
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        with pytest.raises(ModelError, match="等待模型回复超时"):
+            await model.generate(request(log_id="#29"))
+    [line] = reports(caplog)
+    assert "#29 生成超时" in line and f"原因={reason}" in line
+    assert ("空闲上限=0.05s" if stream else "整轮上限=0.05s") in line
+    assert "阶段=等待模型响应" in line and re.search(r"整轮耗时=\d+ms", line)
+    assert "重试=0" in line and "续读=0" in line and "private-" not in caplog.text
+
+
+async def test_success_after_retry_reports_safe_reason_and_one_logical_round(caplog):
+    caplog.set_level(logging.INFO, logger="kasumi")
+    replies = iter(
+        [
+            httpx.Response(503, json={"error": {"code": "private-code", "message": "private"}}),
+            httpx.Response(200, json=response()),
+        ]
+    )
+    cfg = OpenAI(api_key="private-key", retry_transient=1)
+    async with Runtime(cfg, transport=httpx.MockTransport(lambda req: next(replies))) as model:
+        assert await model.generate(request(log_id="#9")) == "你好"
+    [line] = reports(caplog)
+    assert "生成完成" in line and "重试=1" in line and "轮次=1" in line
+    assert "模型重试 #9" in caplog.text and "HTTP=503" in caplog.text
+    assert "private" not in caplog.text
+
+
+async def test_turn_deadline_in_tool_is_not_misreported_as_a_slow_api(caplog):
+    async def invoke(name, args):
+        await asyncio.Event().wait()
+
+    tools = SimpleNamespace(
+        config=SimpleNamespace(max_rounds=2, max_calls=2),
+        definitions=lambda: [],
+        functions={},
+        invoke=invoke,
+    )
+    cfg = OpenAI(api_key="private-key", timeout_seconds=0.1)
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=outgoing("responses")))
+    async with Runtime(cfg, transport=transport) as model:
+        with pytest.raises(ModelError, match="超时"):
+            await model.generate(request(tools=tools))
+    [line] = reports(caplog)
+    assert "原因=整轮超时" in line and "阶段=执行本地工具" in line
+    assert "private-" not in caplog.text
+
+
+async def test_parallel_calls_cannot_leak_transport_stages_or_trace_payloads(caplog):
+    gate = asyncio.Barrier(2)
+
+    async def provider(req):
+        trace = req.extensions["trace"]
+        stage = {
+            "first": "connection.start_tls.started",
+            "second": "http11.receive_response_headers.started",
+        }[json.loads(req.content)["input"][-1]["content"]]
+        await trace(stage, {"request": "private-request"})
+        await trace("http11.private-event.started", {"reason": "private-reason"})
+        await gate.wait()
+        raise httpx.ReadTimeout("private-host", request=req)
+
+    cfg = OpenAI(api_key="private-key")
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        from dataclasses import replace
+
+        async def run(name, log_id):
+            with pytest.raises(ModelError):
+                await model.generate(replace(request(log_id=log_id), text=name))
+
+        async with asyncio.timeout(3):
+            await asyncio.gather(run("first", "#18"), run("second", "#29"))
+    lines = sorted(reports(caplog))
+    assert len(lines) == 2
+    assert "#18" in lines[0] and "网络阶段=TLS握手" in lines[0]
+    assert "#29" in lines[1] and "网络阶段=等待响应头" in lines[1]
+    assert "private-" not in caplog.text

@@ -11,6 +11,7 @@ import openai
 
 from kasumi.config import OpenAI
 from kasumi.runtime import ModelError, Request
+from kasumi.runtime.diagnostics import failure_detail
 from kasumi.runtime.termination import response_stopped
 from kasumi.runtime.usage import ModelLog, response_field
 
@@ -94,11 +95,14 @@ class Exchange:
     async def _run(self, resource, options):
         self.started = False
         for attempt in range(self.retries + 1):
+            self.metrics.phase = "等待模型响应"
+            if attempt:
+                self.metrics.retries += 1
             try:
                 if not self.streaming:
                     return await resource.create(**options)
                 if "messages" in options:
-                    async with asyncio.timeout(self.idle) as budget:
+                    async with self.metrics.budget(self.idle, idle=True) as budget:
                         return await self._chat(resource, options, budget)
                 return await self._responses(resource, options)
             except (
@@ -125,7 +129,15 @@ class Exchange:
                             raise
                         delay = max(delay, float(seconds))
                 self.show("等待模型服务恢复")
-                log.debug("模型重试 %s 次数=%d 等待=%.1fs", self.metrics.log_id, attempt + 1, delay)
+                self.metrics.phase = "等待重试"
+                self.metrics.network = ""
+                log.info(
+                    "模型重试 %s %s 计划第%d次 等待=%.1fs",
+                    self.metrics.log_id,
+                    failure_detail(error),
+                    attempt + 1,
+                    delay,
+                )
                 await asyncio.sleep(delay)
 
     def idle_budget(self, attempt: int, *, tool: bool = False) -> float:
@@ -134,15 +146,16 @@ class Exchange:
 
     def _reset(self, budget, *, tool: bool = False):
         self.started = True
-        budget.reschedule(
-            asyncio.get_running_loop().time() + self.idle_budget(self.attempt, tool=tool)
-        )
+        self.metrics.phase = "接收流式响应"
+        self.metrics.idle_seconds = self.idle_budget(self.attempt, tool=tool)
+        budget.reschedule(asyncio.get_running_loop().time() + self.metrics.idle_seconds)
 
     async def _text(self, budget, delta):
         self.show("撰写回答")
         if self.on_text and isinstance(delta, str) and delta:
             # Local delivery has its own timeout. It is not model idleness.
             budget.reschedule(None)
+            self.metrics.phase = "发送流式回复"
             started = time.monotonic()
             try:
                 await self.on_text(delta)
@@ -156,8 +169,11 @@ class Exchange:
             for attempt in range(self.resumes + 1):
                 self.attempt = attempt
                 try:
-                    async with asyncio.timeout(self.idle_budget(attempt)) as budget:
+                    async with self.metrics.budget(self.idle_budget(attempt), idle=True) as budget:
                         if attempt:
+                            self.metrics.phase = "恢复模型输出"
+                            self.metrics.network = ""
+                            self.metrics.resumes += 1
                             stream = await resource.retrieve(
                                 cursor.id, stream=True, starting_after=cursor.sequence
                             )
@@ -184,7 +200,12 @@ class Exchange:
                 log.debug("模型断流续读 %s 次数=%d", self.metrics.log_id, attempt + 1)
         finally:
             if cursor:
-                await cursor.cancel(resource)
+                # A cleanup request must not replace the last stage of the failed generation.
+                network = self.metrics.network
+                try:
+                    await cursor.cancel(resource)
+                finally:
+                    self.metrics.network = network
 
     async def _response(self, stream, budget, cursor, limit: int):
         async with stream:
