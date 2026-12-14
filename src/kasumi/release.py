@@ -104,6 +104,9 @@ class Manager:
             tmp.unlink(missing_ok=True)
 
     def build(self, name: str):
+        from kasumi.source import digest, record_origin
+
+        before = digest(self.project)
         dest = self.version(name, prepared=False)
         dest.mkdir(parents=True, mode=0o700, exist_ok=False)
         env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(dest)}
@@ -127,6 +130,7 @@ class Manager:
         )
         if self.host.command(dest, "--help"):
             raise Failure("新版本无法运行。")
+        record_origin(dest, self.project, before)
         (dest / ".complete").touch(mode=0o600, exist_ok=False)
         print("已构建", dest, flush=True)
 
