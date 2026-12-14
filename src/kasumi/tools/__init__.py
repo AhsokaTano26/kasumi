@@ -56,6 +56,7 @@ class Toolbox:
         *,
         transcribe: Callable[[bytes, str], Awaitable[str]] | None = None,
         lookups: dict[str, Function] | None = None,
+        group_name: Callable[[Peer], str] | None = None,
     ) -> "Toolbox | None":
         if not peer.allowed(cfg.access):
             return None
@@ -66,22 +67,41 @@ class Toolbox:
         def allowed(scope: Scope) -> bool:
             return peer.permitted(scope, cfg.access)
 
-        repos = {key: repo for key, repo in cfg.tools.repositories.items() if allowed(repo)}
+        def permitted(key, repo):
+            if cfg.tools.repositories.get(key) is not repo or not peer.allowed(cfg.access):
+                return False
+            if allowed(repo) or (repo.allow_all_guests and not peer.owner(cfg.access)):
+                return True
+            if peer.group and repo.group_name_keywords and group_name:
+                name = group_name(peer).casefold()
+                return bool(name) and all(k.casefold() in name for k in repo.group_name_keywords)
+            return False
+
+        repos = {key: repo for key, repo in cfg.tools.repositories.items() if permitted(key, repo)}
         if repos:
             schema = repository.Query.model_json_schema()
             schema["properties"]["repo"]["enum"] = list(repos)
+            schema["required"] = list(schema["properties"])
+            for option in schema["properties"].values():
+                option.pop("default", None)
+            labels = "、".join(
+                " ".join(filter(None, [alias, repo.name, repo.description]))
+                for alias, repo in repos.items()
+            )
 
             async def query(args):
                 parsed = repository.Query.model_validate(args)
-                if parsed.repo not in repos:
+                if parsed.repo not in repos or not permitted(parsed.repo, repos[parsed.repo]):
                     raise ValueError
                 return await asyncio.to_thread(
                     repository.run, repos[parsed.repo], parsed, cfg.tools.output_chars
                 )
 
             box.functions["repository"] = Function(
-                "只读查询指定 Git 仓库。tree 列文件，read 按行读，search 文字搜索，log 最近提交，status 跟踪文件状态。"
-                "文件内容取自 HEAD。path 为相对路径，query 为搜索词，未用的字段填空字符串，start 从 1 起。",
+                "只读查询 Git 的 HEAD。tree 列文件，find 按文件名，read 读行，search 查文本，regex 有限正则，"
+                "log 查提交，status 查版本与变更。path 为相对路径，query 为搜索词，未用填空字符串。"
+                "start 从 1 起，limit 条数和 depth 目录深度填 0 使用默认。仅限这些仓库 "
+                + labels[:800],
                 schema,
                 "查询代码仓库",
                 query,

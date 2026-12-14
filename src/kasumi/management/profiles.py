@@ -1,4 +1,4 @@
-"""Ephemeral, chat-scoped QQ display names. Roles and names never grant access."""
+"""Ephemeral QQ labels. Never treat an author's self-description as a group name."""
 
 import asyncio
 import time
@@ -74,6 +74,12 @@ class Profiles:
         item = self.cache.get((group, user))
         return item.card if item and self.now() - item.updated < DAY else ""
 
+    def group_name(self, peer: Peer) -> str:
+        if not peer.group or not self.enabled(peer) or peer.group not in self.cfg.management.groups:
+            return ""
+        entry = self.cache.get((peer.group, ""))
+        return entry.name if entry and self.now() - entry.updated < 60 else ""
+
     def _budget(self, kind: str, now: float) -> bool:
         recent = self.calls[kind]
         period, maximum = (1, 8) if kind == "user" else (60, 25)
@@ -91,7 +97,11 @@ class Profiles:
             now = self.now()
             if now - entry.updated >= 2 * DAY:
                 entry.name = entry.role = entry.card = ""
-            if ((entry.name or entry.card) and now - entry.updated < DAY) or now < entry.retry:
+            matching = kind == "group" and any(
+                repo.group_name_keywords for repo in self.cfg.tools.repositories.values()
+            )
+            ttl = 60 if matching else DAY
+            if ((entry.name or entry.card) and now - entry.updated < ttl) or now < entry.retry:
                 return entry
             if not self._budget(kind, now):
                 return entry

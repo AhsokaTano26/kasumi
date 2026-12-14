@@ -3,10 +3,14 @@
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
+
 from kasumi.config import Options, Repository
+from kasumi.core.patterns import pattern
 
 BLOCKED = re.compile(
     r"(^|/)(?:\.|node_modules/|vendor/|__pycache__/|id_(?:rsa|ed25519)|kasumi\.toml)|"
@@ -21,10 +25,12 @@ SENSITIVE = re.compile(
 
 class Query(Options):
     repo: str
-    action: Literal["tree", "read", "search", "status", "log"]
+    action: Literal["tree", "find", "read", "search", "regex", "status", "log"]
     path: str
     query: str
     start: int
+    limit: int = Field(0, ge=0, le=200)
+    depth: int = Field(0, ge=0, le=20)
 
 
 def _git(root: Path, *args: str, stdin: bytes = b"") -> bytes:
@@ -91,9 +97,14 @@ def _lines(raw: bytes):
         yield n, "[已隐藏]" if SENSITIVE.search(line) else line
 
 
-def _search(root: Path, files: dict[str, tuple[str, int]], query: str, limit: int) -> str:
+def _search(root: Path, files: dict[str, tuple[str, int]], args: Query, limit: int) -> str:
+    query = args.query
     if not query or len(query) > 120:
         raise ValueError
+    expression = pattern(query) if args.action == "regex" else None
+    term = query.casefold()
+    skip = args.start - 1
+    take = args.limit or 100
     selected = {}
     remaining = 8_000_000
     for name, (oid, size) in files.items():
@@ -105,6 +116,7 @@ def _search(root: Path, files: dict[str, tuple[str, int]], query: str, limit: in
     raw = _git(root, "cat-file", "--batch", stdin=batch)
     pos = 0
     body = ""
+    deadline = time.monotonic() + 1
     for name, oid in selected.items():
         head = raw.index(b"\n", pos)
         part, kind, length = raw[pos:head].split()
@@ -112,10 +124,23 @@ def _search(root: Path, files: dict[str, tuple[str, int]], query: str, limit: in
             raise ValueError
         end = head + 1 + int(length)
         for number, line in _lines(raw[head + 1 : end]):
-            if query.casefold() in line.casefold():
-                body += f"{name}:{number} {line[:300]}\n"
-                if len(body) >= limit:
-                    return body
+            if expression:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                match = expression.search(line, timeout=0.01)
+                offset = match.start() if match else -1
+            else:
+                offset = line.casefold().find(term)
+            if offset < 0:
+                continue
+            if skip:
+                skip -= 1
+                continue
+            start = max(0, offset - 80)
+            body += f"{name}:{number} {line[start : start + 300]}\n"
+            take -= 1
+            if len(body) >= limit or not take:
+                return body
         pos = end + 1
     if len(selected) < len(files):
         body += "[只检索了部分文件，可用 path 限定目录]"
@@ -143,20 +168,56 @@ def run(repository: Repository, args: Query, limit: int) -> str:
         for i, line in _lines(blob):
             if i >= args.start:
                 body += f"{i} {line}\n"
-                if len(body) >= limit:
+                if len(body) >= limit or (args.limit and i >= args.start + args.limit - 1):
                     break
         return body or "无可读文字。"
-    if args.action == "tree":
-        return "\n".join(list(files)[args.start - 1 : args.start + 199]) or "没有可列出的文件。"
-    if args.action == "search":
-        return _search(root, files, args.query, limit)
+    if args.action in {"tree", "find"}:
+        entries = list(files)
+        if args.action == "find":
+            if not 1 <= len(args.query) <= 120:
+                raise ValueError
+            term = args.query.casefold()
+            entries = [name for name in entries if term in name.casefold()]
+        elif args.depth:
+            depth = args.depth + (path.count("/") + 1 if path else 0)
+            entries = list(
+                dict.fromkeys(
+                    "/".join(name.split("/")[:depth]) + "/" if name.count("/") >= depth else name
+                    for name in entries
+                )
+            )
+        offset = args.start - 1
+        return "\n".join(entries[offset : offset + (args.limit or 200)]) or "没有可列出的文件。"
+    if args.action in {"search", "regex"}:
+        return _search(root, files, args, limit)
     if args.action == "log":
-        log = _git(root, "log", "-10", "--format=%h %as %s", "HEAD").decode(errors="replace")
-        return "\n".join(v for _, v in _lines(log.encode()))
+        if path and not files:
+            raise ValueError
+        log = _git(
+            root,
+            "--literal-pathspecs",
+            "log",
+            f"-{min(50, args.limit or 10)}",
+            f"--skip={args.start - 1}",
+            "--format=%h %as %s",
+            "HEAD",
+            "--",
+            *([path] if path else []),
+        )
+        return "\n".join(v for _, v in _lines(log)) or "没有提交记录。"
+    head = _git(root, "log", "-1", "--format=%h %as %s", "HEAD")
     changes = _git(
         root, "status", "--porcelain=v1", "--no-renames", "--ignore-submodules=all", "-uno", "-z"
     )
-    return (
-        "\n".join(s for s in changes.decode(errors="replace").split("\0") if s[3:] in files)
-        or "跟踪文件无变更。"
+    touched = [s for s in changes.decode(errors="replace").split("\0") if s[3:] in files]
+    return "\n".join(
+        filter(
+            None,
+            [
+                repository.name or args.repo,
+                repository.description,
+                "HEAD " + " ".join(v for _, v in _lines(head)),
+                "\n".join(touched) or "可见跟踪文件无变更。",
+            ],
+        )
     )

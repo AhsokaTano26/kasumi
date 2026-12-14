@@ -9,6 +9,7 @@ from typing import ClassVar
 
 import regex
 
+from kasumi.core.patterns import pattern
 from kasumi.management.records import valid
 
 
@@ -31,17 +32,6 @@ def timestamp(value: str) -> int:
         return int(datetime.fromisoformat(value).timestamp())
     except (ValueError, OverflowError, OSError):
         raise ValueError("日期格式为 YYYY-MM-DD 或带 T 的日期时间。") from None
-
-
-def pattern(value: str) -> regex.Pattern:
-    # Don't allow huge counted expansions, recursion or backreferences. Apply
-    # a separate match deadline, even for short patterns and individual rows.
-    if not 1 <= len(value) <= 100 or re.search(r"[{}]|\(\?|\(\*|\\[0-9gL]", value):
-        raise ValueError("正则限 100 字，不支持花括号、扩展分组或反向引用。")
-    try:
-        return regex.compile(value, regex.I)
-    except (regex.error, OverflowError):
-        raise ValueError("正则表达式无效。") from None
 
 
 @dataclass

@@ -202,6 +202,12 @@ class ImageFolder(Scope):
 
 class Repository(Scope):
     path: str = Field(min_length=1)
+    name: str = Field("", max_length=60)
+    description: str = Field("", max_length=240)
+    group_name_keywords: list[Annotated[str, StringConstraints(min_length=1, max_length=40)]] = (
+        Field(default_factory=list, max_length=12)
+    )
+    allow_all_guests: bool = False
 
     @field_validator("path")
     @classmethod

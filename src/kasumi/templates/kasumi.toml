@@ -126,6 +126,10 @@ timeout_seconds = 10
 # 可重复添加仓库。用户和群分开授权，路径只在本机使用。
 # [tools.repositories.music]
 # path = "/srv/public/music"
+# name = "公开乐谱"
+# description = "已发布的曲目与编曲说明"
+# group_name_keywords = [] # 可选，在开启资料查询的纳管群中匹配所有关键词
+# allow_all_guests = false # 仅用于所有访客均可读取的公开内容
 # owner = true
 # users = []
 # groups = []

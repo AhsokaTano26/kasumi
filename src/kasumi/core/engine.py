@@ -925,6 +925,7 @@ class Engine:
                     message.text,
                     transcribe=getattr(self.model, "transcribe", None),
                     lookups=self.admin.lookups(peer) if self.admin else None,
+                    group_name=self.admin.profiles.group_name if self.admin else None,
                 ),
                 progress=job.advance,
                 on_text=live.feed if not live.blocked else None,
