@@ -70,7 +70,7 @@ def _output(response: Response) -> str:
         raise ModelError("模型未能完整回答，请简化问题或调整输出上限。")
     sections = []
     for item in response.output:
-        if item.type != "message":
+        if item.type != "message" or getattr(item, "phase", None) == "commentary":
             continue
         for part in item.content:
             if part.type == "refusal":

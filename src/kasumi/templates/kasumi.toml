@@ -2,6 +2,7 @@
 [qq]
 full_groups = []  # 仅在应用已开通接收所有消息后，填允许读取普通消息的群 OpenID
 quote_replies = false  # 自动引用发送者的消息
+stream_private = false # 可选实时显示私聊正文，需 openai.stream 和 QQ 流式消息权限
 typing_seconds = 0  # 私聊输入状态持续秒数，0 关闭，最长 60 秒
 # off 关闭，owner 只允许主人私聊，all 对所有已获准的聊天开启。
 # pdf_mode 可选 model 原文件或 text 本地提取文本。GIF 和 MP4 以按时间编号的拼图发送。
@@ -26,7 +27,7 @@ model = "gpt-5.4-mini"
 models = ["gpt-4.1-mini"] # 允许在聊天中切换的额外模型
 max_output_tokens = 1200
 timeout_seconds = 60
-stream = false # 在内部读取流式事件，QQ 只发送完整回答
+stream = false # 读取流式事件，QQ 私聊实时显示还需开启 stream_private
 stream_idle_seconds = 30
 # stream_tool_idle_seconds = 45 # 托管检索和流式工具参数的空闲上限，默认沿用 stream_idle_seconds
 resume_attempts = 0 # 设为 1 或 2 会启用 Responses 后台模式并允许服务端临时保存以续接

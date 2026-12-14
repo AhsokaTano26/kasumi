@@ -60,6 +60,11 @@ class Exchange:
         self.idle = cfg.stream_idle_seconds
         self.tool_idle = cfg.stream_tool_idle_seconds or self.idle
         self.progress = request.progress
+        self.on_text = (
+            request.on_text if not (route or request.tools or request.web_search) else None
+        )
+        self.drafts: set[str] = set()
+        self.text_id = None
         self.stage = ""
 
     def show(self, value: str):
@@ -108,6 +113,14 @@ class Exchange:
         budget.reschedule(
             asyncio.get_running_loop().time() + (self.tool_idle if tool else self.idle)
         )
+
+    async def _text(self, budget, delta):
+        self.show("撰写回答")
+        if self.on_text and isinstance(delta, str) and delta:
+            # Local delivery has its own timeout. It is not model idleness.
+            budget.reschedule(None)
+            await self.on_text(delta)
+            self._reset(budget)
 
     async def _responses(self, resource, options):
         cursor = Cursor() if self.resumes else None
@@ -163,8 +176,17 @@ class Exchange:
                     if cursor:
                         cursor.finished = True
                     raise ModelError("模型未能完整回答，请简化问题或调整输出上限。")
-                if kind == "response.output_text.delta":
-                    self.show("撰写回答")
+                if kind == "response.output_item.added":
+                    if (
+                        event.item.type != "message"
+                        or getattr(event.item, "phase", None) == "commentary"
+                    ):
+                        self.drafts.add(event.item.id)
+                elif kind == "response.output_text.delta" and event.item_id not in self.drafts:
+                    if self.text_id is None:
+                        self.text_id = event.item_id
+                    if event.item_id == self.text_id and event.content_index == 0:
+                        await self._text(budget, event.delta)
                 elif search:
                     self.show("检索网页")
                 elif arguments:
@@ -178,7 +200,7 @@ class Exchange:
             async for event in stream:
                 self._reset(budget, tool=event.type == "tool_calls.function.arguments.delta")
                 if event.type == "content.delta":
-                    self.show("撰写回答")
+                    await self._text(budget, event.delta)
                 elif event.type == "tool_calls.function.arguments.delta":
                     self.show("准备工具参数")
                 elif event.type == "chunk":

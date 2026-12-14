@@ -7,6 +7,7 @@ import logging
 import struct
 import time
 import wave
+from collections import deque
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
@@ -21,6 +22,7 @@ from kasumi.channels.inline import plain_text
 from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
 from kasumi.core.conversation import Attachment, Bubble, Message, Peer, Receipt
+from kasumi.core.live import StreamUnavailable
 from kasumi.core.local_images import LocalImage
 
 API = "https://api.bot.qq.com"
@@ -35,6 +37,12 @@ class InvalidToken(QQError):
     pass
 
 
+class QQHTTPError(QQError):
+    def __init__(self, status: int):
+        super().__init__(f"QQ HTTP {status}")
+        self.status = status
+
+
 class PushDenied(QQError):
     """Fixed, local preflight messages, safe for the operator."""
 
@@ -43,7 +51,7 @@ def _check(response: httpx.Response) -> dict:
     if response.status_code == 401:
         raise InvalidToken("QQ HTTP 401")
     if not response.is_success:
-        raise QQError(f"QQ HTTP {response.status_code}")
+        raise QQHTTPError(response.status_code)
     try:
         body = response.json()
     except ValueError:
@@ -77,6 +85,7 @@ class QQClient(AbstractAsyncContextManager):
         self._expires = 0.0
         self._lock = asyncio.Lock()
         self._uploads = asyncio.Semaphore(2)
+        self._stream_times: deque[float] = deque(maxlen=50)
         self.on_sent: Callable[[Peer, Receipt], None] | None = None
         self.may_push: Callable[[Peer], bool] | None = None
         self.reserve_push: Callable[[Peer], bool] | None = None
@@ -194,6 +203,26 @@ class QQClient(AbstractAsyncContextManager):
                 "input_notify": {"input_type": 1, "input_second": seconds},
             },
         )
+
+    def open_stream(self, message: Message) -> "QQStream":
+        if (
+            not self.config.stream_private
+            or message.peer.group
+            or message.peer.bot != self.config.app_id
+            or not message.id
+            or not 1 <= message.seq <= 4
+        ):
+            raise StreamUnavailable
+        return QQStream(self, message)
+
+    async def _stream_slot(self):
+        # One application shares the 50 requests/second limit across private chats.
+        while len(self._stream_times) == self._stream_times.maxlen:
+            delay = self._stream_times[0] + 1 - time.monotonic()
+            if delay <= 0:
+                break
+            await asyncio.sleep(delay)
+        self._stream_times.append(time.monotonic())
 
     async def user_info(self, user: str) -> dict:
         return await self._request(f"/v2/users/{user}/info")
@@ -420,3 +449,53 @@ class QQClient(AbstractAsyncContextManager):
         if file.kind in MOTION:
             return "data:image/jpeg;base64," + base64.b64encode(result).decode()
         return result.decode()[: cfg.document_chars]
+
+
+class QQStream:
+    """One private passive message. Advance only on an acknowledged fragment."""
+
+    def __init__(self, api: QQClient, message: Message):
+        self.api, self.message = api, message
+        self.index = 0
+        self.previous = ""
+        self.remaining: int | None = None
+        self.closed = False
+
+    async def write(self, delta: str, *, final: bool = False) -> Receipt | None:
+        if self.closed or (self.remaining is not None and len(delta) > self.remaining):
+            raise QQError("流式消息已结束或长度超限")
+        data = {
+            "msg_id": self.message.id,
+            "msg_seq": self.message.seq,
+            "input_mode": "append",
+            "input_state": 10 if final else 1,
+            "index": self.index,
+            "content_type": "text",
+            "content_raw": plain_text(delta),
+        }
+        if self.previous:
+            data["stream_msg_id"] = self.previous
+        peer = self.message.peer
+        # An interrupted POST leaves the delivery outcome unknown. Never reuse its index.
+        await self.api._stream_slot()
+        self.closed = True
+        try:
+            result = await self.api._request(f"/v2/users/{peer.user}/stream_messages", data)
+        except QQHTTPError as error:
+            if not self.index and error.status in {403, 404}:
+                raise StreamUnavailable from None
+            raise
+        mid = result.get("id")
+        if not isinstance(mid, str) or not 1 <= len(mid) <= 512:
+            raise QQError("流式消息缺少回执")
+        self.previous = mid
+        self.index += 1
+        remaining = result.get("remain_msg_len")
+        if type(remaining) is int and remaining >= 0:
+            self.remaining = remaining
+        elif self.remaining is not None:
+            self.remaining -= len(delta)
+        if final:
+            return self.api._record(peer, result)
+        self.closed = False
+        return None

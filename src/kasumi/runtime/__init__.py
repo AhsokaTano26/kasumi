@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -22,6 +22,9 @@ class Request:
     context: str = ""
     tools: "Toolbox | None" = field(default=None, repr=False, compare=False)
     progress: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
+    on_text: Callable[[str], Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 class ModelError(Exception):

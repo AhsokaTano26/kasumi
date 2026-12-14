@@ -430,3 +430,56 @@ async def test_router_remains_stateless_non_streaming_when_resume_is_on():
         recovering(router_model="mini"), transport=httpx.MockTransport(endpoint)
     ) as model:
         assert await model.route("slow", "new") == "queue"
+
+
+async def test_only_assistant_output_text_is_eligible_for_the_live_preview():
+    draft = {**response("阶段草稿")["output"][0], "phase": "commentary", "id": "draft"}
+    result = response("完整答复")
+    result["output"].insert(0, draft)
+    seen = []
+
+    async def delta(text):
+        seen.append(text)
+
+    async def endpoint(req):
+        return sse(
+            [
+                {
+                    "type": "response.output_item.added",
+                    "item": draft,
+                    "output_index": 0,
+                    "sequence_number": 0,
+                },
+                {
+                    **events("responses")[1],
+                    "delta": "阶段草稿",
+                    "item_id": "draft",
+                    "sequence_number": 1,
+                },
+                {
+                    "type": "response.reasoning_summary_text.delta",
+                    "delta": "摘要",
+                    "item_id": "r",
+                    "output_index": 1,
+                    "summary_index": 0,
+                    "sequence_number": 2,
+                },
+                {
+                    **events("responses")[1],
+                    "delta": "完整答复",
+                    "item_id": "msg_1",
+                    "output_index": 2,
+                    "sequence_number": 3,
+                },
+                {"type": "response.completed", "response": result, "sequence_number": 4},
+            ]
+        )
+
+    async with Runtime(
+        OpenAI(api_key="test", stream=True), transport=httpx.MockTransport(endpoint)
+    ) as model:
+        assert await model.generate(request(on_text=delta)) == "完整答复"
+        assert seen == ["完整答复"]
+        seen.clear()
+        await model.generate(request(on_text=delta, web_search=True))
+        assert not seen

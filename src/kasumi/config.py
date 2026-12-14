@@ -38,6 +38,7 @@ class QQ(Options):
     typing_seconds: int = Field(0, ge=0, le=60)
     full_groups: list[OpenID] = []
     quote_replies: bool = False
+    stream_private: bool = False
     pdf: Literal["off", "owner", "all"] = "off"
     pdf_mode: Literal["model", "text"] = "model"
     max_pdf_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
@@ -325,6 +326,8 @@ class Settings(Options):
 
     @model_validator(mode="after")
     def validate_owners(self) -> Self:
+        if self.qq.stream_private and not self.openai.stream:
+            raise ValueError("私聊流式发送需先开启 openai.stream")
         if (
             self.qq.voice != "off" or (self.tools.bilibili and self.tools.bilibili.audio_ids)
         ) and not self.openai.transcription_model:

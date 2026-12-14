@@ -17,6 +17,8 @@ from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
 from kasumi.runtime.openai import Runtime
 
+LONG_REPLY = "先把节拍放慢，分成两小节一组练习，唱完一组再接下一组。" * 3
+
 
 @pytest.fixture
 def platform():
@@ -39,9 +41,12 @@ def platform():
                 response = {"access_token": "qq-from-platform", "expires_in": 7200}
             elif self.path == "/gateway":
                 response = {"url": "wss://api.bot.qq.com/websocket"}
-            elif self.path == "/v1/responses":
-                text = data["input"][-1]["content"]
+            elif self.path == "/v1/responses" or self.path.startswith("/v1/responses/resp_r?"):
+                resume = self.command == "GET"
+                text = "我是小夏" if resume else data["input"][-1]["content"]
                 answer = "好的[[split]]已记住" if text == "我是小夏" else "你好"
+                if text == "我是小夏" and (data.get("stream") or resume):
+                    answer = LONG_REPLY + "已记住。"
                 response = {
                     "object": "response",
                     "id": "resp_r",
@@ -59,6 +64,35 @@ def platform():
                         }
                     ],
                 }
+                if data.get("stream") or resume:
+                    frames = [
+                        {"type": "response.completed", "response": response, "sequence_number": 2}
+                    ]
+                    if text == "我是小夏" and not resume:
+                        frames = [
+                            {
+                                "type": "response.created",
+                                "response": {**response, "status": "in_progress", "output": []},
+                                "sequence_number": 0,
+                            },
+                            {
+                                "type": "response.output_text.delta",
+                                "delta": LONG_REPLY,
+                                "content_index": 0,
+                                "output_index": 0,
+                                "item_id": "msg",
+                                "sequence_number": 1,
+                            },
+                        ]
+                    payload = "".join(f"data: {json.dumps(event)}\n\n" for event in frames).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+            elif self.path.endswith("/stream_messages"):
+                response = {"id": "live-ref", "remain_msg_len": 900}
             elif self.path.endswith("/messages"):
                 response = {"id": "out"}
             else:
@@ -83,8 +117,9 @@ def platform():
             thread.join(timeout=2)
 
 
+@pytest.mark.parametrize("live", [False, True])
 async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
-    platform, monkeypatch, tmp_path
+    platform, monkeypatch, tmp_path, live
 ):
     base, calls = platform
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
@@ -93,8 +128,14 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
     settings = Settings(
         home=tmp_path,
         chat=Chat(debounce_ms=0),
-        openai=OpenAI(api_key="openai-local", base_url=base + "/v1", model="mini"),
-        qq=QQ(app_id="44", secret="qq-local"),
+        openai=OpenAI(
+            api_key="openai-local",
+            base_url=base + "/v1",
+            model="mini",
+            stream=live,
+            resume_attempts=int(live),
+        ),
+        qq=QQ(app_id="44", secret="qq-local", stream_private=live),
     )
 
     async def stream(ws):
@@ -154,6 +195,23 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
     assert len(prompts) == 3
     follow = next(p for p in prompts if p["input"][-1]["content"] == "我是谁")
     assert follow["input"][0] == {"role": "user", "content": "我是小夏"}
+    if live:
+        resume = [
+            p
+            for p, auth, _ in calls
+            if p.startswith("/v1/responses/resp_r?") and auth == "Bearer openai-local"
+        ]
+        assert len(resume) == 1 and "starting_after=1" in resume[0]
+        frames = [
+            d
+            for p, auth, d in calls
+            if p == "/v2/users/alice/stream_messages" and auth == "QQBot qq-from-platform"
+        ]
+        assert [d["input_state"] for d in frames] == [1, 10]
+        assert frames[1]["stream_msg_id"] == "live-ref"
+        assert all(b["msg_seq"] == 1 and b["msg_id"] == "first" for b in frames)
+        assert "".join(b["content_raw"] for b in frames) == LONG_REPLY + "已记住。"
+        assert follow["input"][1]["content"] == LONG_REPLY + "已记住。"
     group = next(p for p in prompts if p["input"][-1]["content"] == "hi")
     assert len(group["input"]) == 1 and "小夏" not in group["instructions"]
     assert all(p["store"] is False and "qq-local" not in str(p) for p in prompts)
@@ -164,8 +222,14 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
     ]
     assert sorted(messages) == [
         ("/v2/groups/room/messages", "group", 1, "你好"),
-        ("/v2/users/alice/messages", "first", 1, "好的"),
-        ("/v2/users/alice/messages", "first", 2, "已记住"),
+        *(
+            []
+            if live
+            else [
+                ("/v2/users/alice/messages", "first", 1, "好的"),
+                ("/v2/users/alice/messages", "first", 2, "已记住"),
+            ]
+        ),
         ("/v2/users/alice/messages", "second", 1, "你好"),
     ]
 

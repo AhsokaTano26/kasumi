@@ -43,6 +43,7 @@ class Job:
     task: asyncio.Task | None = None
     silent: bool = False
     delivering: bool = False
+    live: bool = False
     started: float = field(default_factory=time.monotonic)
     stage: str = "等待处理"
     model: str = ""
@@ -56,7 +57,7 @@ class Job:
 
     def begin(self) -> None:
         self.current = self.queue.popleft()
-        self.delivering = self.progressed = False
+        self.delivering = self.progressed = self.live = False
         self.used = self.seen = self.group_seen = 0
         self.started = time.monotonic()
         self.phases.clear()

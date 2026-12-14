@@ -15,6 +15,7 @@ from kasumi.core.bubbles import clean_reply
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import Attachment, Channel, Message, Peer, Receipt, bubbles, persona
 from kasumi.core.groups import GroupContext
+from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
 from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
@@ -499,6 +500,7 @@ class Engine:
             and job
             and job.current
             and not job.delivering
+            and not job.live
             and not job.queue
         ):
             if self._quick_correction(job, job.current, message):
@@ -551,6 +553,7 @@ class Engine:
             self.jobs.get(job.sid) is not job
             or job.current is not active
             or job.delivering
+            or job.live
             or job.queue
             or (
                 action == "steer"
@@ -651,7 +654,7 @@ class Engine:
                 if not interval:
                     return
                 await asyncio.sleep(interval)
-            if job.silent or self.jobs.get(job.sid) is not job:
+            if job.live or job.silent or self.jobs.get(job.sid) is not job:
                 return
             job.used += 1
             part = replace(message, seq=job.used)
@@ -666,24 +669,48 @@ class Engine:
                 return
 
     async def _turn(self, job: Job, message: Message) -> str:
+        live = LiveReply(
+            self.config,
+            self.channel,
+            job,
+            message,
+            self._style(job.peer),
+            lambda: self.jobs.get(job.sid) is job,
+        )
+        try:
+            return await self._answer(job, message, live)
+        except asyncio.CancelledError:
+            await live.abort("已停止")
+            raise
+        except Exception:
+            await live.abort("输出中断")
+            raise
+
+    async def _answer(self, job: Job, message: Message, live: LiveReply) -> str:
         report = asyncio.create_task(self._report_progress(job, message))
         try:
             try:
-                prompt, answer, context = await self._generate(job, message)
+                prompt, answer, context = await self._generate(job, message, live)
             finally:
                 report.cancel()
                 await asyncio.gather(report, return_exceptions=True)
         except ModelError as error:
             self.failed_turns += 1
-            if self.jobs.get(job.sid) is job and not job.silent:
+            if job.live:
+                await live.abort("输出中断，未保存")
+            elif self.jobs.get(job.sid) is job and not job.silent:
                 job.delivering = True
                 job.enter("发送错误提示")
                 await self._send_text(replace(message, seq=1 + job.used), str(error))
             return "失败"
         if self.jobs.get(job.sid) is not job:
+            await live.abort("已停止")
             return "已停止"
         job.delivering = True
         deliver = not job.silent or self.config.chat.notify_takeover
+        if job.live and job.silent:
+            await live.abort("已转入后台")
+            deliver = False
         job.enter("发送回复" if deliver else "保存回答")
         answer = clean_reply(answer)
         reference = None
@@ -703,18 +730,25 @@ class Engine:
             used=job.used,
             style=self._style(job.peer),
             images=folders(self.config, job.peer),
+            prefix=live.prefix,
         )
         answer = IMAGE_MARKER.sub("[图片]", answer)
-        if parts and deliver:
-            receipts = await self.channel.send(
-                replace(
-                    message,
-                    seq=1 + job.used,
-                    pause_ms=self.config.chat.bubble_delay_ms,
-                    reference=reference,
-                ),
-                parts,
-            )
+        if deliver and (parts or job.live):
+            receipts = []
+            if job.live:
+                parts, first = await live.finish(parts)
+                receipts.append(first)
+            if len(parts) > len(receipts):
+                tail = await self.channel.send(
+                    replace(
+                        message,
+                        seq=1 + job.used + len(receipts),
+                        pause_ms=self.config.chat.bubble_delay_ms,
+                        reference="" if job.live else reference,
+                    ),
+                    parts[len(receipts) :],
+                )
+                receipts.extend(tail or ())
             for i, part in enumerate(parts):
                 receipt = receipts[i] if receipts and i < len(receipts) else Receipt()
                 body = (
@@ -835,7 +869,7 @@ class Engine:
             text += "\n[" + " ".join(failures) + "请勿推测其内容。]"
         return text.strip(), images, pdf, excerpts
 
-    async def _generate(self, job: Job, message: Message):
+    async def _generate(self, job: Job, message: Message, live: LiveReply):
         peer = message.peer
         async with self.slots:
             job.enter("加载人格和记忆")
@@ -893,6 +927,7 @@ class Engine:
                     lookups=self.admin.lookups(peer) if self.admin else None,
                 ),
                 progress=job.advance,
+                on_text=live.feed if not live.blocked else None,
             )
             job.enter("生成回答")
             answer = await self.model.generate(prompt)

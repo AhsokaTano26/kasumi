@@ -61,19 +61,21 @@ def _cut(text: str, start: int, size: int, style: str) -> int:
     return previous if previous > start else end
 
 
-def _wrap(body: str, size: int, style: str) -> list[str]:
+def _wrap(body: str, size: int, style: str, prefix: str = "") -> list[str]:
     body = _URL.sub(lambda m: m[0] if len(m[0]) <= size else "（链接过长，已省略）", body)
     pieces = []
     start = 0
     while start < len(body):
         stop = _cut(body, start, size, style)
+        if not start and prefix and body.startswith(prefix):
+            stop = max(stop, len(prefix))
         if chunk := body[start:stop].strip():
             pieces.append(chunk)
         start = stop
     return pieces
 
 
-def _fit(parts: list[Bubble], size: int, limit: int) -> list[Bubble]:
+def _fit(parts: list[Bubble], size: int, limit: int, prefix: str = "") -> list[Bubble]:
     if len(parts) <= limit:
         return parts
     tail = "\n".join(item for item in parts[limit - 1 :] if isinstance(item, str))
@@ -81,7 +83,7 @@ def _fit(parts: list[Bubble], size: int, limit: int) -> list[Bubble]:
         return [*parts[: limit - 1], tail] if tail else parts[:limit]
     # Fall back to the hard character budget before dropping any text.
     merged = "\n".join(item for item in parts if isinstance(item, str))
-    chunks = _wrap(merged, size, "plain")
+    chunks = _wrap(merged, size, "plain", prefix)
     if len(chunks) <= limit:
         return list(chunks)
     end = chunks[limit - 1]
@@ -102,6 +104,7 @@ def bubbles(
     used: int = 0,
     style: str | None = None,
     images: dict[str, Path] | None = None,
+    prefix: str = "",
 ) -> list[Bubble]:
     limit = min(chat.max_bubbles, 5 if group else 4) - used
     if limit <= 0:
@@ -119,11 +122,30 @@ def bubbles(
             elif images:
                 parts.append("[图片不可用]")
         elif token != "[[split]]" and token.strip():
-            parts.extend(_wrap(token.strip(), size, style or chat.bubble_style))
+            parts.extend(
+                _wrap(token.strip(), size, style or chat.bubble_style, prefix if not parts else "")
+            )
     if (
         len(parts) > limit
         and sum(len(s) + 1 for s in parts[limit - 1 :] if isinstance(s, str)) > size + 1
     ):
         # Reflow the original text without adding newlines at soft breaks.
-        parts = _wrap(_CONTROL.sub("\n", clean_reply(text)).strip(), size, "plain")
-    return _fit(parts, size, limit)
+        parts = _wrap(_CONTROL.sub("\n", clean_reply(text)).strip(), size, "plain", prefix)
+    return _fit(parts, size, limit, prefix)
+
+
+def fit_stream(
+    parts: list[Bubble], prefix: str, remaining: int | None, chat: Chat, used: int
+) -> list[Bubble]:
+    """Preserve an acknowledged prefix even if QQ reports less space than expected."""
+    if not prefix or remaining is None or not parts or not isinstance(parts[0], str):
+        return parts
+    first = parts[0]
+    boundary = len(prefix) + remaining
+    if len(first) <= boundary:
+        return parts
+    left = min(4, chat.max_bubbles) - used - 1
+    if left <= 0:
+        suffix = _SUFFIX if remaining >= len(_SUFFIX) else "…"[:remaining]
+        return [first[: boundary - len(suffix)] + suffix]
+    return [first[:boundary], *_fit([first[boundary:], *parts[1:]], chat.bubble_chars, left)]
