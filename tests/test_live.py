@@ -68,6 +68,19 @@ async def live(tmp_path, protocol="responses", *, reply=None, stream=True, markd
             await proceed.wait()
             if control["stop"]:
                 return
+            if control.get("limit"):
+                yield wire(
+                    {
+                        "type": "response.incomplete",
+                        "response": {
+                            **response("不可用的草稿"),
+                            "status": "incomplete",
+                            "incomplete_details": {"reason": "max_output_tokens"},
+                        },
+                        "sequence_number": 2,
+                    }
+                )
+                return
             yield wire(delta(control["tail"], 2))
             if protocol == "responses":
                 yield wire(
@@ -118,6 +131,20 @@ async def live(tmp_path, protocol="responses", *, reply=None, stream=True, markd
 
 def history(app):
     return app.store.history(ALICE.key, app.store.active(ALICE.key))
+
+
+async def test_limit_after_a_visible_prefix_closes_the_same_bubble_without_replaying(tmp_path):
+    async with live(tmp_path, markdown=True) as (app, requests, sent, paused, proceed, control):
+        control["limit"] = True
+        app.submit(Message(ALICE, "q", "排练"))
+        await sent.wait()
+        proceed.set()
+        await app.drain()
+        assert not history(app) and len(requests) == 2
+        assert all(path.endswith("/stream_messages") for path, _ in requests)
+        final = requests[1][1]
+        assert final["input_state"] == 10 and final["stream_msg_id"] == "live-0"
+        assert "输出上限" in final["content_raw"] and "不可用的草稿" not in str(requests)
 
 
 async def test_markdown_stream_keeps_one_format_and_neutralizes_late_qq_actions(tmp_path):

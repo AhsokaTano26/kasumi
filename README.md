@@ -341,6 +341,10 @@ reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
 
 推理强度按模型名精确匹配，默认不传。Responses 使用 `reasoning.effort`，Chat Completions 使用 `reasoning_effort`，请只填写所用服务和模型支持的值。独立追问分类仍使用自己的 128 token 上限。`uv run kasumi --check` 可以离线查看默认回答模型的有效配置，修改后重启生效。
 
+如果回答提前结束，可用 `/a jobs` 查看最近一轮的原因。只有明确的长度限制才提示“输出上限”。上下文过长时可用 `/a new` 另开会话，内容过滤、服务取消和其他失败会分别提示。未完成的回答不写入对话历史，也不会因耗尽输出 token 而自动重新请求模型。
+
+本机日志中的 `limit` 是单次请求的上限，`output_tokens` 是已使用的输出 token 总数，`reasoning_tokens` 是其中用于推理的部分。服务没有提供的计数显示为 `-`。这条诊断日志只含固定原因和计数，不包含问题、回答或原始错误正文。
+
 ### OpenAI 与附件
 
 - `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。

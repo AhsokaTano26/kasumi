@@ -736,12 +736,12 @@ class Engine:
         except ModelError as error:
             self.failed_turns += 1
             if job.live:
-                await live.abort("输出中断，未保存")
+                await live.abort(f"{error.stop_reason or '输出中断'}，未保存")
             elif self.jobs.get(job.sid) is job and not job.silent:
                 job.delivering = True
                 job.enter("发送错误提示")
                 await self._send_text(replace(message, seq=1 + job.used), str(error))
-            return "失败"
+            return f"失败 · {error.stop_reason}" if error.stop_reason else "失败"
         if self.jobs.get(job.sid) is not job:
             await live.abort("已停止")
             return "已停止"

@@ -9,6 +9,7 @@ import openai
 
 from kasumi.config import OpenAI
 from kasumi.runtime import ModelError, Request
+from kasumi.runtime.termination import response_field, response_stopped
 
 INTERRUPTED = "模型输出中断，未保存不完整的回答。"
 
@@ -26,7 +27,7 @@ class Cursor:
             return False
         response = getattr(event, "response", None)
         if response is not None:
-            response_id = getattr(response, "id", None)
+            response_id = response_field(response, "id")
             if (
                 not isinstance(response_id, str)
                 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", response_id)
@@ -143,7 +144,9 @@ class Exchange:
                             stream = await resource.create(
                                 **options, stream=True, **({"background": True} if cursor else {})
                             )
-                        result = await self._response(stream, budget, cursor)
+                        result = await self._response(
+                            stream, budget, cursor, options["max_output_tokens"]
+                        )
                         if result is not None:
                             return result
                 except (
@@ -161,7 +164,7 @@ class Exchange:
             if cursor:
                 await cursor.cancel(resource)
 
-    async def _response(self, stream, budget, cursor):
+    async def _response(self, stream, budget, cursor, limit: int):
         async with stream:
             async for event in stream:
                 if event.type == "keepalive" or (cursor and not cursor.observe(event)):
@@ -182,7 +185,8 @@ class Exchange:
                 ):
                     if cursor:
                         cursor.finished = True
-                    raise ModelError("模型未能完整回答，请简化问题或调整输出上限。")
+                    status = "failed" if kind == "error" else kind.removeprefix("response.")
+                    raise response_stopped(getattr(event, "response", None), limit, status=status)
                 if kind == "response.output_item.added":
                     if (
                         event.item.type != "message"

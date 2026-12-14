@@ -30,6 +30,10 @@ class Request:
 class ModelError(Exception):
     """An actionable public message, safe to forward to the chat."""
 
+    def __init__(self, message: str, *, stop_reason: str = ""):
+        super().__init__(message)
+        self.stop_reason = stop_reason
+
 
 class Backend(Protocol):
     async def transcribe(self, audio: bytes, extension: str) -> str: ...
