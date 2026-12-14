@@ -1,8 +1,7 @@
 """Read a curated Git snapshot. Neither revision names nor git arguments come from the model."""
 
-import os
 import re
-import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Literal
@@ -11,6 +10,8 @@ from pydantic import Field
 
 from kasumi.config import Options, Repository
 from kasumi.core.patterns import pattern
+from kasumi.tools.git import git as _git
+from kasumi.tools.repo_sync import synchronize
 
 BLOCKED = re.compile(
     r"(^|/)(?:\.|node_modules/|vendor/|__pycache__/|id_(?:rsa|ed25519)|kasumi\.toml)|"
@@ -33,44 +34,7 @@ class Query(Options):
     depth: int = Field(0, ge=0, le=20)
 
 
-def _git(root: Path, *args: str, stdin: bytes = b"") -> bytes:
-    result = subprocess.run(
-        [
-            "git",
-            "--no-pager",
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "log.showSignature=false",
-            *args,
-        ],
-        cwd=root,
-        input=stdin,
-        timeout=5,
-        capture_output=True,
-        check=True,
-        env={
-            "PATH": os.getenv("PATH", os.defpath),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_NO_LAZY_FETCH": "1",
-            "GIT_NO_REPLACE_OBJECTS": "1",
-            "LC_ALL": "C",
-        },
-    )
-    return result.stdout
-
-
 def _files(root: Path) -> dict[str, tuple[str, int]]:
-    if root.is_symlink() or not (root / ".git").exists():
-        raise ValueError
-    prefix = _git(root, "rev-parse", "--show-toplevel").decode().strip()
-    if Path(prefix).resolve() != root.resolve():
-        raise ValueError
     files = {}
     for item in _git(root, "ls-tree", "-rlz", "HEAD").split(b"\0"):
         if not item:
@@ -147,9 +111,10 @@ def _search(root: Path, files: dict[str, tuple[str, int]], args: Query, limit: i
     return body or "没有命中。"
 
 
-def run(repository: Repository, args: Query, limit: int) -> str:
+def run(
+    repository: Repository, args: Query, limit: int, *, cancelled: threading.Event | None = None
+) -> str:
     root = Path(repository.path)
-    files = _files(root)
     path = args.path.rstrip("/")
     if (
         args.path.startswith("/")
@@ -158,6 +123,19 @@ def run(repository: Repository, args: Query, limit: int) -> str:
         or not 1 <= args.start <= 1_000_000
     ):
         raise ValueError
+    if root.is_symlink() or not (root / ".git").exists():
+        raise ValueError
+    prefix = _git(root, "rev-parse", "--show-toplevel").decode().strip()
+    if Path(prefix).resolve() != root.resolve():
+        raise ValueError
+    status = synchronize(root, repository.auto_pull_secs, cancelled)
+    if cancelled and cancelled.is_set():
+        raise ValueError
+    return status + _query(root, path, repository, args, limit)
+
+
+def _query(root: Path, path: str, repository: Repository, args: Query, limit: int) -> str:
+    files = _files(root)
     if path:
         files = {k: v for k, v in files.items() if k == path or k.startswith(path + "/")}
     if args.action == "read":

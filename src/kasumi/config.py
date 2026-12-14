@@ -208,6 +208,7 @@ class Repository(Scope):
         Field(default_factory=list, max_length=12)
     )
     allow_all_guests: bool = False
+    auto_pull_secs: int = Field(0, ge=0, le=31536000)
 
     @field_validator("path")
     @classmethod

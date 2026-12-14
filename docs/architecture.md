@@ -61,7 +61,7 @@ flowchart LR
 2. [QQ 适配器](../src/kasumi/channels/qq.py)从允许的 HTTPS 地址限量下载。[提取进程](../src/kasumi/core/attachments.py)在临时目录处理动图、视频和文档。转写 WAV 需单独开启。附件摘录和分支背景以独立的用户内容提交，回答可能引用这些资料。
 3. [模型适配器](../src/kasumi/runtime/openai.py)使用 Responses 或 Chat Completions 并设置 `store=false`。会话依赖本地记录。[流式读取](../src/kasumi/runtime/streams.py)可按阶段调整空闲上限。早期连接失败、5xx 和明确的临时限流可有限重试。可选的 Responses 后台模式在服务端临时保留响应，断流只续读本次创建的响应和游标。已执行的工具不重放。
 4. [私聊流式输出](../src/kasumi/core/live.py)默认关闭。只逐步交付首个气泡可确定的正文，后续分片沿用被动序号并串联上一次 QQ 回执。流中断、用户停止、接管静默和回执不明分别处理。只有完整回答会进入会话。
-5. [工具注册](../src/kasumi/tools/__init__.py)按本轮身份、配置和问题构建可见函数。[工具循环](../src/kasumi/runtime/calls.py)限制次数、轮次和重复调用 ID。外部内容仅作参考。仓库读取固定在本地 Git，网页与音频只处理已授权的目标。
+5. [工具注册](../src/kasumi/tools/__init__.py)按本轮身份、配置和问题构建可见函数。[工具循环](../src/kasumi/runtime/calls.py)限制次数、轮次和重复调用 ID。外部内容仅作参考。仓库只读本地 Git 提交，可选的[快进同步](../src/kasumi/tools/repo_sync.py)按专用副本加锁。网页与音频只处理已授权的目标。
 6. [气泡](../src/kasumi/core/bubbles.py)按个人偏好、文字长度与剩余条数分段。[私聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)最多使用 4 个序号，[群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)最多 5 个。输入状态和定时提示先预留序号再发送，超时也不会重复使用，最后至少留下一个序号。明确的凭证失效才会刷新并重试一次。
 
 ## 持久任务和运维

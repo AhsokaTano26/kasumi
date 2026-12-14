@@ -130,6 +130,7 @@ timeout_seconds = 10
 # description = "已发布的曲目与编曲说明"
 # group_name_keywords = [] # 可选，在开启资料查询的纳管群中匹配所有关键词
 # allow_all_guests = false # 仅用于所有访客均可读取的公开内容
+# auto_pull_secs = 0 # 仅对可信专用副本设正数。查询时按间隔更新当前跟踪分支，只允许快进
 # owner = true
 # users = []
 # groups = []

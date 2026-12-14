@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -93,9 +94,20 @@ class Toolbox:
                 parsed = repository.Query.model_validate(args)
                 if parsed.repo not in repos or not permitted(parsed.repo, repos[parsed.repo]):
                     raise ValueError
-                return await asyncio.to_thread(
-                    repository.run, repos[parsed.repo], parsed, cfg.tools.output_chars
-                )
+                cancelled = threading.Event()
+                try:
+                    result = await asyncio.to_thread(
+                        repository.run,
+                        repos[parsed.repo],
+                        parsed,
+                        cfg.tools.output_chars,
+                        cancelled=cancelled,
+                    )
+                finally:
+                    cancelled.set()
+                if not permitted(parsed.repo, repos[parsed.repo]):
+                    raise ValueError
+                return result
 
             box.functions["repository"] = Function(
                 "只读查询 Git 的 HEAD。tree 列文件，find 按文件名，read 读行，search 查文本，regex 有限正则，"
