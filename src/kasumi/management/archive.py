@@ -14,6 +14,10 @@ from kasumi.management.history_assets import descriptions, digest, inventory, re
 from kasumi.management.history_query import Query, positive, radius
 from kasumi.management.portraits import Portraits
 
+_LINK = re.compile(
+    r"(?i)(?:https?://|//[a-z0-9.-]+\.[a-z]{2,}/|data:)[^\s，。！？；、（）【】《》「」“”]+"
+)
+
 
 def room(peer: Peer) -> str:
     return "g:" + peer.group if peer.group else "u:" + peer.user
@@ -118,6 +122,7 @@ class Archive:
         """False means an already recorded delivery, including replays after a restart."""
         if not self._collects(msg.peer):
             return True
+        self._expire_media()
         kind = msg.record_only or ("ambient" if msg.ambient else "message")
         command = parse(msg.text)
         if command and (
@@ -157,15 +162,25 @@ class Archive:
         label = "Kasumi" if reply else plain(msg.sender, 40) or peer.user
         sender = "bot" if reply else peer.user
         assets = () if reply or kind == "command" else inventory(msg)
-        media = bool(assets or (kind == "unsupported" and msg.attachment_present))
+        has_uploads = bool(kind and kind != "command" and not reply and msg.attachment_present)
+        media = bool(assets or has_uploads)
         filenames = descriptions(assets)
-        if media and not filenames:
-            filenames = "、".join(plain(n, 80) for n in msg.names) or "未解析附件"
+        if has_uploads:
+            # Keep names for display and search without assigning a readable file index.
+            known = {a.name for a in assets}
+            extra = [
+                plain(_LINK.sub("[链接]", name), 80) for name in msg.names if name not in known
+            ]
+            if extra or not filenames:
+                note = "未解析附件" + (" " + "、".join(extra) if extra else "")
+                filenames = "、".join(filter(None, (filenames, note)))
+        if kind:
+            filenames = _LINK.sub("[链接]", filenames)
         content = reply or msg.text
         if not reply and msg.quote:
             content += ("\n[引用]\n" if kind else " ") + msg.quote
         if kind:
-            content = re.sub(r"(?i)(?:https?://|data:)\S+", "[链接]", content).replace("\0", "")
+            content = _LINK.sub("[链接]", content).replace("\0", "")
         else:
             content = plain(content, 900)
         if media:
@@ -215,7 +230,7 @@ class Archive:
                     "ORDER BY stamp DESC,n DESC LIMIT -1 OFFSET ?)",
                     (self.bot, group, self.opts.archive_limit),
                 )
-        if media:
+        if assets and self.enabled(peer, search=True):
             self.media[result.lastrowid] = (time.monotonic() + 600, replace(msg, text="", quote=""))
             self._expire_media()
         return True

@@ -187,3 +187,50 @@ async def test_disabling_collection_or_rotating_limited_archive_keeps_durable_da
         assert history(app) == [("alice", "长期记录", "ambient")]
         assert app.store.db.execute("SELECT COUNT(*) FROM qq_history").fetchone() == (11,)
         assert "长期记录" not in admin.archive.search(GROUP, "长期记录", admin=True)
+
+
+async def test_unreadable_attachment_metadata_without_retaining_unusable_urls(tmp_path):
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
+        _,
+        _,
+        app,
+        gw,
+        admin,
+    ):
+        jpg = {
+            "filename": "合影.jpg",
+            "content_type": "image/jpeg",
+            "url": "https://gchat.qpic.cn/private",
+        }
+        other = {
+            "filename": "谱面.bin",
+            "content_type": "application/octet-stream",
+            "url": "https://gchat.qpic.cn/ticket",
+        }
+        gw._dispatch(ambient("第一件", "u1", attachments=[other]))
+        gw._dispatch(ambient("两件", "u2", attachments=[jpg, other]))
+        gw._dispatch(
+            ambient("资料 //multimedia.nt.qq.com/download?rkey=secret，后面还有内容", "u3")
+        )
+        first, both, linked = history(app)
+        assert "谱面.bin" in first[1] and "谱面.bin" in both[1] and "合影.jpg" in both[1]
+        assert "后面还有内容" in linked[1] and "rkey" not in linked[1]
+        assert not admin.archive.media
+        assert not app.model.prompts
+
+
+async def test_expired_image_is_dropped_when_the_next_text_arrives(tmp_path):
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
+        _,
+        _,
+        app,
+        gw,
+        admin,
+    ):
+        archive = admin.archive
+        archive.capture(Message(ALICE, "image", "一张图", images=("https://gchat.qpic.cn/file",)))
+        n = next(iter(archive.media))
+        archive.media[n] = (0, archive.media[n][1])
+        archive.capture(Message(ALICE, "text", "后续文字"))
+        assert not archive.media
+        assert "一张图" in archive.search(ALICE, "一张图")
