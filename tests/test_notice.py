@@ -2,14 +2,18 @@ import asyncio
 import os
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from test_engine import ALICE, GROUP, running
 
 from kasumi import notice, service
+from kasumi.channels.qq import QQClient
 from kasumi.config import QQ, Access, Settings
 from kasumi.core.conversation import Message, Receipt
+
+SUCCESS = "⭐ 星光落回琴弦，香橙重新上线啦！我们从刚才那一拍接着唱吧♪"
 
 
 @pytest.fixture
@@ -57,7 +61,7 @@ async def test_fixed_notice_is_one_shot_in_the_original_group_after_ready(tmp_pa
                 [(message, parts)] = sent
                 assert message.peer == GROUP and message.id == "owner-command"
                 assert message.index == "msg-index" and message.seq == 2
-                assert parts == ["⭐ Kasumi 重启完成，已重新上线！"]
+                assert parts == [SUCCESS]
                 assert not path.exists() and not model.prompts
             finally:
                 watch.cancel()
@@ -96,8 +100,26 @@ def test_no_broadcast_for_private_restart_or_replay_by_other_instances(cfg):
         notice.publish(cfg, key, request(), result)
         assert notice.claim(cfg, uuid4().hex) is None
         message, text = notice.claim(cfg, key)
-        assert "重启完成" not in text and message.peer == GROUP
+        assert "重新上线" not in text and message.peer == GROUP
         assert notice.claim(cfg, key) is None
+
+
+@pytest.mark.parametrize("markdown", [True, False])
+async def test_group_restart_uses_the_same_words_on_both_qq_message_types(cfg, markdown):
+    cfg.qq.markdown = markdown
+    cfg.qq.quote_replies = True
+    key = uuid4().hex
+    notice.publish(cfg, key, request(), "ready")
+    async with QQClient(cfg.qq) as api:
+        api._request = AsyncMock(return_value={"id": "confirmed"})
+        await notice.deliver(api, *notice.claim(cfg, key))
+        api._request.assert_awaited_once()
+        path, payload = api._request.await_args.args
+        assert path == "/v2/groups/g1/messages"
+        assert payload["msg_id"] == "owner-command" and payload["msg_seq"] == 2
+        assert payload["message_reference"] == {"message_id": "msg-index"}
+        assert payload["msg_type"] == (2 if markdown else 0)
+        assert payload.get("markdown", payload)["content"] == SUCCESS
 
 
 async def test_failed_delivery_is_logged_without_retry_or_private_content(cfg, caplog):

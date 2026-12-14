@@ -204,7 +204,7 @@ def verify(tmp: Path):
         invoke("up")
         assert started() == ["one"]
         one = (links / "current").resolve(strict=True)
-        success = "⭐ Kasumi 重启完成，已重新上线！"
+        success = "⭐ 星光落回琴弦，香橙重新上线啦！我们从刚才那一拍接着唱吧♪"
         request("unchanged", success, "one")
         assert started() == ["one", "one"] and one == (links / "current").resolve(strict=True)
         assert not (links / "previous").exists()

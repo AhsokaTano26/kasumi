@@ -258,7 +258,7 @@ def test_run_reexecutes_after_cleanup_with_original_cli_options_only(tmp_path, m
         assert args == [executable, "-m", "kasumi", *argv]
         message, text = notice.claim(load(Path("private.toml")), os.environ[notice.RESUME_ENV])
         assert message.id == "same" and message.seq == 2 and message.peer == GROUP
-        assert text == "⭐ Kasumi 重启完成，已重新上线！"
+        assert text == notice.TEXT["ready"]
         steps.append("reexec")
         raise SystemExit(0)
 

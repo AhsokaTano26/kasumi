@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 RESUME_ENV = "_KASUMI_RESTART_NOTICE"
 type Result = Literal["ready", "recovered", "failed"]
 TEXT = {
-    "ready": "⭐ Kasumi 重启完成，已重新上线！",
+    "ready": "⭐ 星光落回琴弦，香橙重新上线啦！我们从刚才那一拍接着唱吧♪",
     "recovered": "⚠ Kasumi 新版本启动失败，已恢复原版本。",
     "failed": "⚠ Kasumi 重启未完成，原版本仍在线。",
 }
