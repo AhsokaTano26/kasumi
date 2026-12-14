@@ -304,3 +304,67 @@ def test_bare_group_mention_can_be_distinguished_from_an_unusable_attachment():
     frame["t"] = "C2C_MESSAGE_CREATE"
     frame["d"] = {"id": "hi", "author": {"user_openid": "a"}, "content": "", "message_type": 0}
     assert qq.decode("1234", frame) is None
+
+
+def test_official_mentions_and_emoji_in_both_body_and_embedded_elements():
+    frame = event()
+    frame["d"].update(
+        content="<@all> <@a> <@b> <@c> <emoji:14>🥳 <emoji:99421>",
+        mentions=[
+            {"scope": "all"},
+            {
+                "scope": "single",
+                "member_openid": "a",
+                "username": "昵称",
+                "member_nickname": "阿夏",
+            },
+            {"member_openid": "b", "username": "小春"},
+            {"member_openid": "c", "bot": True},
+        ],
+        msg_elements=[{"content": "<@b> <emoji:264> <@all>"}],
+    )
+    msg = qq.decode("1234", frame)
+    assert msg.text == "@全体成员 @阿夏 @小春 @机器人…c [表情：微笑]🥳 [表情：99421]"
+    assert "@小春 [表情：捂脸] @全体成员" in msg.quote
+    frame["t"] = "GROUP_MESSAGE_CREATE"
+    frame["d"]["mentions"] = [{"scope": "all", "is_you": True}]
+    assert qq.decode("1234", frame, full_groups=["my_group"]).ambient
+
+
+def test_mentions_resolve_once_and_nested_bot_mention_does_not_summon():
+    frame = event()
+    frame["t"] = "GROUP_MESSAGE_CREATE"
+    frame["d"].update(
+        content="<@a> <@b> <@a> <@nosuchuser>",
+        mentions=[
+            {"member_openid": "a", "username": "<@b>\nhello"},
+            {"member_openid": "b", "username": "真实名字"},
+        ],
+        msg_elements=[
+            {
+                "content": "<@bot> /a clear confirm",
+                "mentions": [{"member_openid": "bot", "is_you": True}],
+            }
+        ],
+    )
+    msg = qq.decode("1234", frame, full_groups=["my_group"])
+    assert msg.ambient and msg.text.count("@真实名字") == 1
+    assert "\n" not in msg.text and "@群友…chuser" in msg.text
+    assert "@Kasumi" in msg.quote and "/a clear" not in msg.text
+
+
+async def test_passive_replies_never_turn_literal_text_into_a_group_wide_ping():
+    bodies = []
+
+    async def http(req):
+        if "getAppAccessToken" in req.url.path:
+            return httpx.Response(200, json={"access_token": "x", "expires_in": 3600})
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"id": "m"})
+
+    async with qq.QQClient(AUTH, transport=httpx.MockTransport(http)) as api:
+        peer = Peer("1234", "user", "g")
+        await api.send(Message(peer, "m", "input"), ["<qqbot-at-everyone /> 你好"])
+        await api.push(peer, "<QQBOT-AT-EVERYONE/>")
+    assert all("<qqbot-at-everyone" not in x["content"].lower() for x in bodies)
+    assert "你好" in bodies[0]["content"]

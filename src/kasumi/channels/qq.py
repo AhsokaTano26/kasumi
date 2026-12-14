@@ -16,6 +16,7 @@ from urllib.parse import quote, urlencode, urlsplit
 import httpx
 
 from kasumi.channels.elements import decode as decode
+from kasumi.channels.inline import plain_text
 from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
 from kasumi.core.conversation import Attachment, Bubble, Message, Peer
@@ -222,7 +223,8 @@ class QQClient(AbstractAsyncContextManager):
                 raise QQError("目标没有开启机器人主动消息")
         target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
         return self._record(
-            peer, await self._request(target + "/messages", {"msg_type": 0, "content": text})
+            peer,
+            await self._request(target + "/messages", {"msg_type": 0, "content": plain_text(text)}),
         )
 
     async def send(self, message: Message, parts: list[Bubble]) -> list[str]:
@@ -248,7 +250,7 @@ class QQClient(AbstractAsyncContextManager):
                 else:
                     data.update(msg_type=7, media={"file_info": info})
             else:
-                data.update(msg_type=0, content=part)
+                data.update(msg_type=0, content=plain_text(part))
             result = await self._request(target + "/messages", data)
             self._record(peer, result)
             detail = result.get("ext_info")

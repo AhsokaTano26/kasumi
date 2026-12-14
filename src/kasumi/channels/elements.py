@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from kasumi.channels.inline import mentions, render
 from kasumi.core.attachments import DOCUMENTS
 from kasumi.core.conversation import Attachment, Embedded, Message, Peer
 
@@ -97,7 +98,7 @@ def _card(obj: dict) -> str:
 
 
 def _extract(
-    data: dict, auxiliary: bool
+    data: dict, auxiliary: bool, names: dict[str, str]
 ) -> tuple[tuple[str, ...], str, str | None, tuple[Attachment, ...], tuple[Embedded, ...]]:
     images, notes = [], []
     files = []
@@ -121,7 +122,8 @@ def _extract(
         kind = KINDS.get(typ, "") if type(typ) is int else ""
         body = []
         if depth or auxiliary:
-            body.append(_string(obj.get("content"), 2000))
+            local = names | mentions(_items(obj.get("mentions"))) if depth else names
+            body.append(render(_string(obj.get("content"), 2000), local, nested=True))
             if isinstance(obj.get("content"), str) and len(obj["content"]) > 2000:
                 truncated = True
         body.append(_card(obj))
@@ -231,19 +233,12 @@ def decode(
         peer = Peer(app_id, user, gid)
     except ValueError:
         return None
-    addressed = not full
-    self_mention = False
-    for member in _items(data.get("mentions")):
-        ident = _string(member.get("member_openid") or member.get("id"), 128)
-        if member.get("is_you") is True:
-            addressed = True
-            self_mention = True
-            if ident:
-                content = content.replace(f"<@{ident}>", " ")
-        elif ident and (name := _label(member)):
-            content = content.replace(f"<@{ident}>", f"@{name}")
+    names = mentions(_items(data.get("mentions"))) if group else {}
+    self_mention = "" in names.values()
+    addressed = not full or self_mention
+    content = render(content, names)
     auxiliary = data.get("message_type") in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
-    imgs, quote, pdf, files, embedded = _extract(data, auxiliary)
+    imgs, quote, pdf, files, embedded = _extract(data, auxiliary, names)
     refs = indices(data)
     if data.get("message_type") == 103 and "ref_msg_idx" not in refs:
         parent = next(_items(data.get("msg_elements")), {}).get("msg_idx")
