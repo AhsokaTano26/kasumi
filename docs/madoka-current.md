@@ -2,7 +2,7 @@
 
 2026-12-14 复核 [Madoka `40be367`](https://github.com/majmadoka/madoka/tree/40be367b19676f126fedb6b0e005311fc0fcf360) 和 Kasumi `1824b98`。上游相对[上次 QQ 核对用的 `824421c`](https://github.com/majmadoka/madoka/compare/824421c6ddeaf4add2796a3d48601aad771991e5...40be367b19676f126fedb6b0e005311fc0fcf360) 前进 6 个提交，涉及 30 个文件。主要新增文件是 HTML 渲染链路和跨平台媒体抽帧脚本，另有音频、流式传输和发布脚本改动。Telegram 和 Claude 在上次基线里已有实现。
 
-2026-12-15 增补发布流程。对照 Madoka 的[独立构建和切换](https://github.com/majmadoka/madoka/blob/6fc4f1a3ac2ec3c63c71121ae55279612b8fb528/scripts/core/reincarnate.sh#L135-L152)以及[连接稳定期检查](https://github.com/majmadoka/madoka/blob/6fc4f1a3ac2ec3c63c71121ae55279612b8fb528/scripts/core/reincarnate-worker.sh#L693-L780)，Kasumi 新增 [`kasumi up`](operations.md#后台启动与回滚)。它切换独立 Python 环境，依据 QQ 官方 WebSocket 的就绪记录和本地实例锁判断健康。发布不操作远端 Git 仓库。
+2026-12-15 增补发布流程。对照 Madoka 的[独立构建和切换](https://github.com/majmadoka/madoka/blob/6fc4f1a3ac2ec3c63c71121ae55279612b8fb528/scripts/core/reincarnate.sh#L135-L152)以及[连接稳定期检查](https://github.com/majmadoka/madoka/blob/6fc4f1a3ac2ec3c63c71121ae55279612b8fb528/scripts/core/reincarnate-worker.sh#L693-L780)，Kasumi 新增 [`kasumi up`](operations.md#后台启动与回滚)。它在当前终端显示状态面板，可加 `--detach` 在后台运行。发布时切换独立 Python 环境，依据 QQ 官方 WebSocket 的就绪记录和本地实例锁判断健康。主人从 QQ 重启时允许快进当前分支，再按源码变化决定是否重新构建，不会向远端推送。
 
 ## Harness 怎么工作
 
