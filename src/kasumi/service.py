@@ -9,6 +9,7 @@ import stat
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,9 +21,41 @@ if os.name == "posix":
 
 if TYPE_CHECKING:
     from kasumi.channels.gateway import Gateway
+    from kasumi.core.conversation import Channel, Message, Peer
     from kasumi.core.engine import Engine
 
 log = logging.getLogger(__name__)
+
+
+class Restart:
+    """Coalesce requests and let the QQ acknowledgement finish before stopping intake."""
+
+    def __init__(self, check: Callable[["Peer"], bool], stop: Callable[[], None]):
+        self.check = check
+        self.stop = stop
+        self.pending = False
+        self.requested = False
+
+    async def request(self, channel: "Channel", message: "Message"):
+        if self.pending or self.requested:
+            return
+        self.pending = True
+        try:
+            if not await asyncio.to_thread(self.check, message.peer):
+                log.warning("重启前检查未通过 %s，保留当前进程", message.log_id)
+                await channel.send(message, ["重启前检查没通过，我会先保持在线。"])
+                return
+            receipts = await channel.send(
+                message, ["收到！我把手头的消息处理完就重启，稍等一下哦。"]
+            )
+            if not receipts or not receipts[0].id:
+                log.warning("未收到重启提示的 QQ 回执 %s，保留当前进程", message.log_id)
+                return
+            self.requested = True
+            log.info("已确认重启请求 %s，开始收尾", message.log_id)
+            self.stop()
+        finally:
+            self.pending = False
 
 
 def backup(settings: Settings, destination: Path):

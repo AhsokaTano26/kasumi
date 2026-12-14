@@ -3,6 +3,8 @@
 import re
 from typing import NamedTuple
 
+from kasumi.core.conversation import Message
+
 HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a new [问题]  开新会话
 /a ls · /a 序号或ID · /a #固定编号  列出、切换会话
@@ -83,3 +85,36 @@ def parse(text: str) -> Command | None:
     if key in _COMMANDS:
         return Command(key, rest[0] if rest else "")
     return Command("ask", body)
+
+
+# Match an entire, direct request. Explanations, negations, other targets and
+# questions about capability must remain ordinary chat.
+_RESTART = re.compile(
+    r"(?:(?:kasumi|香橙|户山香橙)[，,]?)?"
+    r"(?:(?:请|麻烦|拜托)?你?(?:帮我)?(?:现在)?(?:把?自己)?"
+    r"(?:重启|重新启动)(?:一下|下)?(?:你自己|自己|机器人|kasumi|香橙)?"
+    r"(?:(?:吧|呀|啦|哦)?(?:[，,]?谢谢)?[!！。.~～]*|[，,]?(?:可以吗|好吗)[?？]*)"
+    r"|你?(?:可以|能不能|能|可不可以)(?:帮我)?(?:自己)?"
+    r"(?:重启|重新启动)(?:一下|下)(?:吗|么)?[?？]*)",
+    re.IGNORECASE,
+)
+
+
+def parse_incoming(message: Message) -> Command | None:
+    if command := parse(message.text):
+        return command
+    if (
+        not message.ambient
+        and not message.record_only
+        and not message.structured
+        and not message.has_media
+        and not message.attachment_present
+        and not message.quote
+        and not message.ref
+        and not message.embedded
+        and not message.archive_number
+        and len(message.text) <= 64
+        and _RESTART.fullmatch(re.sub(r"[ \t　]", "", message.text.strip()))
+    ):
+        return Command("restart", "")
+    return None

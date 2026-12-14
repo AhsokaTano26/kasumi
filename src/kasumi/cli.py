@@ -1,10 +1,13 @@
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from typing import get_args
 
@@ -14,7 +17,9 @@ from kasumi.core.background import deadline
 from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
-from kasumi.service import Health, backup, serve
+from kasumi.service import Health, Restart, backup, serve
+
+RESTART = 75
 
 
 def qq_features(settings: Settings) -> str:
@@ -45,7 +50,38 @@ def model_limits(settings: Settings) -> str:
     )
 
 
-async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
+def check_restart(settings: Settings, config: Path | None, peer: Peer) -> bool:
+    """Read the current configuration again in case access or the target changed."""
+    try:
+        current = load(config)
+        if (
+            peer.bot != current.qq.app_id
+            or peer.user not in current.access.owners
+            or not peer.allowed(current.access)
+            or current.home.resolve() != settings.home.resolve()
+            or current.database.resolve() != settings.database.resolve()
+        ):
+            return False
+        command = [sys.executable, "-m", "kasumi", "--check"]
+        if config:
+            command.extend(("--config", str(config)))
+        return (
+            subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            ).returncode
+            == 0
+        )
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        return False
+
+
+async def run(
+    settings: Settings, *, terminal: bool, prompt: str | None, config: Path | None = None
+) -> int:
     from kasumi.channels.gateway import Gateway
     from kasumi.channels.qq import QQClient
     from kasumi.channels.terminal import Terminal
@@ -75,6 +111,10 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                     engine = Engine(settings, store, model, api, console)
                     loop = asyncio.get_running_loop()
                     task = asyncio.current_task()
+                    if task:
+                        engine.restart = Restart(
+                            partial(check_restart, settings, config), task.cancel
+                        )
                     if task and sys.platform != "win32":
                         loop.add_signal_handler(signal.SIGTERM, task.cancel)
                     try:
@@ -88,6 +128,10 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                                 record_all=settings.history.record_all,
                             ),
                         )
+                    except asyncio.CancelledError:
+                        if not (task and task.cancelling() == 1 and engine.restart.requested):
+                            raise
+                        return RESTART
                     finally:
                         if task and sys.platform != "win32":
                             loop.remove_signal_handler(signal.SIGTERM)
@@ -221,7 +265,19 @@ def main() -> int:
                 print(qq_features(settings))
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0
-        return asyncio.run(run(settings, terminal=terminal, prompt=getattr(args, "prompt", None)))
+        result = asyncio.run(
+            run(
+                settings,
+                terminal=terminal,
+                prompt=getattr(args, "prompt", None),
+                config=args.config,
+            )
+        )
+        if result == RESTART:
+            # All HTTP clients, the database and the old gateway lock are closed.
+            # Only replay the local process arguments. No QQ text is executable.
+            os.execv(sys.executable, [sys.executable, "-m", "kasumi", *sys.argv[1:]])
+        return result
     except ConfigError as exc:
         print(f"Kasumi: {exc}", file=sys.stderr)
         return 2

@@ -361,6 +361,7 @@ def decode(
         pdf,
         sender=_label(author),
         attachment_present=bool(data.get("attachments")),
+        structured=data.get("message_type") not in (None, 0, "0") or bool(data.get("msg_elements")),
         sent_at=_timestamp(data.get("timestamp")),
         embedded=embedded,
         assets=assets,

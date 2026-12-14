@@ -47,7 +47,7 @@ router_timeout_seconds = 5
 
 [access]
 # QQ 官方 OpenID 为字符串，可用 /a id 查询。空白名单允许所有人。
-# 同一 OpenID 在群里也能认出，但只在私聊授予主人权限。不要填写 QQ 号或群号。
+# 仅主人私聊有管理权限。主人也可在群里直接 @ 机器人说“重启一下”。不要填写 QQ 号或群号。
 owners = []
 allowed_users = []  # 仅限制私聊
 allowed_groups = []

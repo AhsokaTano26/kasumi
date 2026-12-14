@@ -134,6 +134,7 @@ class Message:
     markdown: bool = False  # Outbound chat replies only. Commands and notices are literal.
     log_id: str = field(default="-", compare=False, repr=False)  # Process-local, never a QQ ID.
     union_key: bytes | None = field(default=None, compare=False, repr=False)
+    structured: bool = False  # Includes unrecognised QQ cards, replies and forwarded nodes.
 
     @property
     def has_media(self) -> bool:

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.bubbles import clean_reply, has_code
-from kasumi.core.commands import HELP, Command, parse
+from kasumi.core.commands import HELP, Command, parse_incoming
 from kasumi.core.conversation import (
     QQ_EVENT_BYTES,
     Attachment,
@@ -45,6 +45,7 @@ from kasumi.runtime import Backend, ModelError
 
 if TYPE_CHECKING:
     from kasumi.management import Console
+    from kasumi.service import Restart
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class Engine:
         self.rates: dict[tuple[str, str], deque[float]] = {}
         self.next_cleanup = 0.0
         self.failed_turns = 0
+        self.restart: Restart | None = None
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -152,8 +154,8 @@ class Engine:
             )
             log.info("仅归档 %s %s", message.log_id, reason)
             return
+        command = parse_incoming(message)
         message = self.groups.expand(message)
-        command = parse(message.text)
         if message.ambient:
             context = peer.group in self.config.chat.group_context
             archive = (
@@ -414,6 +416,16 @@ class Engine:
         peer = message.peer
         key = peer.key
         match name:
+            case "restart":
+                # This one operation also accepts an owner's own group message.
+                # Never extend Peer.owner() or trust a profile, nickname or quoted author.
+                if peer.bot != self.config.qq.app_id or peer.user not in self.config.access.owners:
+                    reply = "这条消息不能让我重启哦。"
+                elif self.restart is None:
+                    reply = "当前运行方式不支持重启。"
+                else:
+                    self._spawn(self.restart.request(self.channel, message))
+                    return
             case "image":
                 roots = folders(self.config, peer)
                 if not roots:

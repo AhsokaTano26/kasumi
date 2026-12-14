@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import replace
 
 from kasumi.config import Access, HistoryOptions, Management
-from kasumi.core.commands import parse
+from kasumi.core.commands import parse_incoming
 from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.groups import plain
 from kasumi.management.history_assets import descriptions, digest, inventory, read_asset
@@ -166,7 +166,7 @@ class Archive:
             return True
         self._expire_media()
         kind = msg.record_only or ("ambient" if msg.ambient else "message")
-        command = parse(msg.text)
+        command = parse_incoming(msg)
         if command and (
             msg.ambient
             or not command.argument
@@ -181,7 +181,7 @@ class Archive:
         if not self._collects(msg.peer) or not receipt.id:
             return
         kind = "reply" if msg.id else "push"
-        if command := parse(msg.text):
+        if command := parse_incoming(msg):
             if command in (("clear", "confirm"), ("history", "clear confirm")):
                 return
             kind = "notice"
