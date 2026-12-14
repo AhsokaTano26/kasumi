@@ -60,6 +60,9 @@ enabled = true
 recall_chars = 2000   # 相关笔记字符预算
 summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
 
+[history]
+record_all = false # 长期保存在访问范围内实际收到的 QQ 消息，包括全量推送中的普通群发言
+
 [background]
 enabled = true # 仅主人私聊和本地终端
 notify = true # 在有效窗口内被动回复任务结果

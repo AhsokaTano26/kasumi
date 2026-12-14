@@ -8,7 +8,7 @@ from test_engine import ALICE, BOB, GROUP, ControlledModel
 
 from kasumi.channels.gateway import GROUP_AND_C2C_EVENT, Gateway
 from kasumi.channels.qq import QQClient
-from kasumi.config import QQ, Access, Chat, Management, Settings
+from kasumi.config import QQ, Access, Chat, HistoryOptions, Management, Settings
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
@@ -20,13 +20,14 @@ def options(**kwargs):
 
 
 @asynccontextmanager
-async def server(tmp_path, management=None, endpoint=None):
+async def server(tmp_path, management=None, endpoint=None, *, history=None):
     cfg = Settings(
         home=tmp_path,
         qq=QQ(app_id="123", secret="example"),
         chat=Chat(debounce_ms=0),
         access=Access(owners=["alice"]),
         management=management or options(),
+        history=history or HistoryOptions(),
     )
     store = Store(cfg.database, 16, 8000)
     calls = []
@@ -45,7 +46,13 @@ async def server(tmp_path, management=None, endpoint=None):
         model = ControlledModel()
         console = Console(cfg, store, api)
         app = Engine(cfg, store, model, api, console)
-        gateway = Gateway(api, app.submit, on_event=console.event, members=console.members)
+        gateway = Gateway(
+            api,
+            app.submit,
+            on_event=console.event,
+            members=console.members,
+            record_all=cfg.history.record_all,
+        )
 
         async def send(text, peer=ALICE):
             msg = Message(peer, uuid.uuid4().hex, text)

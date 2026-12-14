@@ -70,7 +70,11 @@ class Console:
         self.cfg, self.api, self.opts = cfg, api, cfg.management
         self.bot = cfg.qq.app_id
         self.records = Records(store.db, self.bot)
-        self.archive = Archive(self.opts, store.db, self.bot)
+        self.archive = Archive(
+            self.opts, store.db, self.bot, history=cfg.history, access=cfg.access
+        )
+        if cfg.history.record_all:
+            api.on_delivery = self.archive.delivered
         self.outbound = Outbound(cfg, api)
         self.profiles = Profiles(cfg, api)
         self.tasks: set[asyncio.Task] = set()
@@ -235,7 +239,8 @@ class Console:
             self.records.remember_name("user", peer.user, msg.sender)
         if not is_command:
             self.outbound.remember(peer, msg.id, msg.index, incoming=True)
-            self.archive.record(msg)
+            if not self.cfg.history.record_all:
+                self.archive.record(msg)
         if first and self.opts.first_contact and not peer.group and not peer.owner(self.cfg.access):
             body = f"首次私聊 · {peer.user}"
             self.records.event(f"first:{peer.key}:{msg.id}", body)

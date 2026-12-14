@@ -35,9 +35,11 @@ class Gateway:
         *,
         on_event: Callable[[dict], None] | None = None,
         members: bool = False,
+        record_all: bool = False,
     ):
         self.api, self.on_message = api, on_message
         self.on_event = on_event
+        self.record_all = record_all
         self.intents = GROUP_AND_C2C_EVENT | (GROUP_MEMBER_EVENT if members else 0)
         self.session: str | None = None
         self.seq: int | None = None
@@ -69,7 +71,10 @@ class Gateway:
             self.ready = True
             log.info("QQ WebSocket 已恢复")
         elif message := decode(
-            self.api.config.app_id, frame, full_groups=self.api.config.full_groups
+            self.api.config.app_id,
+            frame,
+            full_groups=self.api.config.full_groups,
+            record_all=self.record_all,
         ):
             self.on_message(message)
         elif self.on_event:

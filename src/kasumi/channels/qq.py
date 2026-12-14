@@ -118,6 +118,7 @@ class QQClient(AbstractAsyncContextManager):
         self._uploads = asyncio.Semaphore(2)
         self._stream_times: deque[float] = deque(maxlen=50)
         self.on_sent: Callable[[Peer, Receipt], None] | None = None
+        self.on_delivery: Callable[[Message, str, Receipt], None] | None = None
         self.may_push: Callable[[Peer], bool] | None = None
         self.reserve_push: Callable[[Peer], bool] | None = None
 
@@ -315,7 +316,7 @@ class QQClient(AbstractAsyncContextManager):
             log.info("发送成功 %s", label)
         return result
 
-    def _record(self, peer: Peer, result: dict, reference: str = "") -> Receipt:
+    def _record(self, message: Message, result: dict, body: str, reference: str = "") -> Receipt:
         detail = result.get("ext_info")
         idx = detail.get("ref_idx") if isinstance(detail, dict) else None
         receipt = Receipt(
@@ -324,7 +325,9 @@ class QQClient(AbstractAsyncContextManager):
             reference,
         )
         if self.on_sent:
-            self.on_sent(peer, receipt)
+            self.on_sent(message.peer, receipt)
+        if self.on_delivery and receipt.id:
+            self.on_delivery(message, body, receipt)
         return receipt
 
     async def push(
@@ -371,7 +374,9 @@ class QQClient(AbstractAsyncContextManager):
             reserved = True
 
         result = await self._post_message(peer, data, guard=before_send)
-        receipt = self._record(peer, result, reference)
+        receipt = self._record(
+            Message(peer, "", ""), result, data.get("content", "[图片]"), reference
+        )
         if not receipt.id:
             raise QQError("未收到消息回执")
         return receipt.id
@@ -413,8 +418,13 @@ class QQClient(AbstractAsyncContextManager):
                 body = data.pop("markdown")["content"]
                 data.update(msg_type=0, content=markdown.fallback(body))
                 result = await self._post_message(peer, data, log_id=message.log_id)
+            body = data.get("markdown", data).get(
+                "content", "[表情]" if isinstance(part, Path) else "[图片]"
+            )
             receipts.append(
-                self._record(peer, result, data.get("message_reference", {}).get("message_id", ""))
+                self._record(
+                    message, result, body, data.get("message_reference", {}).get("message_id", "")
+                )
             )
         return receipts
 
@@ -527,6 +537,7 @@ class QQStream:
         self.previous = ""
         self.remaining: int | None = None
         self.closed = False
+        self.fragments: list[str] = []
 
     async def write(self, delta: str, *, final: bool = False) -> Receipt | None:
         rich = self.message.markdown and self.api.config.markdown
@@ -567,12 +578,14 @@ class QQStream:
             raise QQError("流式消息缺少回执")
         self.previous = mid
         self.index += 1
+        if self.api.on_delivery:
+            self.fragments.append(delta)
         remaining = result.get("remain_msg_len")
         if type(remaining) is int and remaining >= 0:
             self.remaining = remaining
         elif self.remaining is not None:
             self.remaining -= len(delta)
         if final:
-            return self.api._record(peer, result)
+            return self.api._record(self.message, result, "".join(self.fragments))
         self.closed = False
         return None

@@ -180,6 +180,10 @@ class Memory(Options):
     summary_chars: int = Field(1200, ge=0, le=8000)
 
 
+class HistoryOptions(Options):
+    record_all: bool = False
+
+
 class Background(Options):
     enabled: bool = True
     notify: bool = True
@@ -339,6 +343,7 @@ class Settings(Options):
     chat: Chat = Chat()
     access: Access = Access()
     memory: Memory = Memory()
+    history: HistoryOptions = HistoryOptions()
     background: Background = Background()
     tools: Tools = Tools()
     management: Management = Management()

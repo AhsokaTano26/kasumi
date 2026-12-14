@@ -51,7 +51,11 @@ async def run(settings: Settings, *, terminal: bool, prompt: str | None) -> int:
                         await serve(
                             engine,
                             Gateway(
-                                api, engine.submit, on_event=console.event, members=console.members
+                                api,
+                                engine.submit,
+                                on_event=console.event,
+                                members=console.members,
+                                record_all=settings.history.record_all,
                             ),
                         )
                     finally:

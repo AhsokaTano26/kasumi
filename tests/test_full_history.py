@@ -1,0 +1,189 @@
+from dataclasses import replace
+
+import pytest
+from test_engine import ALICE, BOB, GROUP
+from test_management import event, options, server
+
+from kasumi.channels.qq import QQError
+from kasumi.config import HistoryOptions, Management
+from kasumi.core.conversation import Message, Peer
+
+
+def history(app):
+    return app.store.db.execute(
+        "SELECT sender,body,kind FROM qq_history JOIN qq_history_meta USING(n) ORDER BY n"
+    ).fetchall()
+
+
+def ambient(text, mid="m1", user="alice", **extra):
+    return event(
+        "GROUP_MESSAGE_CREATE",
+        id=mid,
+        author={"member_openid": user, "username": "小夏"},
+        group_openid="g1",
+        content=text,
+        **extra,
+    )
+
+
+async def test_all_history_collects_unaddressed_without_enabling_replies_or_shared_context(
+    tmp_path,
+):
+    opts = HistoryOptions(record_all=True)
+    async with server(tmp_path, Management(), history=opts) as (send, calls, app, gw, admin):
+        app.config.chat.group_context = {"g1": 8}
+        frame = ambient("普通消息不该触发", msg_idx="index1")
+        gw._dispatch(frame)
+        gw._dispatch(frame)
+        gw._dispatch(ambient("/a new", "m2"))
+        gw._dispatch(ambient("", "m3", attachments=[{"filename": "附件.bin"}]))
+        app.config.access.ignored_users = ["ignored"]
+        gw._dispatch(ambient("禁止收录", "m4", user="ignored"))
+        app.config.access.allowed_groups = ["g2"]
+        gw._dispatch(ambient("禁止收录", "m5"))
+        app.config.access.allowed_groups = []
+        gw._dispatch(ambient("机器人回显", "m6") | {"d": {**frame["d"], "author": {"bot": True}}})
+        await app.drain()
+        assert not calls and not app.model.prompts
+        assert [row[2] for row in history(app)] == ["ambient", "command", "unsupported"]
+        assert history(app)[0][1] == "普通消息不该触发"
+        assert "未开启" in await send("/a history 普通", GROUP)
+        await send("早上好", GROUP)
+        assert "普通消息不该触发" not in app.model.prompts[-1].context
+        assert not app.model.prompts[-1].tools
+        assert not admin.opts.enabled
+
+
+async def test_full_history_preserves_complete_text_and_replies_outside_limits(tmp_path):
+    opts = HistoryOptions(record_all=True)
+    management = options(archive_private=True, archive_limit=10, keep_days=1)
+    async with server(tmp_path, management, history=opts) as (send, calls, app, gw, admin):
+        msg = Message(
+            ALICE,
+            "first",
+            "排练\n  " + "歌" * 1100 + "尾部关键词",
+            quote="引用 https://hidden.example/temporary?token=sensitive",
+            sent_at=1,
+            index="idx1",
+        )
+        app.submit(msg)
+        await app.drain()
+        app.submit(replace(msg, id="another", text="重复", quote=""))
+        await app.drain()
+        for i in range(12):
+            gw._dispatch(ambient("普通发言" + str(i), str(i)))
+        await send("第二条")
+        admin.archive.purge()
+        rows = history(app)
+        assert len(rows) == 14 + len(calls)
+        assert len(calls) > 2
+        assert all("重复" not in body for _, body, _ in rows)
+        assert rows[0][1].startswith("排练\n  ") and "尾部关键词" in rows[0][1]
+        assert all("hidden" not in text for _, text, _ in rows)
+        assert rows[1][2] == "reply" and rows[1][0] == "bot"
+        assert "尾部关键词" in await send("/a history 尾部关键词 from=alice")
+        assert "尾部关键词" not in await send("/a history 尾部关键词", BOB)
+        assert "长期" in await send("/a history status")
+        assert "尾部关键词" in await send("/a history show 1 page=2")
+        app.store.db.execute("DELETE FROM received")
+        app.store.db.commit()
+    async with server(tmp_path, Management(), history=opts) as (send, _, app, gw, admin):
+        app.submit(msg)
+        await app.drain()
+        assert not app.model.prompts
+        assert "尾部关键词" in await send("/a history 尾部关键词")
+        assert "长期" in await send("/a history status")
+        assert "已清除" in await send("/a clear confirm")
+        assert not app.store.db.execute(
+            "SELECT 1 FROM qq_history WHERE peer=?", (ALICE.key,)
+        ).fetchone()
+        assert len([r for r in history(app) if r[2] == "ambient"]) == 12
+
+
+async def test_capture_before_rate_limit_command_privacy_and_failed_generation(tmp_path):
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
+        send,
+        calls,
+        app,
+        gw,
+        admin,
+    ):
+        await send("/a remember 私密笔记")
+        await send("/a memory")
+        assert "私密笔记" not in await send("/a history 私密笔记")
+        await send("failure", BOB)
+        app.config.chat.max_per_minute = 1
+        await send("超出频率", BOB)
+        await send("你好", Peer("123", "carol"))
+        data = history(app)
+        assert not any("私密笔记" in body for _, body, _ in data)
+        assert sum(body == "超出频率" for _, body, _ in data) == 1
+        assert sum(body == "服务不可用" for _, body, _ in data) == 1
+        assert len([1 for _, _, kind in data if kind == "command"]) == 3
+        assert ("bot", "答 你好", "reply") in data
+        assert len(app.model.prompts) == 2
+
+
+async def test_record_only_real_receipts_for_bubbles_stream_and_push(tmp_path, monkeypatch):
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
+        _,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        api = app.channel
+        api.config.stream_private = True
+        source = Message(ALICE, "msg", "问题")
+        receipts = iter(["one", None, "stream-id", "final-id", "push-id", ""])
+
+        async def post(peer, data, **kwargs):
+            value = next(receipts)
+            if value is None:
+                raise QQError("失败")
+            return {"id": value}
+
+        async def allow(user):
+            return {"allow_proactive_msg": True}
+
+        monkeypatch.setattr(api, "_post_message", post)
+        monkeypatch.setattr(api, "user_info", allow)
+        with pytest.raises(QQError):
+            await api.send(source, ["第一个气泡", "失败的气泡"])
+        stream = api.open_stream(source)
+        await stream.write("流式")
+        assert len(history(app)) == 1
+        await stream.write("结束", final=True)
+        await api.push(ALICE, "提醒")
+        await api.send(source, ["缺失回执"])
+        assert history(app) == [
+            ("bot", "第一个气泡", "reply"),
+            ("bot", "流式结束", "reply"),
+            ("bot", "提醒", "push"),
+        ]
+
+
+async def test_disabling_collection_or_rotating_limited_archive_keeps_durable_data(tmp_path):
+    async with server(tmp_path, options(), history=HistoryOptions(record_all=True)) as (
+        _,
+        _,
+        app,
+        gw,
+        admin,
+    ):
+        gw._dispatch(ambient("长期记录"))
+        app.store.db.execute("UPDATE qq_history SET stamp=1")
+        app.store.db.commit()
+    async with server(tmp_path, options(archive_groups=["g1"], archive_limit=10)) as (
+        _,
+        _,
+        app,
+        gw,
+        admin,
+    ):
+        for n in range(20):
+            admin.archive.record(Message(GROUP, f"mid{n}", "后续普通消息"))
+        admin.archive.purge()
+        assert history(app) == [("alice", "长期记录", "ambient")]
+        assert app.store.db.execute("SELECT COUNT(*) FROM qq_history").fetchone() == (11,)
+        assert "长期记录" not in admin.archive.search(GROUP, "长期记录", admin=True)

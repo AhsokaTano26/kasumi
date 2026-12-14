@@ -1,11 +1,13 @@
 """Search only messages Kasumi was allowed to observe. Do not persist attachment URLs."""
 
+import re
 import sqlite3
 import time
 from collections import OrderedDict
 from dataclasses import replace
 
-from kasumi.config import Management
+from kasumi.config import Access, HistoryOptions, Management
+from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer, Receipt
 from kasumi.core.groups import plain
 from kasumi.management.history_assets import descriptions, digest, inventory, read_asset
@@ -17,8 +19,17 @@ def room(peer: Peer) -> str:
 
 
 class Archive:
-    def __init__(self, opts: Management, db: sqlite3.Connection, bot: str):
+    def __init__(
+        self,
+        opts: Management,
+        db: sqlite3.Connection,
+        bot: str,
+        *,
+        history: HistoryOptions | None = None,
+        access: Access | None = None,
+    ):
         self.opts, self.db, self.bot = opts, db, bot
+        self.history, self.access = history or HistoryOptions(), access or Access()
         self.media: OrderedDict[int, tuple[float, Message]] = OrderedDict()
         db.executescript("""
             CREATE TABLE IF NOT EXISTS qq_history(
@@ -28,6 +39,11 @@ class Archive:
             CREATE INDEX IF NOT EXISTS by_room ON qq_history(bot,room,n);
             CREATE INDEX IF NOT EXISTS archive_by_time ON qq_history(bot,stamp);
             CREATE INDEX IF NOT EXISTS archive_timeline ON qq_history(bot,room,stamp,n);
+            CREATE INDEX IF NOT EXISTS archive_author ON qq_history(bot,peer,n);
+            CREATE TABLE IF NOT EXISTS qq_history_meta(
+                n INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE,
+                kind TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS qq_history_refs(
                 n INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE,
                 mid BLOB,idx BLOB,parent BLOB,files TEXT
@@ -48,7 +64,11 @@ class Archive:
             self.fts = False
 
     def enabled(self, peer: Peer, *, search: bool = False) -> bool:
-        if not self.opts.enabled or peer.bot != self.bot:
+        if peer.bot != self.bot or not peer.allowed(self.access):
+            return False
+        if self.history.record_all and not peer.group:
+            return True
+        if not self.opts.enabled:
             return False
         if not peer.group:
             return self.opts.archive_private
@@ -59,19 +79,27 @@ class Archive:
         )
 
     def tool_enabled(self, peer: Peer) -> bool:
-        return self.enabled(peer, search=True) and (
-            peer.group in self.opts.history_tool_groups
-            if peer.group
-            else self.opts.history_tool_private
+        return (
+            self.opts.enabled
+            and self.enabled(peer, search=True)
+            and (
+                peer.group in self.opts.history_tool_groups
+                if peer.group
+                else self.opts.history_tool_private
+            )
         )
 
     def cutoff(self) -> int:
+        if self.history.record_all:
+            return 0
         return int(time.time()) - self.opts.keep_days * 86400
 
     def purge(self):
         with self.db:
             self.db.execute(
-                "DELETE FROM qq_history WHERE bot=? AND stamp<?", (self.bot, self.cutoff())
+                "DELETE FROM qq_history WHERE bot=? AND stamp<? "
+                "AND NOT EXISTS (SELECT 1 FROM qq_history_meta m WHERE m.n=qq_history.n)",
+                (self.bot, self.cutoff()),
             )
         self._expire_media()
 
@@ -81,49 +109,112 @@ class Archive:
         ):
             self.media.popitem(last=False)
 
-    def record(self, msg: Message, reply: str = "", *, receipt: Receipt | None = None):
-        peer = msg.peer
-        if not self.enabled(peer):
+    def _collects(self, peer: Peer) -> bool:
+        return self.history.record_all and peer.bot == self.bot and peer.allowed(self.access)
+
+    def capture(self, msg: Message) -> bool:
+        """False means an already recorded delivery, including replays after a restart."""
+        if not self._collects(msg.peer):
+            return True
+        kind = msg.record_only or ("ambient" if msg.ambient else "message")
+        command = parse(msg.text)
+        if command and (
+            msg.ambient
+            or not command.argument
+            or command.name not in {"ask", "new", "stop", "queue", "fork", "takeover"}
+        ):
+            # A user can delete notes, job results and search hits. Do not copy them into history.
+            kind = "command"
+            msg = replace(msg, text=f"[命令 /a {command.name}]", quote="")
+        return self._insert(msg, kind=kind)
+
+    def delivered(self, msg: Message, body: str, receipt: Receipt) -> None:
+        if not self._collects(msg.peer) or not receipt.id:
             return
+        kind = "reply" if msg.id else "push"
+        if command := parse(msg.text):
+            if command in (("clear", "confirm"), ("history", "clear confirm")):
+                return
+            kind = "notice"
+            body = f"[命令回执 /a {command.name}]"
+        self._insert(msg, body, receipt=receipt, kind=kind)
+
+    def record(self, msg: Message, reply: str = "", *, receipt: Receipt | None = None):
+        """Bounded legacy archives are collected only after dispatch."""
+        if self.enabled(msg.peer):
+            self._insert(msg, reply, receipt=receipt)
+
+    def _insert(
+        self, msg: Message, reply: str = "", *, receipt: Receipt | None = None, kind: str = ""
+    ) -> bool:
+        peer = msg.peer
         now = int(time.time())
         stamp = now if reply or msg.sent_at is None else min(now, msg.sent_at)
         if stamp < self.cutoff():
-            return
+            return True
         label = "Kasumi" if reply else plain(msg.sender, 40) or peer.user
         sender = "bot" if reply else peer.user
-        assets = () if reply else inventory(msg)
-        media = bool(assets)
+        assets = () if reply or kind == "command" else inventory(msg)
+        media = bool(assets or (kind == "unsupported" and msg.attachment_present))
         filenames = descriptions(assets)
-        content = plain(reply or msg.text, 900)
+        if media and not filenames:
+            filenames = "、".join(plain(n, 80) for n in msg.names) or "未解析附件"
+        content = reply or msg.text
         if not reply and msg.quote:
-            content = plain(content + " " + msg.quote, 900)
+            content += ("\n[引用]\n" if kind else " ") + msg.quote
+        if kind:
+            content = re.sub(r"(?i)(?:https?://|data:)\S+", "[链接]", content).replace("\0", "")
+        else:
+            content = plain(content, 900)
         if media:
             content += " [附件 " + filenames[:180] + "]"
         if not content:
-            return
+            if not kind:
+                return True
+            content = "[引用消息]" if msg.ref else "[空消息]"
         if reply:
             receipt = receipt or Receipt()
             ids = (receipt.id, receipt.index, receipt.reference)
         else:
             ids = (msg.id, msg.index, msg.ref)
         group = room(peer)
+        mid, idx, parent = map(digest, ids)
         with self.db:
+            if (
+                kind
+                and not reply
+                and self.db.execute(
+                    # Start with the two indexed digests, never scan a prolific author's history.
+                    "SELECT 1 FROM qq_history_refs r CROSS JOIN qq_history h USING(n) "
+                    "WHERE (r.mid=? OR r.idx=?) AND h.bot=? AND h.peer=? AND h.sender=? LIMIT 1",
+                    (mid, idx, self.bot, peer.key, sender),
+                ).fetchone()
+            ):
+                return False
             result = self.db.execute(
                 "INSERT INTO qq_history(bot,room,peer,sender,label,body,media,stamp) VALUES(?,?,?,?,?,?,?,?)",
                 (self.bot, group, peer.key, sender, label, content, media, stamp),
             )
             self.db.execute(
                 "INSERT INTO qq_history_refs(n,mid,idx,parent,files) VALUES(?,?,?,?,?)",
-                (result.lastrowid, *map(digest, ids), filenames),
+                (result.lastrowid, mid, idx, parent, filenames),
             )
-            self.db.execute(
-                "DELETE FROM qq_history WHERE n IN (SELECT n FROM qq_history "
-                "WHERE bot=? AND room=? ORDER BY stamp DESC,n DESC LIMIT -1 OFFSET ?)",
-                (self.bot, group, self.opts.archive_limit),
-            )
+            if kind:
+                self.db.execute(
+                    "INSERT INTO qq_history_meta(n,kind) VALUES(?,?)", (result.lastrowid, kind)
+                )
+            else:
+                self.db.execute(
+                    "DELETE FROM qq_history WHERE n IN (SELECT n FROM qq_history "
+                    "WHERE bot=? AND room=? AND NOT EXISTS "
+                    "(SELECT 1 FROM qq_history_meta m WHERE m.n=qq_history.n) "
+                    "ORDER BY stamp DESC,n DESC LIMIT -1 OFFSET ?)",
+                    (self.bot, group, self.opts.archive_limit),
+                )
         if media:
             self.media[result.lastrowid] = (time.monotonic() + 600, replace(msg, text="", quote=""))
             self._expire_media()
+        return True
 
     def clear(self, peer: Peer, *, whole: bool = False):
         with self.db:
@@ -203,7 +294,15 @@ class Archive:
             return read_asset(replace(msg, archive_number=num), source, prompt.strip())
         raise ValueError("附件不在当前聊天或临时链接已过期，请重新发送。")
 
-    def _show(self, select: str, scope: tuple, row: tuple) -> str:
+    def _show(self, select: str, scope: tuple, row: tuple, page: int = 1) -> str:
+        if page > 1 or len(row[3]) > 1100:
+            pages = (len(row[3]) + 1099) // 1100
+            if page > pages:
+                raise ValueError(f"这条记录只有 {pages} 页。")
+            n, stamp, label, body = row
+            return f"第 {page}/{pages} 页\n" + self.render(
+                [(n, stamp, label, body[(page - 1) * 1100 :])], 1100
+            )
         detail = self.db.execute(
             "SELECT parent,files FROM qq_history_refs WHERE n=?", (row[0],)
         ).fetchone()
@@ -255,7 +354,11 @@ class Archive:
             raise ValueError("未开启当前聊天的归档查询。")
         key, _, rest = arg.partition(" ")
         scope = (self.bot, room(peer), self.cutoff())
-        where = "FROM qq_history WHERE bot=? AND room=? AND stamp>=? "
+        where = (
+            "FROM qq_history WHERE bot=? AND room=? AND stamp>=? "
+            "AND NOT EXISTS (SELECT 1 FROM qq_history_meta m WHERE m.n=qq_history.n "
+            "AND m.kind IN ('command','notice')) "
+        )
         select = "SELECT n,stamp,label,body " + where
         if key == "clear":
             if read_only or arg != "clear confirm":
@@ -264,7 +367,8 @@ class Archive:
             return "已清除该群归档。" if admin else "已清除本人在当前聊天中的归档。"
         if not arg or arg == "status":
             count = self.db.execute("SELECT count(*) " + where, scope).fetchone()[0]
-            return f"当前归档 {count} 条 · 保留 {self.opts.keep_days} 天 · {'FTS5' if self.fts else '文本检索'}"
+            retention = "长期保留" if self.history.record_all else f"保留 {self.opts.keep_days} 天"
+            return f"当前归档 {count} 条 · {retention} · {'FTS5' if self.fts else '文本检索'}"
         if key in {"show", "around"}:
             target, _, option = rest.partition(" ")
             n = self._resolve(scope, target, reference)
@@ -272,7 +376,9 @@ class Archive:
             if not row:
                 return "没有找到记录。"
             if key == "show":
-                return self._show(select, scope, row)
+                return self._show(
+                    select, scope, row, positive(option.removeprefix("page=")) if option else 1
+                )
             count = radius(option.removeprefix("context=")) if option else 2
             return self.render(self._window(select, scope, row, count))
         query = Query.parse(arg, fts=self.fts, scope=scope)

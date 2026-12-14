@@ -139,6 +139,11 @@ class Engine:
 
         if reason := peer.denial(self.config.access):
             return filtered(reason)
+        # Capture the individual message before merging, rate limiting or expanding quotes.
+        if self.admin and not self.admin.archive.capture(message):
+            return filtered("重复消息")
+        if message.record_only:
+            return filtered("仅归档，未启用上下文或内容不支持")
         message = self.groups.expand(message)
         command = parse(message.text)
         if message.ambient:
@@ -479,9 +484,9 @@ class Engine:
                     self.groups.clear(peer)
                     if self.admin:
                         self.admin.clear(peer)
-                    reply = "已清除本聊天中的会话、摘要、任务记录、私聊笔记和模型选择。"
+                    reply = "已清除本人在本聊天中的会话、归档、摘要、任务记录、私聊笔记和模型选择。"
                 else:
-                    reply = "发送 /a clear confirm 会删除本聊天的会话、摘要、任务记录、私聊笔记和模型选择。"
+                    reply = "发送 /a clear confirm 会删除本人在本聊天中的会话、归档、摘要、任务记录、私聊笔记和模型选择。"
             case "switch":
                 if self.store.switch(key, arg):
                     self._stop(peer)
@@ -528,7 +533,7 @@ class Engine:
         self._record_reply(message, text, receipts[0] if receipts else Receipt())
 
     def _record_reply(self, message: Message, body: str, receipt: Receipt) -> None:
-        if self.admin:
+        if self.admin and not self.config.history.record_all:
             self.admin.archive.record(message, reply=body, receipt=receipt)
         self.groups.add(message, reply=body, index=receipt.index)
 

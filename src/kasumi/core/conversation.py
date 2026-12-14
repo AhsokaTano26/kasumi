@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from kasumi.config import TEMPLATES, Access, Scope, Settings
 from kasumi.core.bubbles import Bubble as Bubble
@@ -123,6 +123,7 @@ class Message:
     assets: tuple[Attachment, ...] = ()
     archive_number: int = 0
     bare_mention: bool = False
+    record_only: Literal["", "ambient", "unsupported"] = ""
     markdown: bool = False  # Outbound chat replies only. Commands and notices are literal.
     log_id: str = field(default="-", compare=False, repr=False)  # Process-local, never a QQ ID.
 

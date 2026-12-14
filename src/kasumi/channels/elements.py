@@ -232,7 +232,7 @@ def _extract(
 
 
 def decode(
-    app_id: str, frame: dict[str, Any], *, full_groups: Sequence[str] = ()
+    app_id: str, frame: dict[str, Any], *, full_groups: Sequence[str] = (), record_all: bool = False
 ) -> Message | None:
     kind = frame.get("t")
     if frame.get("op") != 0 or kind not in (
@@ -259,7 +259,8 @@ def decode(
     # Full delivery includes direct mentions. Only ambient messages require opt-in.
     names = mentions(_items(data.get("mentions"))) if group else {}
     addressed = kind != "GROUP_MESSAGE_CREATE" or "" in names.values()
-    if not addressed and gid not in full_groups:
+    archive_only = not addressed and gid not in full_groups
+    if archive_only and not record_all:
         return filtered("未直接 @ 且群未列入 full_groups")
     user = author.get("member_openid" if group else "user_openid") or author.get("id")
     msg_id, content = data.get("id"), data.get("content", "")
@@ -288,6 +289,7 @@ def decode(
     if re.fullmatch(r"[\s\u200b\ufeff]+", text):
         text = ""
     bare = not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx"))
+    unsupported = False
     if bare:
         # GROUP_AT itself is the address. QQ strips the leading mention, so
         # neither an echo in mentions nor a redundant text field is required.
@@ -299,11 +301,24 @@ def decode(
             or data.get("msg_elements")
             or data.get("ark_data")
         ):
-            return filtered("空消息或不支持的内容")
-        text = "[仅 @ 了你]"
+            if not record_all or not (
+                data.get("attachments")
+                or data.get("msg_elements")
+                or data.get("ark_data")
+                or (typ is not None and str(typ) != "0")
+            ):
+                return filtered("空消息或不支持的内容")
+            unsupported = True
+            text = "[未解析的消息]"
+        else:
+            text = "[仅 @ 了你]"
     label = "私聊"
     if group:
-        label = "群聊 纯 @" if bare else ("群聊 直接 @" if addressed else "群聊 普通发言")
+        label = (
+            "群聊 纯 @"
+            if bare and not unsupported
+            else ("群聊 直接 @" if addressed else "群聊 普通发言")
+        )
     log.info("收到消息 %s %s %s", log_id, kind, label)
     log.debug(
         "消息结构 %s 图片=%d 文件=%d 引用=%s",
@@ -334,7 +349,8 @@ def decode(
         index=refs.get("msg_idx", ""),
         ref=refs.get("ref_msg_idx", ""),
         ambient=not addressed,
-        bare_mention=bare,
+        bare_mention=bare and not unsupported,
+        record_only="unsupported" if unsupported else "ambient" if archive_only else "",
         log_id=log_id,
         files=files,
         names=tuple(
