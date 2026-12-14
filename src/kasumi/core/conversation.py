@@ -1,6 +1,7 @@
 """Keep identity and visibility decisions independent of both network clients."""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -82,6 +83,9 @@ class Attachment:
     size: int = field(default=0, compare=False)
 
 
+type ImageRetrySource = Callable[[str], Attachment | None]
+
+
 @dataclass(frozen=True)
 class Receipt:
     """The delivered bubble has its own identity, independent of the triggering message."""
@@ -140,7 +144,13 @@ class Channel(Protocol):
     async def push(self, peer: Peer, text: str) -> str | None: ...
     async def typing(self, message: Message, seconds: int) -> None: ...
     async def send(self, message: Message, parts: list[Bubble]) -> list[Receipt] | None: ...
-    async def load_images(self, urls: tuple[str, ...], *, log_id: str = "-") -> tuple[str, ...]: ...
+    async def load_images(
+        self,
+        urls: tuple[str, ...],
+        *,
+        log_id: str = "-",
+        retry_source: ImageRetrySource | None = None,
+    ) -> tuple[str, ...]: ...
     async def load_pdf(self, url: str) -> str | None: ...
     async def load_voice(self, url: str) -> bytes | None: ...
     async def load_attachment(self, file: Attachment) -> str | None: ...

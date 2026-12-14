@@ -128,6 +128,7 @@ def merge(first: Message, last: Message) -> Message:
         attachment_present=first.attachment_present or last.attachment_present,
         pdf=last.pdf or first.pdf,
         images=tuple(dict.fromkeys(first.images + last.images)),
+        assets=tuple(dict.fromkeys(first.assets + last.assets))[:12],
         files=tuple(dict.fromkeys(first.files + last.files)),
         names=tuple(dict.fromkeys(first.names + last.names)),
         handoff=last.handoff or first.handoff,

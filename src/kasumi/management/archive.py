@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from kasumi.config import Access, HistoryOptions, Management
 from kasumi.core.commands import parse
-from kasumi.core.conversation import Message, Peer, Receipt
+from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.groups import plain
 from kasumi.management.history_assets import descriptions, digest, inventory, read_asset
 from kasumi.management.history_query import Query, positive, radius
@@ -37,6 +37,11 @@ class Archive:
         self.history, self.access = history or HistoryOptions(), access or Access()
         self.portraits = Portraits(db, self.history, self.access, bot)
         self.media: OrderedDict[int, tuple[float, Message]] = OrderedDict()
+        # Only alternative download addresses for already supplied image attachments.
+        # These entries never grant history search, /a read, or access by filename.
+        self._photos: OrderedDict[tuple[str, str, int], tuple[float, Peer, Attachment]] = (
+            OrderedDict()
+        )
         db.executescript("""
             CREATE TABLE IF NOT EXISTS qq_history(
                 n INTEGER PRIMARY KEY AUTOINCREMENT,bot TEXT,room TEXT,
@@ -114,6 +119,43 @@ class Archive:
             len(self.media) > 256 or next(iter(self.media.values()))[0] <= time.monotonic()
         ):
             self.media.popitem(last=False)
+        while self._photos and (
+            len(self._photos) > 256 or next(iter(self._photos.values()))[0] <= time.monotonic()
+        ):
+            self._photos.popitem(last=False)
+
+    def remember_images(self, msg: Message, seconds: int):
+        if not msg.attachment_present or msg.ref or msg.quote or not msg.images:
+            return
+        for asset in msg.assets:
+            if (
+                asset.kind == "image"
+                and asset.url in msg.images
+                and asset.size > 0
+                and re.fullmatch(r"[a-f0-9]{32}\.(?:png|jpe?g|webp)", asset.name, re.I)
+            ):
+                key = (room(msg.peer), asset.name.lower(), asset.size)
+                self._photos[key] = time.monotonic() + min(600, seconds), msg.peer, asset
+                self._photos.move_to_end(key)
+        self._expire_media()
+
+    def original_image(self, msg: Message, url: str) -> Attachment | None:
+        self._expire_media()
+        for asset in msg.assets:
+            if asset.kind != "image" or asset.url != url:
+                continue
+            item = self._photos.get((room(msg.peer), asset.name.lower(), asset.size))
+            if not item:
+                return None
+            expires, author, photo = item
+            if (
+                expires > time.monotonic()
+                and author.bot == msg.peer.bot == self.bot
+                and author.allowed(self.access)
+                and photo.url != url
+            ):
+                return photo
+        return None
 
     def _collects(self, peer: Peer) -> bool:
         return self.history.record_all and peer.bot == self.bot and peer.allowed(self.access)
@@ -249,6 +291,9 @@ class Archive:
         for num, (_, msg) in list(self.media.items()):
             if msg.peer == peer or (whole and room(msg.peer) == room(peer)):
                 del self.media[num]
+        for key, (_, author, _) in list(self._photos.items()):
+            if author == peer or (whole and room(author) == room(peer)):
+                del self._photos[key]
 
     def _by_digest(self, scope: tuple, value: bytes | None, *, by_id: bool = False) -> int:
         if not value:

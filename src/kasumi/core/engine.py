@@ -8,6 +8,7 @@ import time
 from collections import deque
 from collections.abc import Coroutine
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from kasumi.config import Settings
@@ -900,7 +901,13 @@ class Engine:
         failures = []
         if message.images and cfg.images:
             job.enter("读取图片")
-            images = await self.channel.load_images(message.images, log_id=message.log_id)
+            images = await self.channel.load_images(
+                message.images,
+                log_id=message.log_id,
+                retry_source=partial(self.admin.image_retry, message)
+                if self.admin and message.quote and not message.archive_number
+                else None,
+            )
             log.info(
                 "读取图片 %s 收到=%d 成功=%d 上限=%d",
                 message.log_id,
@@ -909,7 +916,7 @@ class Engine:
                 cfg.max_images,
             )
             if not images:
-                failures.append("没能读取图片，链接可能已过期，请直接发送较小的 PNG 或 JPEG 原图。")
+                failures.append("这次没能读取图片，可以稍后再试。")
             elif len(images) < len(message.images):
                 failures.append("部分图片未能读取或超过数量限制，只能根据实际附图回答。")
         elif message.images:

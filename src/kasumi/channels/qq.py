@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import logging
 import struct
@@ -23,7 +24,7 @@ from kasumi.channels.inline import plain_text
 from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
 from kasumi.core.bubbles import LiteralCode
-from kasumi.core.conversation import Attachment, Bubble, Message, Peer, Receipt
+from kasumi.core.conversation import Attachment, Bubble, ImageRetrySource, Message, Peer, Receipt
 from kasumi.core.live import StreamUnavailable
 from kasumi.core.local_images import LocalImage
 
@@ -511,11 +512,26 @@ class QQClient(AbstractAsyncContextManager):
             log.warning("QQ 附件读取失败 原因=%s", error)
             return None
 
-    async def _load_image(self, url: str, log_id: str, index: int) -> str | None:
+    async def _load_image(
+        self, url: str, log_id: str, index: int, retry_source: ImageRetrySource | None
+    ) -> str | None:
         for attempt in (1, 2):
+            original = retry_source(url) if attempt > 1 and retry_source else None
             start = time.monotonic()
             try:
-                data = await self._read_media(url, self.config.max_image_bytes, image=True)
+                data = await self._read_media(
+                    original.url if original else url, self.config.max_image_bytes, image=True
+                )
+                if original:
+                    # Filename hints are insufficient. Check actual bytes and ensure the
+                    # source hasn't expired or been cleared during the second download.
+                    if (
+                        len(data) != original.size
+                        or hashlib.md5(data, usedforsecurity=False).hexdigest()
+                        != original.name.partition(".")[0].lower()
+                        or retry_source(url) != original
+                    ):
+                        raise _MediaError("同群原图校验失败")
                 if not (mime := _image_type(data)):
                     raise _MediaError("格式不支持")
             except _MediaError as error:
@@ -534,16 +550,28 @@ class QQClient(AbstractAsyncContextManager):
                 await asyncio.sleep(0.2)
                 continue
             if attempt > 1:
-                log.info("图片下载恢复 %s 序号=%d 尝试=%d", log_id, index, attempt)
+                log.info(
+                    "图片下载恢复 %s 序号=%d 尝试=%d 来源=%s",
+                    log_id,
+                    index,
+                    attempt,
+                    "同群原图" if original else "当前附件",
+                )
             return f"data:image/{mime};base64,{base64.b64encode(data).decode()}"
         return None
 
-    async def load_images(self, urls: tuple[str, ...], *, log_id: str = "-") -> tuple[str, ...]:
+    async def load_images(
+        self,
+        urls: tuple[str, ...],
+        *,
+        log_id: str = "-",
+        retry_source: ImageRetrySource | None = None,
+    ) -> tuple[str, ...]:
         if not self.config.images:
             return ()
         images = await asyncio.gather(
             *(
-                self._load_image(url, log_id, index)
+                self._load_image(url, log_id, index, retry_source)
                 for index, url in enumerate(urls[: self.config.max_images], start=1)
             )
         )

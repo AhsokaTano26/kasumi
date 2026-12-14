@@ -2,20 +2,27 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
+import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from test_engine import ControlledModel, LocalChat
+from test_full_history import ambient
+from test_management import server
 from test_runtime import response
 
 from kasumi.channels.gateway import Gateway
 from kasumi.channels.qq import QQClient, decode
-from kasumi.config import QQ, Chat, OpenAI, Settings
+from kasumi.config import QQ, Chat, HistoryOptions, Management, OpenAI, Settings
+from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
+from kasumi.management import archive
 from kasumi.runtime.openai import Runtime
 
 JPG = "https://multimedia.nt.qq.com.cn/download?appid=1&rkey=private-jpg"
@@ -214,6 +221,126 @@ async def test_cancelled_media_read_never_retries():
         with pytest.raises(asyncio.CancelledError):
             await task
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "recover",
+        "merged",
+        "foreign",
+        "disabled",
+        "cleared",
+        "cleared-during-retry",
+        "expired",
+        "ignored",
+        "different-size",
+        "generic-name",
+        "different-content",
+        "forbidden",
+    ],
+)
+async def test_quoted_photo_retry_requires_the_same_recent_group_image(
+    case, tmp_path, caplog, monkeypatch
+):
+    """QQ may issue a different parent index and download URL when quoting a PNG."""
+    caplog.set_level(logging.INFO, logger="kasumi")
+    now = [1000]
+    monkeypatch.setattr(archive, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time))
+    photo = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    name = hashlib.md5(photo, usedforsecurity=False).hexdigest() + ".png"
+    if case == "generic-name":
+        name = "screenshot.png"
+    source_url = "https://multimedia.nt.qq.com.cn/download?rkey=private-original"
+    original = {
+        "content_type": "image/png",
+        "url": source_url,
+        "filename": name,
+        "size": len(photo),
+    }
+    quoted = {**original, "url": PNG, "size": len(photo) + int(case == "different-size")}
+    reads = []
+
+    async def endpoint(req):
+        assert not req.headers.get("authorization") and not req.headers.get("x-union-appid")
+        reads.append(str(req.url))
+        if str(req.url) == PNG:
+            if case == "forbidden":
+                return httpx.Response(403)
+            raise httpx.ConnectTimeout("private-network", request=req)
+        assert str(req.url) == source_url
+        if case == "cleared-during-retry":
+            admin.clear(Peer("123", "bob", "room"))
+        payload = photo[:-1] + b"!" if case == "different-content" else photo
+        return httpx.Response(200, content=payload)
+
+    async with server(
+        tmp_path, Management(), endpoint, history=HistoryOptions(record_all=True)
+    ) as (_, _, app, gateway, admin):
+        app.config.qq.full_groups = ["g1", "room"]
+        app.config.chat.group_context = {"g1": 12, "room": 12}
+        first = ambient(
+            "",
+            "first",
+            user="bob",
+            attachments=[original],
+            message_scene={"ext": ["msg_idx=original-index"]},
+        )
+        if case != "foreign":
+            first["d"]["group_openid"] = "room"
+        gateway._dispatch(first)
+        assert not reads and not app.model.prompts and not admin.archive.media
+        if case == "disabled":
+            app.config.chat.group_context.clear()
+        elif case == "ignored":
+            app.config.access.ignored_users = ["bob"]
+        elif case == "cleared":
+            admin.clear(Peer("123", "bob", "room"))
+        elif case == "expired":
+            now[0] += 601
+        elif case == "merged":
+            app.config.chat.debounce_ms = 40
+
+        frame = quote("", msg_idx="changed-index", attachments=[quoted])
+        gateway._dispatch(frame)
+        if case == "merged":
+            gateway._dispatch(
+                {
+                    **frame,
+                    "d": {
+                        **frame["d"],
+                        "id": "caption",
+                        "message_type": 0,
+                        "content": "补充说明",
+                        "msg_elements": [],
+                    },
+                }
+            )
+        await app.drain()
+        [prompt] = app.model.prompts
+        if case in {"recover", "merged", "different-content", "cleared-during-retry"}:
+            assert reads == [PNG, source_url]
+        elif case == "forbidden":
+            assert reads == [PNG]
+        else:
+            assert reads == [PNG, PNG]
+        if case in {"recover", "merged"}:
+            [image] = prompt.images
+            assert base64.b64decode(image.split(",")[1]) == photo
+            assert "没能读取图片" not in prompt.text and "原图" not in prompt.instructions
+            assert "同群原图" in caplog.text
+        else:
+            assert not prompt.images
+            # An absent attachment and a failed download require different advice.
+            assert "没能读取图片" in prompt.text and "链接可能已过期" not in prompt.text
+            assert "直接发送原图" not in prompt.instructions
+        if case == "different-content":
+            assert "原图校验失败" in caplog.text
+        saved = str(list(app.store.db.execute("SELECT body FROM qq_history")))
+        for secret in ("private-", "rkey", "data:image"):
+            assert secret not in saved + prompt.text + prompt.context + caplog.text
 
 
 async def test_attachment_without_data_or_index_only_does_not_guess_or_fetch_original(tmp_path):

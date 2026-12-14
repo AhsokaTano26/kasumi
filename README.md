@@ -446,6 +446,7 @@ web_search_terminal = false
 - 默认接收 QQ 图片，使用配置中允许的 HTTPS 主机下载 PNG、JPEG、WebP，每轮最多 3 张、单张最多 4 MB。可设 `[qq].images = false`。引用与嵌套转发里的文字只作为聊天上下文。
 - 图片下载每次最多 12 秒。连接或读取超时、连接中断以及 HTTP 408、500、502、503、504 时，仅对失败的图片再试一次。超出大小限制、未知格式、权限拒绝和重定向直接停止。日志按消息编号和图片序号显示原因、尝试次数和耗时，不打印临时地址。看到「图片下载恢复」后，可在同一编号的「模型输入」核对实际附图数量。
 - 引用图片时，Kasumi 读取 QQ 随事件提供的图片附件，也能识别引用或转发节点里单独成行的「[附件1] 类型:图片 … URL:…」记录。后一种只接受 QQ 多媒体下载地址，普通文字里的链接不会触发看图。读取时沿用图片主机、大小和张数限制，临时地址不会写入模型对话历史。日志中的「读取图片」会显示收到和成功读取的张数。只有引用编号、没有可用地址或链接过期时，请将原图直接发给机器人。
+- 同时列入 `full_groups` 和 `group_context` 的群可在重试时使用同群原图地址。Kasumi 只在内存中暂存最近直接发来的图片地址，最多 256 条，有效期取 10 分钟和群上下文有效期的较短者。普通发言不会触发预下载。当前引用必须带有 QQ 结构化图片附件，且 32 位十六进制文件名、扩展名和文件大小都匹配。重试后再次核对权限、文件大小和内容摘要，校验通过才交给模型。没有匹配时重试当前链接。该机制不会开放历史查询，也不会把临时地址写入数据库。
 - `[qq]` 里的 `pdf`、`documents`、`motion` 独立控制 PDF、其他文档和动图视频。三者默认 `"off"`，`"owner"` 只允许主人私聊，`"all"` 允许全部获准聊天。先检查权限，再从 `image_hosts` 中的 HTTPS 主机下载，不跟随重定向。
 - 语音优先使用 [QQ 事件里的转写参考文字](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)。缺少参考文字时，可设置 `[qq].voice = "owner"` 和 `[openai].transcription_model = "gpt-transcribe"`，或用 `OPENAI_TRANSCRIPTION_MODEL` 指定模型。`voice` 同样支持 `"off"`（默认）和 `"all"`。每轮只处理一条直接发送的 WAV，限 120 秒，`max_voice_bytes` 默认 4 MB。[OpenAI 转写](https://developers.openai.com/api/docs/guides/speech-to-text)会额外上传音频并计费，转写文本只作为本轮资料，和文档共用字符预算。启用前请告知用户。语音内容不能触发管理命令。
 - 每条消息读取首份直接附带的 PDF，默认最多 4 MB。`pdf_mode = "model"` 使用 [OpenAI 文件输入](https://developers.openai.com/api/docs/guides/file-inputs)，发送原件，页数多时可能消耗较多输入额度。`pdf_mode = "text"` 仅发送本地提取的前 40 页文字，不做 OCR。加密或没有可读文字的文档会提示读取失败。

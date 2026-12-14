@@ -9,7 +9,7 @@ import httpx
 
 from kasumi.channels.qq import PushDenied, QQClient, QQError
 from kasumi.config import Settings
-from kasumi.core.conversation import Message, Peer, Receipt
+from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.sessions import Store
 from kasumi.management.archive import Archive
 from kasumi.management.directory import Members, number, query
@@ -227,7 +227,23 @@ class Console:
             )
         )
 
+    def _image_context(self, peer: Peer) -> bool:
+        return (
+            peer.bot == self.bot
+            and self.cfg.qq.images
+            and peer.allowed(self.cfg.access)
+            and peer.group in self.cfg.qq.full_groups
+            and peer.group in self.cfg.chat.group_context
+        )
+
+    def image_retry(self, msg: Message, url: str) -> Attachment | None:
+        if msg.quote and not msg.archive_number and self._image_context(msg.peer):
+            return self.archive.original_image(msg, url)
+        return None
+
     def observe(self, msg: Message, is_command: bool):
+        if not is_command and self._image_context(msg.peer):
+            self.archive.remember_images(msg, self.cfg.chat.group_context_seconds)
         if not self.opts.enabled or msg.peer.bot != self.bot:
             return
         self.cleanup()

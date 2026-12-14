@@ -2,7 +2,7 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from kasumi.core.conversation import Attachment, Bubble, Message, Peer
+from kasumi.core.conversation import Attachment, Bubble, ImageRetrySource, Message, Peer
 from kasumi.core.engine import Engine
 
 
@@ -19,7 +19,13 @@ class Terminal:
         for part in parts:
             print(f"[表情 {part.stem}]" if isinstance(part, Path) else part, flush=True)
 
-    async def load_images(self, urls: tuple[str, ...], *, log_id: str = "-") -> tuple[str, ...]:
+    async def load_images(
+        self,
+        urls: tuple[str, ...],
+        *,
+        log_id: str = "-",
+        retry_source: ImageRetrySource | None = None,
+    ) -> tuple[str, ...]:
         return ()
 
     async def load_pdf(self, url: str) -> str | None:
