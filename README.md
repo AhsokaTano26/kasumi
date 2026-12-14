@@ -230,6 +230,14 @@ audio_ids = []
 
 断句尽量保留括号和网址，超过单条长度的网址会用提示替代。回复额度不足时会合并段落，优先保留文字，超出剩余额度的部分给出截断提示。
 
+### QQ 原生 Markdown
+
+默认开启 `[qq].markdown = true`。[单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)和[群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)的聊天回复使用 QQ 的[自定义 Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)，发送 `msg_type = 2` 和 `markdown.content`，不需要填写模板 ID。闲聊保持自然，讲解时才按需使用加粗、标题、列表、引用和普通 HTTP(S) 链接。可在当前生效的配置中把 `markdown` 设为 `false` 恢复纯文本。
+
+带围栏的代码示例用纯文本发送，避免运算符被当成排版。模型输出不会直接生成 QQ 提及、客户端操作或外链图片。表情和本地图片仍走原有上传流程。命令提示、管理结果、进度和主动推送保留纯文字，`/a last` 按当前设置重新排版上次的回答。
+
+平台明确拒绝 Markdown 格式或权限时，只给对应气泡补发一次纯文本，沿用原消息 ID、序号和引用。遇到内容审核、限流、超时或送达情况不明时不自动补发。
+
 ### 群聊上下文和引用
 
 默认只响应群 @，不同成员独立持有会话。收到[群 @ 事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html)后，如果只 @ 了香澄，等消息合并窗口结束就会在本地应一声，不调用模型。窗口内又收到同一成员的问题时，只回答问题。没有收到事件、触发限流或只有无法读取的附件时不会自动问候。
@@ -323,7 +331,7 @@ groups = false
 
 - `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。
 - 对等待较久的模型，可按准确名称设置 `stream_idle_by_model = { "gpt-5.4" = 50 }`。第一次、第二次续读分别允许初始空闲时长的 2 倍、4 倍。显式设置的工具空闲上限保持不变。整轮超时始终优先。
-- 打开 `[qq].stream_private = true` 后，支持[流式单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_stream_messages.post.html)的应用可以在模型回答完成前显示首个气泡的纯文字。短答、群聊、含媒体的输入、自动引用、带工具或联网搜索的请求仍走普通回复。首次发送前遇到可能改变显示结果的控制标记会等待完整正文。已显示的文字无法收回，取消或断流时会尝试结束该条消息，未完成的内容不写入对话历史。仅首片明确返回 HTTP 403 或 404 时退回普通回复，送达不明时不重发。后续气泡沿用普通发送额度。
+- 打开 `[qq].stream_private = true` 后，支持[流式单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_stream_messages.post.html)的应用可以在模型回答完成前显示首个气泡，`content_type` 随 `[qq].markdown` 选择 `markdown` 或 `text`。短答、群聊、含媒体的输入、自动引用、带工具或联网搜索的请求仍走普通回复。首次发送前遇到可能改变显示结果的控制标记会等待完整正文。首片明确拒绝 Markdown，或流式接口返回没有业务错误码的 HTTP 403、404 时，退回一次普通文本回复。已有分片送达或送达情况不明时不重发，取消或断流时会尝试结束该条消息。未完成的内容不写入对话历史，后续气泡沿用普通发送额度。
 - `retry_transient` 默认 0，可设 1 或 2，仅在连接建立失败、早期 HTTP 5xx 或明确的临时限流时重试当前请求。已收到流式内容、额度耗尽或已执行的工具不会触发整轮重跑。
 - `resume_attempts` 默认 0。若模型和服务支持 [Responses 后台模式](https://developers.openai.com/api/docs/guides/background)，可在 `protocol = "responses"` 且 `stream = true` 时设为 1 或 2。断流后只按本轮响应 ID 和事件序号续读，收到取消指令或达到总超时时尝试停止后台响应。进程退出后不保留续读位置。Chat Completions 不支持此选项。
 

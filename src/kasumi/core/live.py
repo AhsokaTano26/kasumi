@@ -46,6 +46,7 @@ class LiveReply:
         active: Callable[[], bool],
     ):
         self.chat, self.job, self.message, self.style = cfg.chat, job, message, style
+        self.markdown = message.markdown
         self.active = active
         self.open: Callable[[Message], Writer] | None = getattr(channel, "open_stream", None)
         self.writer: Writer | None = None
@@ -67,7 +68,7 @@ class LiveReply:
             return
         size = self.chat.bubble_chars
         self.raw = (self.raw + delta).lstrip()[:size]
-        if _UNSTABLE.search(self.raw):
+        if _UNSTABLE.search(self.raw) or (self.markdown and re.search(r"[!&~_]", self.raw)):
             self.blocked = True
             return
         if len(self.raw) == size:
@@ -97,6 +98,7 @@ class LiveReply:
             self.writer = None
             self.job.live = False
             self.blocked = True
+            self.markdown = False
         except Exception as error:
             log.warning("流式分片未确认 %s", type(error).__name__)
             self.job.delivering = True

@@ -31,6 +31,7 @@ flowchart LR
 
 - [网关](../src/kasumi/channels/gateway.py)获取 WSS 地址并处理 Hello、Identify、心跳和重连。默认订阅 `GROUP_AND_C2C_EVENT`，只有显式启用入群审核的应用才另订阅 `GROUP_MEMBER_EVENT`。断线时优先以原会话和序号 Resume，登录态失效后重新 Identify。进程重启重新登录。
 - [消息解码](../src/kasumi/channels/elements.py)读取事件正文、成员、引用、分享卡片和附件，只提取允许的消息索引。聊天命令只从本条正文解析。平台参考转写、引用、文档及模型输出不能执行管理命令。
+- `GROUP_AT_MESSAGE_CREATE` 已经表明收件人。没有正文、附件、卡片或引用时，解码器为纯 @ 设置独立标志。通过准入、去重、限流和消息合并后仍为纯 @ 才本地应答，不打断推理。全量事件仍需明确提及本机器人。
 - [调度器](../src/kasumi/core/engine.py)按 AppID、群或私聊和成员隔离状态。先判断准入，再按消息 ID 和可用的消息索引去重。去重记录保留约一天。模型、下载、QQ 发送和管理请求均不在 WebSocket 读循环里等待。
 - [群上下文](../src/kasumi/core/groups.py)仅在 `group_context` 列出的群中保存有时限的公开发言。处理普通发言还需 `full_groups` 和平台授权。无 @ 的命令不执行。可识别的引用回复能唤起机器人，连续引用会降温。群缓存和私聊引用缓存都只在内存中。
 - [管理端](../src/kasumi/management/__init__.py)只在 QQ 入口创建，默认关闭。主人权限限定在私聊。群管理、主动发送、审核、历史归档分别检查允许范围。模型没有审批、撤回或主动发送权限。
@@ -57,12 +58,13 @@ flowchart LR
 
 ## 推理和发送
 
-1. [人格](../src/kasumi/core/conversation.py)按身份和场景加载。[记忆检索](../src/kasumi/core/memory.py)在可见目录和私聊笔记中取限长片段。旧问答使用本地摘录。前后台共用检索策略，独立任务不会消费留给主线的消息。
+1. [人格](../src/kasumi/core/conversation.py)按身份和场景加载。主人身份根据发送者 OpenID 和本机名单匹配，群内仍使用公开人格。主人权限由 `Peer.owner` 单独判断。[记忆检索](../src/kasumi/core/memory.py)在可见目录和私聊笔记中取限长片段。旧问答使用本地摘录。前后台共用检索策略，独立任务不会消费留给主线的消息。
 2. [QQ 适配器](../src/kasumi/channels/qq.py)从允许的 HTTPS 地址限量下载。[提取进程](../src/kasumi/core/attachments.py)在临时目录处理动图、视频和文档。转写 WAV 需单独开启。附件摘录和分支背景以独立的用户内容提交，回答可能引用这些资料。
 3. [模型适配器](../src/kasumi/runtime/openai.py)使用 Responses 或 Chat Completions 并设置 `store=false`。会话依赖本地记录。[流式读取](../src/kasumi/runtime/streams.py)可按阶段调整空闲上限。早期连接失败、5xx 和明确的临时限流可有限重试。可选的 Responses 后台模式在服务端临时保留响应，断流只续读本次创建的响应和游标。已执行的工具不重放。
 4. [私聊流式输出](../src/kasumi/core/live.py)默认关闭。只逐步交付首个气泡可确定的正文，后续分片沿用被动序号并串联上一次 QQ 回执。流中断、用户停止、接管静默和回执不明分别处理。只有完整回答会进入会话。
 5. [工具注册](../src/kasumi/tools/__init__.py)按本轮身份、配置和问题构建可见函数。[工具循环](../src/kasumi/runtime/calls.py)限制次数、轮次和重复调用 ID。外部内容仅作参考。仓库只读本地 Git 提交，可选的[快进同步](../src/kasumi/tools/repo_sync.py)按专用副本加锁。网页与音频只处理已授权的目标。
 6. [气泡](../src/kasumi/core/bubbles.py)按个人偏好、文字长度与剩余条数分段。[私聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)最多使用 4 个序号，[群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)最多 5 个。输入状态和定时提示先预留序号再发送，超时也不会重复使用，最后至少留下一个序号。明确的凭证失效才会刷新并重试一次。
+7. 只有聊天回复使用 [QQ Markdown](../src/kasumi/channels/markdown.py)。普通发送走 `markdown.content`，流式接口使用 `content_type = "markdown"`。Markdown 被明确拒绝时使用同一被动序号改发一次普通文字，已开始的流不会重放。主动发送、管理命令和进度通知不使用 Markdown。
 
 ## 持久任务和运维
 

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
-from kasumi.core.bubbles import clean_reply
+from kasumi.core.bubbles import clean_reply, has_code
 from kasumi.core.commands import HELP, Command, parse
 from kasumi.core.conversation import (
     Attachment,
@@ -175,7 +175,11 @@ class Engine:
 
     async def _send_text(self, message: Message, text: str) -> None:
         # Operational replies are plain text, never interpreted as model markup.
-        await self.channel.send(message, [text])
+        await self.channel.send(replace(message, markdown=False), [text])
+
+    def _chat_reply(self, message: Message, text: str = "") -> Message:
+        rich = self.config.qq.markdown and message.peer.bot != "terminal" and not has_code(text)
+        return replace(message, markdown=rich)
 
     def _style(self, peer: Peer) -> str:
         opts = self.config.chat
@@ -184,6 +188,7 @@ class Engine:
         )
 
     async def _repeat(self, message: Message, answer: str) -> None:
+        message = self._chat_reply(message, answer)
         context = await asyncio.to_thread(
             persona, self.config.home, message.peer, self.config.access
         )
@@ -193,6 +198,7 @@ class Engine:
             self.config.chat,
             group=bool(message.peer.group),
             style=self._style(message.peer),
+            markdown=message.markdown,
         )
         await self.channel.send(
             replace(message, pause_ms=self.config.chat.bubble_delay_ms),
@@ -505,7 +511,7 @@ class Engine:
 
     async def _acknowledge(self, message: Message) -> None:
         text = random.choice(("嗯嗯，我在！", "诶，叫我吗？", "来啦～", "听见啦！"))
-        receipts = await self.channel.send(message, [text])
+        receipts = await self.channel.send(self._chat_reply(message), [text])
         self._record_reply(message, text, receipts[0] if receipts else Receipt())
 
     def _record_reply(self, message: Message, body: str, receipt: Receipt) -> None:
@@ -701,6 +707,7 @@ class Engine:
                 return
 
     async def _turn(self, job: Job, message: Message) -> str:
+        message = self._chat_reply(message)
         live = LiveReply(
             self.config,
             self.channel,
@@ -744,7 +751,8 @@ class Engine:
             await live.abort("已转入后台")
             deliver = False
         job.enter("发送回复" if deliver else "保存回答")
-        answer = clean_reply(answer)
+        answer = clean_reply(answer, markdown=live.markdown or has_code(answer))
+        rich = live.markdown and not has_code(answer)
         reference = None
         if message.reference == "" or "[noquote]" in answer:
             reference = ""
@@ -763,6 +771,7 @@ class Engine:
             style=self._style(job.peer),
             images=folders(self.config, job.peer),
             prefix=live.prefix,
+            markdown=rich,
         )
         answer = IMAGE_MARKER.sub("[图片]", answer)
         if deliver and (parts or job.live):
@@ -777,6 +786,7 @@ class Engine:
                         seq=1 + job.used + len(receipts),
                         pause_ms=self.config.chat.bubble_delay_ms,
                         reference="" if job.live else reference,
+                        markdown=rich,
                     ),
                     parts[len(receipts) :],
                 )
@@ -929,7 +939,9 @@ class Engine:
             instructions = (
                 context.instructions
                 + "\n"
-                + reply_guide(group=bool(peer.group), style=self._style(peer))
+                + reply_guide(
+                    group=bool(peer.group), style=self._style(peer), markdown=message.markdown
+                )
             )
             if roots := folders(self.config, peer):
                 instructions += (

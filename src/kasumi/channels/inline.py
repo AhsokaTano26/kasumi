@@ -68,5 +68,6 @@ def render(text: str, names: dict[str, str], *, nested: bool = False) -> str:
 
 
 def plain_text(text: str) -> str:
-    # A quoted user string or model output must not trigger an administrative broadcast.
-    return re.sub(r"(?i)<\s*qqbot-at-everyone\b[^>]*>", "@全体成员", text)
+    # A quoted user string or model output must not trigger a QQ mention.
+    text = re.sub(r"(?i)<\s*(?:qqbot-at-everyone\b[^>]*|@all)>", "@全体成员", text)
+    return re.sub(r"(?i)<\s*(?:qqbot-at-user\b[^>]*|@!?[a-z0-9_-]+)>", "@群友", text)

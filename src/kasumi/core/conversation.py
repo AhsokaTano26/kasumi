@@ -103,6 +103,7 @@ class Message:
     assets: tuple[Attachment, ...] = ()
     archive_number: int = 0
     bare_mention: bool = False
+    markdown: bool = False  # Outbound chat replies only. Commands and notices are literal.
 
     @property
     def has_media(self) -> bool:
@@ -151,14 +152,21 @@ def _relationship(peer: Peer, access: Access) -> str:
     return "当前是普通私聊，不称对方为主人，也不向对方透露主人的信息。"
 
 
-def reply_guide(*, group: bool, style: str) -> str:
+def reply_guide(*, group: bool, style: str, markdown: bool) -> str:
     target = 24 if style == "short" else 40 if group else 60
     rhythm = "尽量一句话说完" if group or style == "short" else "一两句就好"
+    layout = (
+        "发送 QQ Markdown 正文。闲聊直接说话，不给每句话套格式。"
+        "有重点可用 **加粗**，步骤可用短列表，引用用 >，长回答按需用一二级标题，段落间留空行。"
+        "不输出 JSON、表格、HTML、图片语法、按钮、提及标签或客户端指令，链接只用可信的 HTTP(S) 地址。"
+        if markdown
+        else "用适合即时通讯的纯文本。"
+    )
     return (
         f"日常闲聊{rhythm}，通常在 {target} 字以内。招呼简短接一句，能说完就收住。"
         "不要复述问题、用客服套话或每次都以反问结尾。"
         "对方要求详细、创作或需要步骤、代码时，按需要展开，保留关键细节和完整示例。"
-        "用适合即时通讯的纯文本。确需分开发送时用 [[split]]，最多三条。"
+        f"{layout}确需分开发送时用 [[split]]，最多三条。"
         "确实无需回应时只输出 [[noreply]]。"
     )
 

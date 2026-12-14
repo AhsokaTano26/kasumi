@@ -38,6 +38,7 @@ class QQ(Options):
     typing_seconds: int = Field(0, ge=0, le=60)
     full_groups: list[OpenID] = []
     quote_replies: bool = False
+    markdown: bool = True
     stream_private: bool = False
     pdf: Literal["off", "owner", "all"] = "off"
     pdf_mode: Literal["model", "text"] = "model"

@@ -52,7 +52,9 @@ async def server(tmp_path, management=None, endpoint=None):
             app.submit(msg)
             await app.drain()
             return "\n".join(
-                data["content"] for _, _, data in calls if data and data.get("msg_id") == msg.id
+                data.get("markdown", data)["content"]
+                for _, _, data in calls
+                if data and data.get("msg_id") == msg.id
             )
 
         try:

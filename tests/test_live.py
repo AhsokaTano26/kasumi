@@ -23,10 +23,10 @@ TAIL = "最后由主唱发出结束提示。"
 
 
 @asynccontextmanager
-async def live(tmp_path, protocol="responses", *, reply=None, stream=True):
+async def live(tmp_path, protocol="responses", *, reply=None, stream=True, markdown=False):
     cfg = Settings(
         home=tmp_path,
-        qq=QQ(app_id="123", secret="dummy", stream_private=stream),
+        qq=QQ(app_id="123", secret="dummy", stream_private=stream, markdown=markdown),
         openai=OpenAI(api_key="dummy", protocol=protocol, stream=True),
         chat=Chat(debounce_ms=0, bubble_delay_ms=0, progress_seconds=0, bubble_style="plain"),
         access=Access(owners=["alice"]),
@@ -118,6 +118,40 @@ async def live(tmp_path, protocol="responses", *, reply=None, stream=True):
 
 def history(app):
     return app.store.history(ALICE.key, app.store.active(ALICE.key))
+
+
+async def test_markdown_stream_keeps_one_format_and_neutralizes_late_qq_actions(tmp_path):
+    async with live(tmp_path, markdown=True) as (app, requests, sent, paused, proceed, control):
+        control["tail"] = "**结束！** <qqbot-at-everyone /> [按钮](mqqapi://test)"
+        app.submit(Message(ALICE, "q", "排练"))
+        await paused.wait()
+        assert sent.is_set()
+        proceed.set()
+        await app.drain()
+        assert [b["content_type"] for _, b in requests] == ["markdown", "markdown"]
+        body = "".join(b["content_raw"] for _, b in requests)
+        assert body.startswith(LEAD) and "结束！" in body
+        assert "<qqbot-" not in body and "](mqqapi:" not in body
+
+
+async def test_first_markdown_stream_permission_rejection_falls_back_to_one_plain_reply(tmp_path):
+    async def reject(req, data):
+        return httpx.Response(400, json={"code": 50056})
+
+    async with live(tmp_path, markdown=True, reply=reject) as (
+        app,
+        requests,
+        sent,
+        paused,
+        proceed,
+        control,
+    ):
+        proceed.set()
+        app.submit(Message(ALICE, "q", "排练"))
+        await app.drain()
+        assert len(requests) == 2 and requests[0][1]["content_type"] == "markdown"
+        assert requests[1][1]["msg_type"] == 0 and requests[1][1]["content"] == LEAD + TAIL
+        assert len(history(app)) == 1
 
 
 @pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
@@ -334,3 +368,25 @@ async def test_live_packet_rate_is_shared_between_chats_and_stays_bounded():
             )
         )
         assert monotonic() - start >= 0.98
+
+
+@pytest.mark.parametrize("index", [0, 1])
+async def test_stream_rejection_does_not_replay_moderated_or_started_content(tmp_path, index):
+    async def reject(req, data):
+        if data["index"] == index:
+            return httpx.Response(403, json={"code": 50056 if index else 40034006})
+        return httpx.Response(200, json={"id": "visible"})
+
+    async with live(tmp_path, markdown=True, reply=reject) as (
+        app,
+        requests,
+        sent,
+        paused,
+        proceed,
+        control,
+    ):
+        proceed.set()
+        app.submit(Message(ALICE, "q", "排练"))
+        await app.drain()
+        assert len(requests) == index + 1 and not history(app)
+        assert all(path.endswith("/stream_messages") for path, _ in requests)

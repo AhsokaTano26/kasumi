@@ -45,6 +45,8 @@ def platform():
                 resume = self.command == "GET"
                 text = "我是小夏" if resume else data["input"][-1]["content"]
                 answer = "好的[[split]]已记住" if text == "我是小夏" else "你好"
+                if text == "hi":
+                    answer = "**来啦！**\n\n- 调弦\n- 练节奏"
                 if text == "我是小夏" and (data.get("stream") or resume):
                     answer = LONG_REPLY + "已记住。"
                 response = {
@@ -118,8 +120,9 @@ def platform():
 
 
 @pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("markdown", [False, True])
 async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
-    platform, monkeypatch, tmp_path, live
+    platform, monkeypatch, tmp_path, live, markdown
 ):
     base, calls = platform
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
@@ -135,7 +138,7 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
             stream=live,
             resume_attempts=int(live),
         ),
-        qq=QQ(app_id="44", secret="qq-local", stream_private=live),
+        qq=QQ(app_id="44", secret="qq-local", stream_private=live, markdown=markdown),
     )
 
     async def stream(ws):
@@ -212,6 +215,7 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
             if p == "/v2/users/alice/stream_messages" and auth == "QQBot qq-from-platform"
         ]
         assert [d["input_state"] for d in frames] == [1, 10]
+        assert all(d["content_type"] == ("markdown" if markdown else "text") for d in frames)
         assert frames[1]["stream_msg_id"] == "live-ref"
         assert all(b["msg_seq"] == 1 and b["msg_id"] == "first" for b in frames)
         assert "".join(b["content_raw"] for b in frames) == LONG_REPLY + "已记住。"
@@ -219,17 +223,26 @@ async def test_qq_websocket_through_sdk_back_to_passive_qq_messages(
     group = next(p for p in prompts if p["input"][-1]["content"] == "hi")
     assert len(group["input"]) == 1 and "小夏" not in group["instructions"]
     assert all(p["store"] is False and "qq-local" not in str(p) for p in prompts)
-    messages = [
-        (path, data["msg_id"], data["msg_seq"], data["content"])
-        for path, auth, data in calls
-        if auth == "QQBot qq-from-platform" and path.endswith("/messages")
-    ]
+    assert all(("QQ Markdown" in p["instructions"]) == markdown for p in prompts)
+    messages = []
+    for path, auth, data in calls:
+        if auth != "QQBot qq-from-platform" or not path.endswith("/messages"):
+            continue
+        assert data["msg_type"] == (2 if markdown else 0)
+        assert ("content" in data) != markdown and ("markdown" in data) == markdown
+        content = data["markdown"]["content"] if markdown else data["content"]
+        messages.append((path, data["msg_id"], data["msg_seq"], content))
     ping = [m for m in messages if m[1] == "ping"]
     assert len(ping) == 1 and ping[0][:3] == ("/v2/groups/room/messages", "ping", 1)
     assert 1 <= len(ping[0][3]) <= 16 and "@" not in ping[0][3]
     messages.remove(ping[0])
     assert sorted(messages) == [
-        ("/v2/groups/room/messages", "group", 1, "你好"),
+        (
+            "/v2/groups/room/messages",
+            "group",
+            1,
+            ("**来啦！**" if markdown else "来啦！") + "\n\n- 调弦\n- 练节奏",
+        ),
         *(
             []
             if live
@@ -422,5 +435,9 @@ async def test_resume_replays_no_work_and_keeps_reviews_memory_and_job_results_s
         "follow",
         "last",
     }
-    assert any("待审成员" in body["content"] and body["msg_id"] == "pending" for body in replies)
+    assert any(body["msg_id"] == "pending" and "待审成员" in body["content"] for body in replies)
+    assert all(
+        body["msg_type"] == (2 if body["msg_id"] in {"group", "follow", "last"} else 0)
+        for body in replies
+    )
     assert not any("approval_join_request" in path for path, _, _ in calls)
