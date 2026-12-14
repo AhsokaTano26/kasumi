@@ -5,8 +5,14 @@ import pytest
 from kasumi import config
 
 
-def test_only_local_env_is_read_and_process_values_win(tmp_path, monkeypatch):
+@pytest.fixture(autouse=True)
+def isolated_config(tmp_path, monkeypatch):
+    # load(env={}) still consults the working directory and the user's default home.
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
+def test_only_local_env_is_read_and_process_values_win(tmp_path):
     home = tmp_path / "persona"
     home.mkdir()
     (tmp_path / ".env").write_text("QQ_BOT_ID=1234\nQQ_BOT_SECRET=qq-local\nOPENAI_API_KEY=local\n")
@@ -63,16 +69,14 @@ def test_reject_invalid_configuration(tmp_path, toml):
         config.load(path, env={})
 
 
-def test_explicit_missing_file_and_blank_credentials_fail_closed(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_explicit_missing_file_and_blank_credentials_fail_closed(tmp_path):
     with pytest.raises(config.ConfigError):
         config.load(Path("typo.toml"), env={})
     cfg = config.load(env={"KASUMI_HOME": str(tmp_path), "OPENAI_API_KEY": "  ", "QQ_BOT_ID": "1"})
     assert set(cfg.missing()) == {"QQ_BOT_SECRET", "OPENAI_API_KEY"}
 
 
-def test_env_rejects_legacy_webhook_setting_and_does_not_log_invalid_secret(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_env_rejects_legacy_webhook_setting_and_does_not_log_invalid_secret():
     with pytest.raises(config.ConfigError, match="QQ_USE_WEBSOCKET"):
         config.load(env={"QQ_USE_WEBSOCKET": "false"})
     with pytest.raises(config.ConfigError) as exc:
@@ -81,8 +85,7 @@ def test_env_rejects_legacy_webhook_setting_and_does_not_log_invalid_secret(tmp_
     assert "test:key" not in str(exc.value)
 
 
-def test_reject_a_mistyped_api_url_before_startup(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_reject_a_mistyped_api_url_before_startup():
     for url in [
         "https://a b.com/v1",
         "https://api.example.org/v1/responses",
@@ -92,8 +95,7 @@ def test_reject_a_mistyped_api_url_before_startup(tmp_path, monkeypatch):
             config.load(env={"OPENAI_BASE_URL": url})
 
 
-def test_separate_router_requires_both_api_settings_and_hides_keys(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_separate_router_requires_both_api_settings_and_hides_keys():
     url = "https://routing.test/v1"
     for env in (
         {"OPENAI_ROUTER_API_KEY": "router-key"},

@@ -130,10 +130,11 @@ async def test_command_sends_one_qq_image_and_falls_back_without_disclosing_name
         assert "图片" in replies[3]["content"] and "校园" not in str(replies)
 
 
-def test_toml_and_scope_changes_and_metadata_safe_static_conversion(tmp_path):
+def test_toml_and_scope_changes_and_metadata_safe_static_conversion(tmp_path, monkeypatch):
     from kasumi.config import load
     from kasumi.core.local_images import folders, select
 
+    monkeypatch.chdir(tmp_path)
     path, _ = album(tmp_path)
     cfg = tmp_path / "test.toml"
     cfg.write_text(
