@@ -62,7 +62,8 @@ summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
 
 [history]
 record_all = false # 长期保存在访问范围内实际收到的 QQ 消息，包括全量推送中的普通群发言
-profiles = false # 基于上述记录在本地更新每位发言者的独立画像，私聊和各群分开
+profiles = false # 基于上述记录在本地更新每位发言者的画像
+share_profiles = true # 开启画像后，默认跨群和私聊共享同一人的称呼、偏好和常聊话题
 
 [background]
 enabled = true # 仅主人私聊和本地终端

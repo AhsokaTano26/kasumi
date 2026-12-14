@@ -11,8 +11,8 @@ from kasumi.core.conversation import Message, Peer
 from kasumi.management.portraits import statements
 
 
-def personal():
-    return HistoryOptions(record_all=True, profiles=True)
+def personal(*, shared=True):
+    return HistoryOptions(record_all=True, profiles=True, share_profiles=shared)
 
 
 def test_portraits_require_explicit_collection():
@@ -39,7 +39,13 @@ def test_do_not_learn_quoted_hypotheses_or_requests(text):
 
 
 async def test_forget_one_source_and_limit_model_profile_without_losing_history(tmp_path):
-    async with server(tmp_path, Management(), history=personal()) as (send, _, app, gw, admin):
+    async with server(tmp_path, Management(), history=personal(shared=False)) as (
+        send,
+        _,
+        app,
+        gw,
+        admin,
+    ):
         await send("请你叫我小秋吧")
         await send("我喜欢奶茶")
         await send("我喜欢小提琴")
@@ -58,8 +64,14 @@ async def test_forget_one_source_and_limit_model_profile_without_losing_history(
         assert len(profile) < 320 and "小秋" not in profile
 
 
-async def test_people_survive_restart_and_stay_in_their_original_chat(tmp_path):
-    async with server(tmp_path, Management(), history=personal()) as (send, calls, app, gw, admin):
+async def test_disabling_sharing_keeps_portraits_in_their_original_chat_after_restart(tmp_path):
+    async with server(tmp_path, Management(), history=personal(shared=False)) as (
+        send,
+        calls,
+        app,
+        gw,
+        admin,
+    ):
         frame = ambient("叫我小夏吧！我喜欢弹吉他。")
         gw._dispatch(frame)
         gw._dispatch(frame)
@@ -73,7 +85,13 @@ async def test_people_survive_restart_and_stay_in_their_original_chat(tmp_path):
         assert "小雪" in await send("/a profile", Peer("123", "bob", "g1"))
         await send("叫我星星吧。我喜欢咖啡。", ALICE)
         await send("我偏好简短的回答", ALICE)
-    async with server(tmp_path, Management(), history=personal()) as (send, calls, app, gw, admin):
+    async with server(tmp_path, Management(), history=personal(shared=False)) as (
+        send,
+        calls,
+        app,
+        gw,
+        admin,
+    ):
         await send("今天怎么样？", GROUP)
         prompt = app.model.prompts[-1]
         assert "小夏" in prompt.context and "弹吉他" in prompt.context
@@ -144,7 +162,8 @@ async def test_profile_access_clear_memory_and_worker_share_retrieval_policy(tmp
         await send("/a bg 帮我选饮料")
         await app.workers.wait()
         job = next(p for p in app.model.prompts if p.text == "帮我选饮料")
-        assert "蓝莓" in job.context and "钢琴" not in job.context
+        assert "蓝莓" in job.context and "钢琴" in job.context
+        assert "贝斯" not in job.context
         app.config.memory.enabled = False
         await send("这是哪里？", GROUP)
         assert "钢琴" not in app.model.prompts[-1].context

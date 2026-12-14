@@ -58,10 +58,16 @@ def test_offline_check_reports_long_term_recording_and_context_separately(tmp_pa
     env = {"QQ_BOT_ID": "123", "QQ_BOT_SECRET": "secret-id", "OPENAI_API_KEY": "private-key"}
     result = cli(tmp_path, "--check", env=env)
     assert result.returncode == 0 and "长期归档" in result.stdout and "个人画像 开" in result.stdout
+    assert "跨聊天共享画像 开" in result.stdout
     assert "模型读取画像 关" in result.stdout and "Markdown 开" in result.stdout
     assert "secret-id" not in result.stdout and "private-key" not in result.stdout
     assert not (tmp_path / "state" / "state" / "kasumi.sqlite3").exists()
     assert "长期归档" not in cli(tmp_path, "--check", "chat", env=env).stdout
+    (tmp_path / "kasumi.toml").write_text(
+        "[history]\nrecord_all=true\nprofiles=true\nshare_profiles=false\n"
+    )
+    result = cli(tmp_path, "--check", env=env)
+    assert "跨聊天共享画像 关" in result.stdout and "模型读取画像 开" in result.stdout
 
 
 def test_bad_config_exits_cleanly_without_traceback(tmp_path):

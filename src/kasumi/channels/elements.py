@@ -1,5 +1,6 @@
 """Extract only documented message fields. Auxiliary text is never command input."""
 
+import hashlib
 import logging
 import re
 from collections.abc import Sequence
@@ -31,6 +32,15 @@ KINDS = {3: "卡片", 101: "并行消息", 102: "聊天记录", 103: "引用"}
 
 def _string(value: object, limit: int = 200) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _union_key(app_id: str, value: object) -> bytes | None:
+    """Only the sending author's QQ association may link different local OpenIDs."""
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", value):
+        return None
+    if value.casefold() in {"null", "undefined", "none"} or not value.strip("0"):
+        return None
+    return hashlib.sha256(f"{app_id}\0{value}".encode()).digest()
 
 
 def _timestamp(value: object) -> int | None:
@@ -342,6 +352,7 @@ def decode(
         embedded=embedded,
         assets=assets,
         username=_string(author.get("username"), 40),
+        union_key=_union_key(app_id, author.get("union_openid")) if record_all else None,
         scene=source
         if isinstance(source, str) and re.fullmatch(r"[a-zA-Z_]{1,32}", source)
         else "",

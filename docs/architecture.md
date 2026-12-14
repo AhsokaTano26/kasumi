@@ -73,11 +73,12 @@ flowchart LR
 
 1. `history.record_all` 独立于 `management.enabled`。未列在 `qq.full_groups` 中的普通群发言只进入长期记录，随后返回。聊天准入和忽略名单仍优先。默认未开启时沿用原有可选的限量归档。
 2. 收件在合并、问候过滤、频率限制和模型调用之前写入。`qq_history` 保存脱敏正文，`qq_history_refs` 保存 ID 摘要和附件说明，`qq_history_meta` 标明长期收录的类型。命令和操作回执不参加聊天搜索。发件取 QQ 确认的实际气泡内容，包括降级后的文本，流式发送只在最后一片确认后登记。
-3. [画像](../src/kasumi/management/portraits.py)与来信在同一 SQLite 事务更新。以 `Peer.key` 为主键，每人保留最新称呼和回答风格、至多 8 条兴趣自述，以及固定类别的话题计数。模型只接收本人当前范围的限长提示，不接收数据库行号。`memory.enabled = false` 会停止向模型提供画像，收录由 `history` 单独控制。清除当前人的归档会删除对应画像，清除整群归档会同步清除本群画像。
+3. [画像](../src/kasumi/management/portraits.py)与来信在同一 SQLite 事务更新。以 `Peer.key` 保存每个来源的称呼、回答风格、至多 8 条兴趣和固定类别的话题计数。旧库启动时从已有键补齐发送者索引，无需重读历史。清除当前人或全群的归档只移除相应来源，不会在其他聊天留下画像副本。
+4. `history.share_profiles` 默认为真。构建回答时按 AppID 和发言者 OpenID 找到允许使用的来源。不同 OpenID 可通过发言者的 `union_openid` 摘要关联，只有双方关联一致且来源仍准入时才共享。关联冲突时退回当前聊天。按消息时间和记录编号选择最新自述，跨来源仍限制为 8 条兴趣并合计话题。模型只接收熟悉提示和限长摘要。群内资料查询、管理查询、会话和笔记不走此合并逻辑。设 `memory.enabled = false` 停止向模型提供画像，收录由 `history` 单独控制。见[身份共享和撤销测试](../tests/test_shared_portraits.py)。
 
 ## 推理和发送
 
-1. [人格](../src/kasumi/core/conversation.py)按身份和场景加载。主人身份根据发送者 OpenID 和本机名单匹配，群内仍使用公开人格。主人权限由 `Peer.owner` 单独判断。[记忆检索](../src/kasumi/core/memory.py)在可见目录和私聊笔记中取限长片段。旧问答使用本地摘录。前后台共用检索策略，独立任务不会消费留给主线的消息。
+1. [人格](../src/kasumi/core/conversation.py)按身份和场景加载。群里可通过发送者 OpenID 或与主人私聊的已验证关联认出主人，仍使用公开人格。主人权限由 `Peer.owner` 按原始私聊身份单独判断。[记忆检索](../src/kasumi/core/memory.py)在可见目录和私聊笔记中取限长片段。旧问答使用本地摘录。前后台共用检索策略，独立任务不会消费留给主线的消息。
 2. [QQ 适配器](../src/kasumi/channels/qq.py)从允许的 HTTPS 地址限量下载。[提取进程](../src/kasumi/core/attachments.py)在临时目录处理动图、视频和文档。转写 WAV 需单独开启。附件摘录和分支背景以独立的用户内容提交，回答可能引用这些资料。
    引用和转发节点可能把图片写成带临时地址的附件行。解码时先提取完整行并替换为图片标记，再截断文字。结构化附件优先，按地址去重。模型只收到成功读取的图片数据。读取旧会话时只保留这些附件行的标记，不重新下载历史图片。
 3. [模型适配器](../src/kasumi/runtime/openai.py)使用 Responses 或 Chat Completions 并设置 `store=false`。会话依赖本地记录。[流式读取](../src/kasumi/runtime/streams.py)可按阶段调整空闲上限。早期连接失败、5xx 和明确的临时限流可有限重试。可选的 Responses 后台模式在服务端临时保留响应，断流只续读本次创建的响应和游标。已执行的工具不重放。

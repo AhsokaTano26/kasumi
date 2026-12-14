@@ -183,6 +183,7 @@ class Memory(Options):
 class HistoryOptions(Options):
     record_all: bool = False
     profiles: bool = False
+    share_profiles: bool = True
 
     @model_validator(mode="after")
     def validate_profiles(self) -> Self:

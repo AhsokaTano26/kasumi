@@ -25,6 +25,7 @@ def qq_features(settings: Settings) -> str:
     return (
         f"QQ Markdown {flag(settings.qq.markdown)} · 全量长期归档 {flag(history.record_all)}"
         f" · 个人画像 {flag(history.profiles)}"
+        f" · 跨聊天共享画像 {flag(history.profiles and history.share_profiles)}"
         f" · 模型读取画像 {flag(history.profiles and settings.memory.enabled)}"
     )
 

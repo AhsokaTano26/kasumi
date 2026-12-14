@@ -102,15 +102,23 @@ class AgentHarness:
             if turn.on_text:
                 await turn.on_text(delta)
 
-        soul = await asyncio.to_thread(
-            persona, cfg.home, peer, cfg.access, include_memory=cfg.memory.enabled
-        )
         recalled = await context_for(cfg, self.store, peer, turn.sid, msg.text)
         # Background work cannot consume live channel tools, handoffs or reply controls.
         channel = None if turn.background else self.admin
         context = [recalled]
+        linked_owner = False
         if self.admin and cfg.memory.enabled:
-            context.append(self.admin.archive.portraits.context(peer))
+            hints = self.admin.archive.portraits.speaker(peer)
+            context.append(hints.text)
+            linked_owner = hints.linked_owner
+        soul = await asyncio.to_thread(
+            persona,
+            cfg.home,
+            peer,
+            cfg.access,
+            include_memory=cfg.memory.enabled,
+            linked_owner=linked_owner,
+        )
         if channel:
             context.append(await channel.profiles.describe(msg))
         if not turn.background:

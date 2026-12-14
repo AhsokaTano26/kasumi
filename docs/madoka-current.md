@@ -11,11 +11,11 @@ Kasumi 在同一进程里实现这层职责。运行时不启动额外的 QQ 连
 | 入口 | 责任 | 验证 |
 | --- | --- | --- |
 | [Engine](../src/kasumi/core/engine.py) 与 [Workers](../src/kasumi/core/workers.py) | 前台调度、分支、附件、延时任务、租约与交付。共用一个 Harness | [前后台用例](../tests/test_harness.py) |
-| [AgentHarness.ask](../src/kasumi/core/harness.py) | 复核 AppID、发送者、主人身份和模型。加载人格、当前人画像、历史、笔记和工具，传递进度和流式回调。后台不消耗前台交接，不获得群查询工具 | [隔离与纠正](../tests/test_portraits.py) |
+| [AgentHarness.ask](../src/kasumi/core/harness.py) | 复核 AppID、发送者、主人身份和模型。自动汇总同一人的画像，按当前聊天加载人格、历史、笔记和工具，传递进度和流式回调。后台不消耗前台交接，不获得群查询工具 | [来源与纠正](../tests/test_portraits.py)、[身份关联](../tests/test_shared_portraits.py) |
 | [Backend](../src/kasumi/runtime/__init__.py) 和 [Calls.run](../src/kasumi/runtime/calls.py) | Responses 和 Chat Completions 共享工具轮数、数量、重复 ID 校验。具体协议负责序列化、续接和流式读取 | [工具](../tests/test_tools.py)、[流式输出](../tests/test_streams.py) |
 | [QQ 发送](../src/kasumi/channels/qq.py) 与 [历史](../src/kasumi/management/archive.py) | 消息归档按收件和实际发出的气泡记录。模型会话只在当前任务成功交付或明确静默保存后提交 | [收发与重放](../tests/test_full_history.py)、[Markdown](../tests/test_qq_markdown.py) |
 
-本地复查可运行 `uv run --locked pytest -q tests/test_harness.py tests/test_harness_flow.py tests/test_full_history.py tests/test_portraits.py tests/test_qq_markdown.py`。[整条链路回放](../tests/test_harness_flow.py)从 QQ 启动入口进入，使用临时 SQLite、真实 SDK、合成事件和模拟 HTTP，覆盖两人普通发言、引用图片 @、按人提供画像、Markdown 回执和重启去重。它不能验证正式账号的推送范围和客户端显示。
+本地复查可运行 `uv run --locked pytest -q tests/test_harness.py tests/test_harness_flow.py tests/test_full_history.py tests/test_portraits.py tests/test_shared_portraits.py tests/test_qq_markdown.py`。[整条链路回放](../tests/test_harness_flow.py)从 QQ 启动入口进入，使用临时 SQLite、真实 SDK、合成事件和模拟 HTTP，覆盖两群多人普通发言、引用图片 @、同一人共享画像、聊天原文隔离、Markdown 回执和重启去重。它不能验证正式账号的推送范围和客户端显示。
 
 ## 原表以外，还差哪些能力
 

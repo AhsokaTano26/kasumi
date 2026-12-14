@@ -50,6 +50,8 @@ async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, mon
         )
 
     async def replay(engine, gateway):
+        # A profile can follow its speaker. The rest of this ordinary message must not.
+        gateway._dispatch(ambient("我喜欢木吉他。排练地点在青松路。", "earlier", user="alice"))
         for user, text in (("alice", "请叫我小夏吧。"), ("bob", "我叫小冬。")):
             frame = ambient(text, "ambient-" + user, user=user)
             frame["d"]["group_openid"] = "room"
@@ -69,12 +71,14 @@ async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, mon
     assert len(requests) == len(sent) == len(downloads) == 1
     context, question = requests[0]["input"]
     assert "小夏" in context["content"] and "小冬" not in context["content"]
+    assert "木吉他" in context["content"] and "青松路" not in str(requests[0])
+    assert "木吉他" not in requests[0]["instructions"]
     assert "小明" not in context["content"]
     assert [part["type"] for part in question["content"]] == ["input_text", "input_image"]
     assert sent[0]["msg_type"] == 2 and "> A -> B" in sent[0]["markdown"]["content"]
     with closing(sqlite3.connect(cfg.database)) as db:
-        assert db.execute("SELECT count(*) FROM qq_history").fetchone() == (4,)
-        assert db.execute("SELECT count(*) FROM qq_portraits").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM qq_history").fetchone() == (5,)
+        assert db.execute("SELECT count(*) FROM qq_portraits").fetchone() == (3,)
         assert db.execute("SELECT body FROM qq_history WHERE sender='bot'").fetchone() == (
             sent[0]["markdown"]["content"],
         )
@@ -83,5 +87,14 @@ async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, mon
     assert "图片=1 PDF=0" in caplog.text
     assert all(
         item not in caplog.text
-        for item in ("小夏", "小冬", "小明", "rkey", "fixture-only", "data:image")
+        for item in (
+            "小夏",
+            "小冬",
+            "小明",
+            "木吉他",
+            "青松路",
+            "rkey",
+            "fixture-only",
+            "data:image",
+        )
     )
