@@ -22,11 +22,14 @@ def qq_features(settings: Settings) -> str:
         return "开" if enabled else "关"
 
     history = settings.history
+    groups = settings.chat.group_context.keys()
+    ambient = groups & set(settings.qq.full_groups)
     return (
         f"QQ Markdown {flag(settings.qq.markdown)} · 全量长期归档 {flag(history.record_all)}"
         f" · 个人画像 {flag(history.profiles)}"
         f" · 跨聊天共享画像 {flag(history.profiles and history.share_profiles)}"
         f" · 模型读取画像 {flag(history.profiles and settings.memory.enabled)}"
+        f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
     )
 
 

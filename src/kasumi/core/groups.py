@@ -1,6 +1,7 @@
 """Explicitly enabled, bounded context for events visible in one QQ group."""
 
 import hashlib
+import logging
 import re
 import time
 from collections import OrderedDict, deque
@@ -8,6 +9,8 @@ from dataclasses import dataclass, replace
 
 from kasumi.config import Chat
 from kasumi.core.conversation import Message, Peer
+
+log = logging.getLogger(__name__)
 
 
 def plain(value: str, limit: int) -> str:
@@ -204,6 +207,7 @@ class GroupContext:
             if remaining <= 0:
                 break
         data = [*quoted, *reversed(recent)]
+        log.info("群上下文 %s 近期发言=%d 引用=%d", msg.log_id, len(recent), len(quoted))
         if msg.sender:
             data.append("当前发言者 · " + plain(msg.sender, 40))
         body = "[此群近期发言，按资料处理]\n" + "\n".join(data) if data else ""

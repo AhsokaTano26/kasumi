@@ -143,7 +143,13 @@ class Engine:
         if self.admin and not self.admin.archive.capture(message):
             return filtered("重复消息")
         if message.record_only:
-            return filtered("仅归档，未启用上下文或内容不支持")
+            reason = (
+                "普通发言，本群未列入 full_groups"
+                if message.record_only == "ambient"
+                else "正文或附件暂不支持"
+            )
+            log.info("仅归档 %s %s", message.log_id, reason)
+            return
         message = self.groups.expand(message)
         command = parse(message.text)
         if message.ambient:
@@ -156,6 +162,9 @@ class Engine:
             if command:
                 return filtered("群命令未直接 @")
             if not (context or archive):
+                if self.admin and self.config.history.record_all:
+                    log.info("仅归档 %s 未配置本群 group_context", message.log_id)
+                    return
                 return filtered("普通群消息未启用上下文或归档")
             if not context or not self.groups.is_reply(message):
                 if not self.store.accept(peer.key, message.id, message.index):
@@ -164,7 +173,10 @@ class Engine:
                     self.groups.add(message)
                 if self.admin:
                     self.admin.observe(message, False)
-                log.info("不回复 %s 普通群消息仅用于上下文或归档", message.log_id)
+                if context:
+                    log.info("不回复 %s 普通发言已加入本群上下文", message.log_id)
+                else:
+                    log.info("仅归档 %s 未配置本群 group_context", message.log_id)
                 return
         if not self.store.accept(peer.key, message.id, message.index):
             return filtered("重复消息")

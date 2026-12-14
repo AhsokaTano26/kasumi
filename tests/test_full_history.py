@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 
 import pytest
@@ -24,6 +25,36 @@ def ambient(text, mid="m1", user="alice", **extra):
         content=text,
         **extra,
     )
+
+
+async def test_group_context_logs_distinguish_archiving_buffering_and_use(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="kasumi")
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
+        send,
+        calls,
+        app,
+        gw,
+        _,
+    ):
+        app.config.chat.group_context = {"g1": 12}
+        gw._dispatch(ambient("只归档第一条", "m1"))
+        assert "仅归档" in caplog.text and "未列入 full_groups" in caplog.text
+        app.config.qq.full_groups = ["g1"]
+        app.config.chat.group_context.clear()
+        gw._dispatch(ambient("只归档第二条", "m2"))
+        assert "未配置本群 group_context" in caplog.text
+        app.config.chat.group_context = {"g1": 12}
+        gw._dispatch(ambient("", "m3", attachments=[{"filename": "未识别.bin"}]))
+        assert "正文或附件暂不支持" in caplog.text
+        gw._dispatch(ambient("这是要带入的普通发言", "m4", user="private-user"))
+        await app.drain()
+        assert "已加入本群上下文" in caplog.text
+        assert not calls and not app.model.prompts
+        await send("刚才聊了什么", GROUP)
+        assert "这是要带入的普通发言" in app.model.prompts[-1].context
+        assert "只归档" not in app.model.prompts[-1].context
+        assert "近期发言=1 引用=0" in caplog.text
+        assert all(s not in caplog.text for s in ("带入的普通发言", "private-user", "未识别.bin"))
 
 
 async def test_all_history_collects_unaddressed_without_enabling_replies_or_shared_context(

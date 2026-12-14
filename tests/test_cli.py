@@ -65,9 +65,13 @@ def test_offline_check_reports_long_term_recording_and_context_separately(tmp_pa
     assert "长期归档" not in cli(tmp_path, "--check", "chat", env=env).stdout
     (tmp_path / "kasumi.toml").write_text(
         "[history]\nrecord_all=true\nprofiles=true\nshare_profiles=false\n"
+        '[qq]\nfull_groups=["private-1","private-2"]\n'
+        '[chat.group_context]\n"private-1"=12\n"private-3"=12\n'
     )
     result = cli(tmp_path, "--check", env=env)
     assert "跨聊天共享画像 关" in result.stdout and "模型读取画像 开" in result.stdout
+    assert "群上下文 2 个 · 纳入普通发言 1 个" in result.stdout
+    assert "private-" not in result.stdout
 
 
 def test_bad_config_exits_cleanly_without_traceback(tmp_path):

@@ -44,7 +44,12 @@ uv run kasumi run
 #12 生成完成 model=mini 模型耗时=1480ms 轮次=1 用量返回=1/1 input_tokens=120 output_tokens=38 total_tokens=158 cached_tokens=0 reasoning_tokens=10 web_search_calls=0
 发送成功 #12 群聊 Markdown seq=1
 收到消息 #13 GROUP_MESSAGE_CREATE · 已过滤 未直接 @ 且群未列入 full_groups
+仅归档 #14 普通发言，本群未列入 full_groups
+不回复 #15 普通发言已加入本群上下文
+群上下文 #16 近期发言=3 引用=0
 ```
+
+消息编号只代表接收顺序，相邻编号可能来自不同群。`仅归档` 表示已记录该消息，未将其放入近期对话缓存。`已加入本群上下文` 表示后续回答可以参考。每次准备回答时，`群上下文` 显示本轮选取的近期发言和回溯引用条数，`模型输入` 中的 `历史` 是个人会话记录数。
 
 在 `kasumi.toml` 的 `[service]` 下设置 `log_level = "INFO"`。环境变量或 `.env` 的 `KASUMI_LOG_LEVEL` 覆盖文件配置，命令行 `uv run kasumi run --log-level DEBUG` 只覆盖这次启动。`uv run kasumi --check` 会显示生效等级。可选等级从详细到精简依次为 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`。调试级别增加附件计数、重试和流式分片进度，不打开第三方 SDK 的请求日志。日志不记录消息正文、QQ 标识、密钥、原始事件或模型输出。
 
@@ -291,6 +296,8 @@ share_profiles = true # 开启画像时默认生效，设为 false 可按群和�
 若需要跨成员接话，在现有 `[chat]` 段填写 `group_context = { "群OpenID" = 12 }`。Kasumi 会在内存中为该群保留近期公开发言和回复，默认有效期 30 分钟，下一轮最多补入 12 条、2000 字符。模型请求成功后才推进读取位置。不会共享私聊笔记、命令参数、附件地址或模型指令。启用前应告知群成员，相关发言会随问题传给模型。
 
 若要把未 @ 的普通群消息也纳入上下文，需在 QQ 开通全量接收，并在 `[qq]` 设置 `full_groups = ["群OpenID"]`。仅当该群也启用上下文时，普通发言才进入缓存。长期归档可独立收录这些发言。普通发言不调用模型。回复缓存中可识别的机器人消息时可唤起，`[chat].reply_to_bot = false` 可关闭此行为。群命令仍需 @。
+
+`uv run kasumi --check` 和启动日志会显示已配置群上下文的群数，以及其中也列入 `full_groups` 的群数。该数字反映本机配置，实际接收范围以 QQ 推送为准。缓存只保留启动后收到的消息，不从长期归档补载。网页搜索的 `web_search_groups` 独立配置。
 
 `[qq].quote_replies = true` 会在首个气泡引用当前消息。模型可选择引用原文、本条或不显示引用。原文优先取事件自带内容，也可按 QQ 的消息索引在同一群的共享缓存或同一私聊近期消息中回溯最多三层。私聊回查需要开启对话历史，索引缓存在内存，时限沿用 `group_context_seconds`。转发、分享卡片和语音转写当作背景资料处理。
 
