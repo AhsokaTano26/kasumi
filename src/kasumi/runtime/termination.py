@@ -3,6 +3,7 @@
 import logging
 
 from kasumi.runtime import ModelError
+from kasumi.runtime.usage import response_field, token_counts
 
 log = logging.getLogger(__name__)
 _REASONS = {
@@ -19,15 +20,6 @@ _REASONS = {
 }
 
 
-def response_field(obj, key: str):
-    # The SDK leaves the nested response as a dict for some terminal events.
-    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
-
-
-def _count(value: object) -> int | str:
-    return value if type(value) is int and 0 <= value < 10**10 else "-"
-
-
 def stopped(reason: str, limit: int, usage=None) -> ModelError:
     """Only fixed categories and numeric counts belong in logs and /a jobs."""
     if reason == "length":
@@ -35,18 +27,13 @@ def stopped(reason: str, limit: int, usage=None) -> ModelError:
     if not isinstance(reason, str) or reason not in _REASONS:
         reason = "incomplete"
     label, message = _REASONS[reason]
-    field = (
-        "output_tokens"
-        if response_field(usage, "output_tokens") is not None
-        else "completion_tokens"
-    )
-    details = response_field(usage, field + "_details")
+    counts = token_counts(usage)
     log.warning(
         "模型提前结束 reason=%s limit=%d output_tokens=%s reasoning_tokens=%s",
         reason,
         limit,
-        _count(response_field(usage, field)),
-        _count(response_field(details, "reasoning_tokens")),
+        counts.get("output_tokens", "-"),
+        counts.get("reasoning_tokens", "-"),
     )
     return ModelError(message, stop_reason=label)
 

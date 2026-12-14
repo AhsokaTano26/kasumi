@@ -134,8 +134,12 @@ class Engine:
 
     def submit(self, message: Message) -> None:
         peer = message.peer
-        if not peer.allowed(self.config.access):
-            return
+
+        def filtered(reason: str) -> None:
+            log.info("已过滤 %s %s", message.log_id, reason)
+
+        if reason := peer.denial(self.config.access):
+            return filtered(reason)
         message = self.groups.expand(message)
         command = parse(message.text)
         if message.ambient:
@@ -145,30 +149,37 @@ class Engine:
                 and peer.group in self.config.qq.full_groups
                 and self.admin.archive.enabled(peer)
             )
-            if command or not (context or archive):
-                return
+            if command:
+                return filtered("群命令未直接 @")
+            if not (context or archive):
+                return filtered("普通群消息未启用上下文或归档")
             if not context or not self.groups.is_reply(message):
-                if self.store.accept(peer.key, message.id, message.index):
-                    if context:
-                        self.groups.add(message)
-                    if self.admin:
-                        self.admin.observe(message, False)
+                if not self.store.accept(peer.key, message.id, message.index):
+                    return filtered("重复消息")
+                if context:
+                    self.groups.add(message)
+                if self.admin:
+                    self.admin.observe(message, False)
+                log.info("不回复 %s 普通群消息仅用于上下文或归档", message.log_id)
                 return
         if not self.store.accept(peer.key, message.id, message.index):
-            return
+            return filtered("重复消息")
         if self.admin and self.admin.skip_greeting(message, command is not None):
-            return
+            return filtered("好友自动问候")
         stop_only = command in (("stop", ""), ("stop", "current")) and not message.has_media
         if not stop_only and not self._within_rate(peer):
-            return
+            return filtered("达到每分钟频率上限")
         if self.admin:
             self.admin.observe(message, command is not None)
         if not message.bare_mention and len(message.text) > self.config.chat.input_chars:
+            filtered("消息过长")
             self._notice(message, "消息太长了，请分段发送。")
         elif command:
             self._command(message, command)
         elif not self.groups.repeated(message):
             self._debounce(self.groups.add(message))
+        else:
+            filtered("群内重复发言")
 
     def _notice(self, message: Message, text: str) -> None:
         self._spawn(self._send_text(message, text))
@@ -222,6 +233,9 @@ class Engine:
             pending.task.cancel()
             combined = merge(pending.message, message)
             if self._fits(pending.message, message, combined):
+                log.info(
+                    "合并消息 %s + %s → %s", pending.message.log_id, message.log_id, combined.log_id
+                )
                 start, message = pending.started, combined
             else:
                 self._dispatch(pending.message)
@@ -635,6 +649,7 @@ class Engine:
 
     def _enqueue(self, message: Message, sid: str, *, ordinary: bool = False) -> None:
         if len(message.text) > self.config.chat.input_chars:
+            log.info("已过滤 %s 合并后消息过长", message.log_id)
             self._notice(message, "合并后消息太长了，请分段发送。")
             return
         job = self.jobs.get(sid)
@@ -643,12 +658,14 @@ class Engine:
             last = job.queue[-1]
             combined = merge(last, message)
             if self._fits(last, message, combined):
+                log.info("合并排队消息 %s + %s → %s", last.log_id, message.log_id, combined.log_id)
                 job.queue[-1] = combined
                 return
         if job is None:
             job = self.jobs[sid] = Job(sid, message.peer)
             job.task = self._spawn(self._work(job))
         elif len(job.queue) >= self.config.chat.queue_size + (job.current is None):
+            log.info("已过滤 %s 队列已满", message.log_id)
             self._notice(message, "队列已满，请稍后再试。")
             return
         # Bound the window from the first waiting message. Explicit /a queue
@@ -801,6 +818,10 @@ class Engine:
                     else "[表情]"
                 )
                 self._record_reply(message, body, receipt)
+        elif deliver:
+            log.info("不回复 %s 模型没有可发送内容", message.log_id)
+        else:
+            log.info("不回复 %s 后台静默保存", message.log_id)
         if self.jobs.get(job.sid) is job:
             notify = None
             self.groups.commit(job.peer, job.sid, job.group_seen)
@@ -973,6 +994,7 @@ class Engine:
                 ),
                 progress=job.advance,
                 on_text=live.feed if not live.blocked else None,
+                log_id=message.log_id,
             )
             job.enter("生成回答")
             answer = await self.model.generate(prompt)

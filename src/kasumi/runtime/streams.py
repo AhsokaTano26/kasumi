@@ -1,7 +1,9 @@
 """Stream one provider exchange at a time. Never replay completed tool calls."""
 
 import asyncio
+import logging
 import re
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -9,8 +11,10 @@ import openai
 
 from kasumi.config import OpenAI
 from kasumi.runtime import ModelError, Request
-from kasumi.runtime.termination import response_field, response_stopped
+from kasumi.runtime.termination import response_stopped
+from kasumi.runtime.usage import ModelLog, response_field
 
+log = logging.getLogger(__name__)
 INTERRUPTED = "模型输出中断，未保存不完整的回答。"
 
 
@@ -55,6 +59,8 @@ class Cursor:
 
 class Exchange:
     def __init__(self, cfg: OpenAI, request: Request, *, route: bool = False):
+        self.route = route
+        self.metrics = ModelLog("分类" if route else "生成", request.model, request.log_id)
         self.streaming = cfg.stream and not route
         self.retries = 0 if route else cfg.retry_transient
         self.resumes = 0 if route else cfg.resume_attempts
@@ -76,6 +82,16 @@ class Exchange:
             self.stage = value
 
     async def run(self, resource, **options):
+        with self.metrics.measure():
+            try:
+                result = await self._run(resource, options)
+            except openai.LengthFinishReasonError as error:
+                self.metrics.observe(error.completion)
+                raise
+            self.metrics.observe(result)
+            return result
+
+    async def _run(self, resource, options):
         self.started = False
         for attempt in range(self.retries + 1):
             try:
@@ -109,6 +125,7 @@ class Exchange:
                             raise
                         delay = max(delay, float(seconds))
                 self.show("等待模型服务恢复")
+                log.debug("模型重试 %s 次数=%d 等待=%.1fs", self.metrics.log_id, attempt + 1, delay)
                 await asyncio.sleep(delay)
 
     def idle_budget(self, attempt: int, *, tool: bool = False) -> float:
@@ -126,7 +143,11 @@ class Exchange:
         if self.on_text and isinstance(delta, str) and delta:
             # Local delivery has its own timeout. It is not model idleness.
             budget.reschedule(None)
-            await self.on_text(delta)
+            started = time.monotonic()
+            try:
+                await self.on_text(delta)
+            finally:
+                self.metrics.elapsed -= time.monotonic() - started
             self._reset(budget)
 
     async def _responses(self, resource, options):
@@ -160,6 +181,7 @@ class Exchange:
                 if not cursor or not cursor.id or attempt == self.resumes:
                     raise ModelError(INTERRUPTED)
                 self.show("恢复模型输出")
+                log.debug("模型断流续读 %s 次数=%d", self.metrics.log_id, attempt + 1)
         finally:
             if cursor:
                 await cursor.cancel(resource)
@@ -186,7 +208,9 @@ class Exchange:
                     if cursor:
                         cursor.finished = True
                     status = "failed" if kind == "error" else kind.removeprefix("response.")
-                    raise response_stopped(getattr(event, "response", None), limit, status=status)
+                    response = getattr(event, "response", None)
+                    self.metrics.observe(response)
+                    raise response_stopped(response, limit, status=status)
                 if kind == "response.output_item.added":
                     if (
                         event.item.type != "message"
@@ -207,7 +231,7 @@ class Exchange:
 
     async def _chat(self, resource, options, budget):
         final = False
-        async with resource.stream(**options) as stream:
+        async with resource.stream(**options, stream_options={"include_usage": True}) as stream:
             async for event in stream:
                 self._reset(budget, tool=event.type == "tool_calls.function.arguments.delta")
                 if event.type == "content.delta":

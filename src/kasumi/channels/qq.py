@@ -99,6 +99,15 @@ def _image_type(data: bytes) -> str | None:
     return None
 
 
+def _target(peer: Peer) -> str:
+    return f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
+
+
+def _receipt_id(result: dict) -> str:
+    mid = result.get("id")
+    return mid if isinstance(mid, str) and 0 < len(mid) <= 512 else ""
+
+
 class QQClient(AbstractAsyncContextManager):
     def __init__(self, config: QQ, *, transport: httpx.AsyncBaseTransport | None = None):
         self.config = config
@@ -280,12 +289,37 @@ class QQClient(AbstractAsyncContextManager):
         path = "groups" if kind == "group" else "users"
         await self._request(f"/v2/{path}/{ident}/messages/" + quote(msg_id, safe=""), delete=True)
 
+    async def _post_message(
+        self, peer: Peer, data: dict, *, log_id: str = "-", guard: Callable[[], None] | None = None
+    ) -> dict:
+        # Never log request paths, bodies, exception text or receipt identifiers.
+        stream = "input_state" in data
+        path = _target(peer) + ("/stream_messages" if stream else "/messages")
+        kind = "流式" if stream else {0: "文本", 2: "Markdown", 7: "图片"}[data["msg_type"]]
+        mode = "主动推送" if "msg_id" not in data else f"seq={data['msg_seq']}"
+        label = f"{log_id} {'群聊' if peer.group else '私聊'} {kind} {mode}"
+        try:
+            result = await self._request(path, data, guard=guard)
+        except MarkdownRejected:
+            log.warning("QQ 未接受 Markdown %s", label)
+            raise
+        except (QQError, httpx.HTTPError, OSError) as exc:
+            reason = f"HTTP {exc.status}" if isinstance(exc, QQHTTPError) else type(exc).__name__
+            log.warning("发送未确认 %s %s", label, reason)
+            raise
+        if not _receipt_id(result):
+            log.warning("发送未确认 %s 缺少回执", label)
+        elif stream and data["input_state"] != 10:
+            log.debug("分片已确认 %s index=%d", label, data["index"])
+        else:
+            log.info("发送成功 %s", label)
+        return result
+
     def _record(self, peer: Peer, result: dict, reference: str = "") -> Receipt:
-        mid = result.get("id")
         detail = result.get("ext_info")
         idx = detail.get("ref_idx") if isinstance(detail, dict) else None
         receipt = Receipt(
-            mid if isinstance(mid, str) and 0 < len(mid) <= 512 else "",
+            _receipt_id(result),
             idx if isinstance(idx, str) and INDEX.fullmatch(idx) else "",
             reference,
         )
@@ -317,10 +351,9 @@ class QQClient(AbstractAsyncContextManager):
         if info.get("allow_proactive_msg") is not True:
             raise PushDenied("目标拒绝或没有开启机器人主动消息。")
         check()
-        target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
         if isinstance(text, LocalImage):
             try:
-                image = await self._upload(target, text, guard=check)
+                image = await self._upload(_target(peer), text, guard=check)
             except (OSError, ValueError):
                 raise PushDenied("图片不可读取或格式无效，未发送。") from None
             data = {"msg_type": 7, "media": {"file_info": image}}
@@ -337,7 +370,7 @@ class QQClient(AbstractAsyncContextManager):
                 raise PushDenied("主动消息达到本地频率上限，未发送。")
             reserved = True
 
-        result = await self._request(target + "/messages", data, guard=before_send)
+        result = await self._post_message(peer, data, guard=before_send)
         receipt = self._record(peer, result, reference)
         if not receipt.id:
             raise QQError("未收到消息回执")
@@ -346,7 +379,6 @@ class QQClient(AbstractAsyncContextManager):
     async def send(self, message: Message, parts: list[Bubble]) -> list[Receipt]:
         receipts = []
         peer = message.peer
-        target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
         for seq, part in enumerate(parts, message.seq):
             if seq > message.seq and message.pause_ms:
                 length = len(part) if isinstance(part, str) else 10
@@ -359,7 +391,7 @@ class QQClient(AbstractAsyncContextManager):
                 data["message_reference"] = {"message_id": target_ref}
             if isinstance(part, (Path, LocalImage)):
                 try:
-                    info = await self._upload(target, part)
+                    info = await self._upload(_target(peer), part)
                 except (QQError, httpx.HTTPError, OSError, ValueError):
                     log.warning("QQ 图片上传失败，改用文字")
                     data.update(
@@ -376,12 +408,11 @@ class QQClient(AbstractAsyncContextManager):
                     content=markdown.fallback(part) if message.markdown else plain_text(part),
                 )
             try:
-                result = await self._request(target + "/messages", data)
+                result = await self._post_message(peer, data, log_id=message.log_id)
             except MarkdownRejected:
-                log.warning("QQ 未接受 Markdown，改发纯文本")
                 body = data.pop("markdown")["content"]
                 data.update(msg_type=0, content=markdown.fallback(body))
-                result = await self._request(target + "/messages", data)
+                result = await self._post_message(peer, data, log_id=message.log_id)
             receipts.append(
                 self._record(peer, result, data.get("message_reference", {}).get("message_id", ""))
             )
@@ -522,7 +553,7 @@ class QQStream:
         await self.api._stream_slot()
         self.closed = True
         try:
-            result = await self.api._request(f"/v2/users/{peer.user}/stream_messages", data)
+            result = await self.api._post_message(peer, data, log_id=self.message.log_id)
         except MarkdownRejected:
             if not self.index:
                 raise StreamUnavailable from None
@@ -531,8 +562,8 @@ class QQStream:
             if not self.index and not error.service_error and error.status in {403, 404}:
                 raise StreamUnavailable from None
             raise
-        mid = result.get("id")
-        if not isinstance(mid, str) or not 1 <= len(mid) <= 512:
+        mid = _receipt_id(result)
+        if not mid:
             raise QQError("流式消息缺少回执")
         self.previous = mid
         self.index += 1

@@ -38,17 +38,27 @@ class Peer:
         return (scope.owner and self.owner(access)) or self.user in scope.users
 
     def allowed(self, access: Access) -> bool:
+        return not self.denial(access)
+
+    def denial(self, access: Access) -> str:
         if self.bot == "terminal":
-            return True
+            return ""
         if self.user in access.ignored_users:
-            return False
+            return "发送者在忽略名单"
         if self.group:
-            return access.groups and (
-                not access.allowed_groups or self.group in access.allowed_groups
-            )
-        return access.private and (
-            self.owner(access) or not access.allowed_users or self.user in access.allowed_users
-        )
+            if not access.groups:
+                return "群聊已关闭"
+            if access.allowed_groups and self.group not in access.allowed_groups:
+                return "群不在允许名单"
+        elif not access.private:
+            return "私聊已关闭"
+        elif (
+            access.allowed_users
+            and not self.owner(access)
+            and self.user not in access.allowed_users
+        ):
+            return "用户不在允许名单"
+        return ""
 
 
 @dataclass(frozen=True)
@@ -104,6 +114,7 @@ class Message:
     archive_number: int = 0
     bare_mention: bool = False
     markdown: bool = False  # Outbound chat replies only. Commands and notices are literal.
+    log_id: str = field(default="-", compare=False, repr=False)  # Process-local, never a QQ ID.
 
     @property
     def has_media(self) -> bool:

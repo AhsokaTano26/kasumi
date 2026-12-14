@@ -6,8 +6,9 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from typing import get_args
 
-from kasumi.config import ConfigError, Settings, initialize, load
+from kasumi.config import ConfigError, LogLevel, Settings, initialize, load
 from kasumi.core import stickers
 from kasumi.core.background import deadline
 from kasumi.core.conversation import Peer
@@ -109,16 +110,28 @@ def main() -> int:
     wake.add_argument("--after", default="", help="延时，例如 15m 或 2h")
     wake.add_argument("prompt")
     actions.add_parser("init", help="初始化私有目录，保留已有文件")
-    actions.add_parser("run", help="连接 QQ WebSocket（默认）")
+    serve_qq = actions.add_parser("run", help="连接 QQ WebSocket（默认）")
     chat = actions.add_parser("chat", help="仅在终端对话，不连接 QQ")
     chat.add_argument("prompt", nargs="?", help="单次提问，留空进入交互模式")
+    for command in (parser, serve_qq, chat):
+        command.add_argument(
+            "--log-level",
+            type=str.upper,
+            choices=get_args(LogLevel),
+            default=argparse.SUPPRESS,
+            help="临时覆盖 Kasumi 日志等级（默认 INFO）",
+        )
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    for name in ("httpx", "httpcore", "openai", "websockets"):
-        logging.getLogger(name).setLevel(logging.WARNING)
     try:
         settings = load(args.config)
+        level = getattr(args, "log_level", settings.service.log_level)
+        # DEBUG is local to Kasumi. Wire logs can contain prompts, tokens and OpenIDs.
+        external = max(logging.WARNING, logging.getLevelName(level))
+        logging.basicConfig(level=external, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+        logging.getLogger("kasumi").setLevel(level)
+        for name in ("httpx", "httpcore", "openai", "websockets"):
+            logging.getLogger(name).setLevel(external)
         if args.action == "backup":
             try:
                 backup(settings, args.destination)
@@ -162,6 +175,7 @@ def main() -> int:
             print(
                 f"配置检查通过 · {channel} · {opts.protocol} · {opts.model}"
                 f" · 输出上限 {opts.max_output_tokens} token · 推理强度 {effort}"
+                f" · 日志等级 {level}"
             )
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0

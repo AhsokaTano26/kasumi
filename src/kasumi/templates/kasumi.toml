@@ -68,6 +68,7 @@ keep_days = 7
 poll_seconds = 5
 
 [service]
+log_level = "INFO" # DEBUG / INFO / WARNING / ERROR / CRITICAL，输出到标准错误
 shutdown_seconds = 60 # 停止接收新事件后等待已接收任务的最长时间
 
 [management]

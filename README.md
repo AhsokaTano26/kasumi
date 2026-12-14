@@ -34,6 +34,21 @@ uv run kasumi run
 
 **注意调用费用**　示例配置允许所有能联系机器人的用户私聊、在群里 @机器人。公开运行前建议用 `/a id` 查到自己的 OpenID，在 `~/.kasumi/kasumi.toml` 限制用户和群。每位发送者默认每分钟最多 20 条消息。前台推理默认并发 4，独立后台任务默认并发 2。可选的追问分类另有并发限制。
 
+### 在终端看日志
+
+`uv run kasumi run` 默认按 `INFO` 输出到标准错误。每条 QQ 消息都有一个进程内临时编号，方便在并发对话中跟踪接收、过滤、合并、模型调用和 QQ 回执。重启后重新编号。示例中的数值均为模拟数据。
+
+```text
+收到消息 #12 GROUP_MESSAGE_CREATE 群聊 直接 @
+#12 生成完成 model=mini 模型耗时=1480ms 轮次=1 用量返回=1/1 input_tokens=120 output_tokens=38 total_tokens=158 cached_tokens=0 reasoning_tokens=10
+发送成功 #12 群聊 Markdown seq=1
+收到消息 #13 GROUP_MESSAGE_CREATE · 已过滤 未直接 @ 且群未列入 full_groups
+```
+
+在 `kasumi.toml` 的 `[service]` 下设置 `log_level = "INFO"`。环境变量或 `.env` 的 `KASUMI_LOG_LEVEL` 覆盖文件配置，命令行 `uv run kasumi run --log-level DEBUG` 只覆盖这次启动。`uv run kasumi --check` 会显示生效等级。可选等级从详细到精简依次为 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`。调试级别增加附件计数、重试和流式分片进度，不打开第三方 SDK 的请求日志。日志不记录消息正文、QQ 标识、密钥、原始事件或模型输出。
+
+模型耗时包括请求、等待重试和续读，扣除本地工具执行和流式回发时间。多轮工具调用的用量按服务返回值累加。缓存和推理 Token 属于输入和输出的细分项，不重复计入总量。若某轮缺少某个计数，该项显示 `-`，不估算费用。纯 @ 和本地命令没有模型用量。群消息过滤前提是网关收到了事件，发送成功表示 QQ 接口已返回消息回执。
+
 ### 只试 OpenAI
 
 仅需 `OPENAI_API_KEY`。终端使用独立的本地会话，加载主人私聊人格，不连接 QQ。

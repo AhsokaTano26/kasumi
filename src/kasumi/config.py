@@ -22,6 +22,7 @@ from pydantic import (
 TEMPLATES = Path(__file__).with_name("templates")
 OpenID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 ModelName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:/-]{1,160}$")]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 
 class ConfigError(ValueError):
@@ -320,6 +321,12 @@ class Management(Options):
 
 class Service(Options):
     shutdown_seconds: float = Field(60, ge=0, le=600)
+    log_level: LogLevel = "INFO"
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_level(cls, value: object):
+        return value.strip().upper() if isinstance(value, str) else value
 
 
 class Settings(Options):
@@ -397,6 +404,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
     if state := values.get("KASUMI_STATE_DIR"):
         raw["state_dir"] = Path(state).expanduser()
     for section, fields in {
+        "service": {"log_level": "KASUMI_LOG_LEVEL"},
         "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},
         "openai": {
             "api_key": "OPENAI_API_KEY",

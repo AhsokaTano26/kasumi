@@ -1,14 +1,19 @@
 """Extract only documented message fields. Auxiliary text is never command input."""
 
+import logging
 import re
 from collections.abc import Sequence
 from datetime import datetime
+from itertools import count
 from typing import Any
 from urllib.parse import urlsplit
 
 from kasumi.channels.inline import mentions, render
 from kasumi.core.attachments import DOCUMENTS
 from kasumi.core.conversation import Attachment, Embedded, Message, Peer
+
+log = logging.getLogger(__name__)
+_arrivals = count(1)
 
 INDEX = re.compile(r"[a-zA-Z0-9_+./=-]{1,512}")
 CARDS = {
@@ -224,22 +229,26 @@ def decode(
         "GROUP_MESSAGE_CREATE",
     ):
         return None
+    # Correlate concurrent deliveries without logging any identifier from QQ.
+    log_id = f"#{next(_arrivals)}"
+
+    def filtered(reason: str) -> None:
+        log.info("收到消息 %s %s · 已过滤 %s", log_id, kind, reason)
+
     data = frame.get("d")
-    if (
-        not isinstance(data, dict)
-        or not isinstance(author := data.get("author"), dict)
-        or author.get("bot")
-    ):
-        return None
+    if not isinstance(data, dict) or not isinstance(author := data.get("author"), dict):
+        return filtered("缺少消息或发送者")
+    if author.get("bot"):
+        return filtered("机器人发言")
     group = kind != "C2C_MESSAGE_CREATE"
     gid = data.get("group_openid") if group else None
     if group and (not isinstance(gid, str) or not gid):
-        return None
+        return filtered("缺少群标识")
     # Full delivery includes direct mentions. Only ambient messages require opt-in.
     names = mentions(_items(data.get("mentions"))) if group else {}
     addressed = kind != "GROUP_MESSAGE_CREATE" or "" in names.values()
     if not addressed and gid not in full_groups:
-        return None
+        return filtered("未直接 @ 且群未列入 full_groups")
     user = author.get("member_openid" if group else "user_openid") or author.get("id")
     msg_id, content = data.get("id"), data.get("content", "")
     if group and content is None:
@@ -250,11 +259,11 @@ def decode(
         or not msg_id.strip()
         or not isinstance(content, str)
     ):
-        return None
+        return filtered("消息字段无效")
     try:
         peer = Peer(app_id, user, gid)
     except ValueError:
-        return None
+        return filtered("发送者或群标识无效")
     content = render(content, names)
     auxiliary = data.get("message_type") in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
     imgs, quote, pdf, files, embedded, assets = _extract(data, auxiliary, names)
@@ -278,8 +287,19 @@ def decode(
             or data.get("msg_elements")
             or data.get("ark_data")
         ):
-            return None
+            return filtered("空消息或不支持的内容")
         text = "[仅 @ 了你]"
+    label = "私聊"
+    if group:
+        label = "群聊 纯 @" if bare else ("群聊 直接 @" if addressed else "群聊 普通发言")
+    log.info("收到消息 %s %s %s", log_id, kind, label)
+    log.debug(
+        "消息结构 %s 图片=%d 文件=%d 引用=%s",
+        log_id,
+        len(imgs),
+        len(files),
+        bool(quote or refs.get("ref_msg_idx")),
+    )
     scene = data.get("message_scene")
     source = scene.get("source") if isinstance(scene, dict) else None
     return Message(
@@ -303,6 +323,7 @@ def decode(
         ref=refs.get("ref_msg_idx", ""),
         ambient=not addressed,
         bare_mention=bare,
+        log_id=log_id,
         files=files,
         names=tuple(
             name

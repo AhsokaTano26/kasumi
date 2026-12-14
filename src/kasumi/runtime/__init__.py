@@ -25,6 +25,7 @@ class Request:
     on_text: Callable[[str], Awaitable[None]] | None = field(
         default=None, repr=False, compare=False
     )
+    log_id: str = field(default="-", repr=False, compare=False)
 
 
 class ModelError(Exception):
