@@ -188,6 +188,7 @@ def decode(
         quote,
         pdf,
         sender=_label(author),
+        attachment_present=bool(data.get("attachments")),
         username=_string(author.get("username"), 40),
         scene=source
         if isinstance(source, str) and re.fullmatch(r"[a-zA-Z_]{1,32}", source)

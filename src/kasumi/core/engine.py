@@ -184,6 +184,14 @@ class Engine:
         now = time.monotonic()
         start = now
         opts = self.config.chat
+        # QQ sends completed messages, not keystrokes. A follow-up caption should
+        # restart the shorter text timer even if an earlier item was an image.
+        media_only = not message.text.strip() and (message.has_media or message.attachment_present)
+        delay = opts.media_debounce_ms if media_only else opts.debounce_ms
+        if peer.group:
+            delay = min(
+                delay, opts.group_media_debounce_ms if media_only else opts.group_text_debounce_ms
+            )
         if pending := self.waiting.pop(peer, None):
             pending.task.cancel()
             combined = merge(pending.message, message)
@@ -191,7 +199,6 @@ class Engine:
                 start, message = pending.started, combined
             else:
                 self._dispatch(pending.message)
-        delay = opts.media_debounce_ms if message.has_media else opts.debounce_ms
         cap = (
             min(opts.max_debounce_ms, opts.group_max_debounce_ms)
             if peer.group
@@ -210,6 +217,7 @@ class Engine:
             len(combined.text) <= self.config.chat.input_chars
             and len(first.quote) + len(last.quote) + int(bool(first.quote and last.quote)) <= 3000
             and not (first.handoff and last.handoff)
+            and not (first.ref and last.ref and first.ref != last.ref)
             and not (first.pdf and last.pdf)
             and sum(file.kind == "wav" for file in combined.files) <= 1
             and len(combined.files) <= 3

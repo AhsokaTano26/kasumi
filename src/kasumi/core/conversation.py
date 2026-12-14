@@ -72,6 +72,7 @@ class Message:
     names: tuple[str, ...] = ()
     username: str = ""
     scene: str = ""
+    attachment_present: bool = False
 
     @property
     def has_media(self) -> bool:

@@ -874,3 +874,36 @@ def test_stage_history_is_bounded_by_turn_and_lists_paginate_without_losing_line
     pages = [status_page(output, "jobs", str(i)) for i in range(1, 4)]
     assert all(len(p) <= 1150 and "/a jobs 页码" in p for p in pages)
     assert [line for p in pages for line in p.splitlines()[:-1]] == lines
+
+
+async def test_last_message_selects_burst_delay_and_group_has_separate_caps(tmp_path, monkeypatch):
+    opts = Chat(debounce_ms=2600, media_debounce_ms=5900, max_debounce_ms=8000)
+    async with running(tmp_path, chat=opts) as (send, app, model, chat, store):
+        delays = []
+
+        async def record(peer, delay):
+            delays.append(delay)
+
+        monkeypatch.setattr(app, "_flush_after", record)
+        for peer in [ALICE, GROUP]:
+            send("", peer, images=("ok",))
+            await app.drain()
+            send("这是哪里", peer)
+            await app.drain()
+            send("第二张", peer, images=("ok",))
+            await app.drain()
+            assert app.waiting[peer].message.text == "这是哪里\n第二张"
+        assert delays == pytest.approx([5.9, 2.6, 2.6, 2.5, 1.2, 1.2])
+        assert not model.prompts
+
+
+async def test_caption_preserves_first_reference_and_unrelated_replies_never_merge(tmp_path):
+    opts = Chat(debounce_ms=30, media_debounce_ms=1000)
+    async with running(tmp_path, chat=opts) as (_, app, model, chat, store):
+        app.submit(Message(ALICE, "one", "", images=("ok",), ref="first"))
+        app.submit(Message(ALICE, "two", "帮我看图"))
+        assert app.waiting[ALICE].message.ref == "first"
+        app.submit(Message(ALICE, "three", "另一件事", ref="second"))
+        await app.drain()
+        assert [q.text.splitlines()[0] for q in model.prompts] == ["帮我看图", "另一件事"]
+        assert not chat.answer("one") and chat.answer("two") and chat.answer("three")

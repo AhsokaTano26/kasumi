@@ -151,6 +151,8 @@ class Chat(Options):
     reply_to_bot: bool = True
     group_repeat_limit: int = Field(3, ge=0, le=100)
     group_max_debounce_ms: int = Field(3000, ge=0, le=30000)
+    group_text_debounce_ms: int = Field(1200, ge=0, le=15000)
+    group_media_debounce_ms: int = Field(2500, ge=0, le=15000)
 
     @model_validator(mode="after")
     def check_debounce(self) -> Self:

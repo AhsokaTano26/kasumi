@@ -115,6 +115,8 @@ def merge(first: Message, last: Message) -> Message:
         last,
         text="\n".join(filter(None, (first.text, last.text))),
         quote="\n".join(filter(None, (first.quote, last.quote)))[:3000],
+        ref=last.ref or first.ref,
+        attachment_present=first.attachment_present or last.attachment_present,
         pdf=last.pdf or first.pdf,
         images=tuple(dict.fromkeys(first.images + last.images)),
         files=tuple(dict.fromkeys(first.files + last.files)),
