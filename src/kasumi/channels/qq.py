@@ -50,6 +50,29 @@ class PushDenied(QQError):
     """Fixed, local preflight messages, safe for the operator."""
 
 
+class _MediaError(Exception):
+    """Only local categories and HTTP status codes may reach the media log."""
+
+    def __init__(self, reason: str, *, transient: bool = False):
+        super().__init__(reason)
+        self.transient = transient
+
+
+_IMAGE_TIMEOUT = httpx.Timeout(12, connect=5, read=10, pool=5)
+_NETWORK_FAILURES = {
+    httpx.ConnectTimeout: "连接超时",
+    httpx.ReadTimeout: "读取超时",
+    httpx.WriteTimeout: "写入超时",
+    httpx.PoolTimeout: "连接池等待超时",
+    httpx.TimeoutException: "请求超时",
+    httpx.ConnectError: "连接失败",
+    httpx.ReadError: "读取中断",
+    httpx.WriteError: "写入中断",
+    httpx.RemoteProtocolError: "远端协议错误",
+    TimeoutError: "下载超时",
+}
+
+
 class MarkdownRejected(QQError):
     """QQ explicitly rejected the Markdown format or permission."""
 
@@ -442,7 +465,7 @@ class QQClient(AbstractAsyncContextManager):
             )
         return receipts
 
-    async def _download(self, url: str, limit: int) -> bytes | None:
+    async def _read_media(self, url: str, limit: int, *, image: bool = False) -> bytes:
         if url.startswith("//"):
             url = "https:" + url
         try:
@@ -453,35 +476,78 @@ class QQClient(AbstractAsyncContextManager):
                 or parsed.username is not None
                 or parsed.port not in (None, 443)
             ):
-                return None
+                raise _MediaError("地址未获允许")
             buf = bytearray()
             # No bot authorization header, no redirects, no local files.
-            async with asyncio.timeout(12), self.http.stream("GET", url) as response:
-                if response.status_code != 200:
-                    return None
+            timeout = _IMAGE_TIMEOUT if image else 12
+            async with (
+                asyncio.timeout(12),
+                self.http.stream("GET", url, timeout=timeout) as response,
+            ):
+                status = response.status_code
+                if status != 200:
+                    raise _MediaError(
+                        f"HTTP={status}", transient=status in {408, 500, 502, 503, 504}
+                    )
                 async for chunk in response.aiter_bytes(65536):
                     if len(buf) + len(chunk) > limit:
-                        return None
+                        raise _MediaError(f"超过大小上限 上限={limit}B")
                     buf.extend(chunk)
+            if not buf:
+                raise _MediaError("响应为空")
             return bytes(buf)
-        except (ValueError, httpx.HTTPError, httpx.InvalidURL, TimeoutError):
-            log.warning("QQ 附件读取失败")
+        except (ValueError, httpx.InvalidURL):
+            raise _MediaError("地址无效") from None
+        except (httpx.HTTPError, TimeoutError) as error:
+            for kind, label in _NETWORK_FAILURES.items():
+                if isinstance(error, kind):
+                    raise _MediaError(label, transient=True) from None
+            raise _MediaError("请求异常") from None
+
+    async def _download(self, url: str, limit: int) -> bytes | None:
+        try:
+            return await self._read_media(url, limit)
+        except _MediaError as error:
+            log.warning("QQ 附件读取失败 原因=%s", error)
+            return None
+
+    async def _load_image(self, url: str, log_id: str, index: int) -> str | None:
+        for attempt in (1, 2):
+            start = time.monotonic()
+            try:
+                data = await self._read_media(url, self.config.max_image_bytes, image=True)
+                if not (mime := _image_type(data)):
+                    raise _MediaError("格式不支持")
+            except _MediaError as error:
+                retry = error.transient and attempt == 1
+                log.warning(
+                    "图片下载%s %s 序号=%d 尝试=%d 耗时=%dms 原因=%s",
+                    "重试" if retry else "失败",
+                    log_id,
+                    index,
+                    attempt,
+                    round((time.monotonic() - start) * 1000),
+                    error,
+                )
+                if not retry:
+                    return None
+                await asyncio.sleep(0.2)
+                continue
+            if attempt > 1:
+                log.info("图片下载恢复 %s 序号=%d 尝试=%d", log_id, index, attempt)
+            return f"data:image/{mime};base64,{base64.b64encode(data).decode()}"
         return None
 
-    async def load_images(self, urls: tuple[str, ...]) -> tuple[str, ...]:
+    async def load_images(self, urls: tuple[str, ...], *, log_id: str = "-") -> tuple[str, ...]:
         if not self.config.images:
             return ()
         images = await asyncio.gather(
             *(
-                self._download(u, self.config.max_image_bytes)
-                for u in urls[: self.config.max_images]
+                self._load_image(url, log_id, index)
+                for index, url in enumerate(urls[: self.config.max_images], start=1)
             )
         )
-        return tuple(
-            f"data:image/{mime};base64,{base64.b64encode(data).decode()}"
-            for data in images
-            if data and (mime := _image_type(data))
-        )
+        return tuple(image for image in images if image)
 
     async def load_pdf(self, url: str) -> str | None:
         if self.config.pdf == "off":

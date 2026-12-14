@@ -900,7 +900,7 @@ class Engine:
         failures = []
         if message.images and cfg.images:
             job.enter("读取图片")
-            images = await self.channel.load_images(message.images)
+            images = await self.channel.load_images(message.images, log_id=message.log_id)
             log.info(
                 "读取图片 %s 收到=%d 成功=%d 上限=%d",
                 message.log_id,

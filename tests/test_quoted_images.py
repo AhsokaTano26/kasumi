@@ -1,5 +1,6 @@
 """QQ may flatten a quoted forward into attachment rows inside msg_elements."""
 
+import asyncio
 import base64
 import json
 import logging
@@ -85,7 +86,7 @@ def test_old_session_attachment_rows_are_redacted_on_read_not_downloaded(tmp_pat
         assert "看看" in history[0][0] and "转发" in history[0][0]
 
 
-@pytest.mark.parametrize("case", ["normal", "expired", "limited", "disabled"])
+@pytest.mark.parametrize("case", ["normal", "expired", "limited", "disabled", "timeout"])
 async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_download_ticket(
     tmp_path, caplog, case
 ):
@@ -108,6 +109,8 @@ async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_dow
         if req.method == "GET":
             assert "authorization" not in req.headers and "x-union-appid" not in req.headers
             downloads.append(str(req.url))
+            if case == "timeout" and str(req.url) == JPG and downloads.count(JPG) == 1:
+                raise httpx.ReadTimeout("private-cdn " + JPG, request=req)
             return (
                 httpx.Response(403)
                 if case == "expired"
@@ -138,7 +141,13 @@ async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_dow
             finally:
                 await app.close()
     expected = [] if case == "disabled" else list(blobs)[: cfg.qq.max_images]
-    assert sorted(downloads) == sorted(expected)
+    retried = [JPG] if case == "timeout" else []
+    assert sorted(downloads) == sorted(expected + retried)
+    if case == "timeout":
+        log_id = next(m.split()[1] for m in caplog.messages if m.startswith("收到消息 "))
+        assert f"图片下载重试 {log_id}" in caplog.text and "读取超时" in caplog.text
+        assert f"图片下载恢复 {log_id}" in caplog.text
+        assert "private-cdn" not in caplog.text
     assert len(requests) == len(replies) == len(history) == 1
     assert "rkey" not in str((requests, replies, history, caplog.text))
     content = requests[0]["input"][-1]["content"]
@@ -156,6 +165,55 @@ async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_dow
         if case == "limited":
             assert "超过数量限制" in content[0]["text"]
     assert "data:image" not in str(history) and "data:image" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure,reason,attempts",
+    [
+        (TimeoutError, "下载超时", 2),
+        (httpx.ConnectTimeout, "连接超时", 2),
+        (httpx.RemoteProtocolError, "协议错误", 2),
+        (503, "HTTP=503", 2),
+        (403, "HTTP=403", 1),
+        (302, "HTTP=302", 1),
+        (b"private-invalid", "格式不支持", 1),
+        (b"x" * 1025, "超过大小上限", 1),
+    ],
+)
+async def test_image_download_has_a_bound_and_a_safe_diagnosis(failure, reason, attempts, caplog):
+    calls = []
+
+    def serve(req):
+        calls.append(req)
+        if isinstance(failure, int):
+            return httpx.Response(failure, headers={"location": PNG}, content=b"private-error")
+        if isinstance(failure, bytes):
+            return httpx.Response(200, content=failure)
+        raise failure("private-error " + JPG)
+
+    async with QQClient(QQ(max_image_bytes=1024), transport=httpx.MockTransport(serve)) as api:
+        assert await api.load_images((JPG,)) == ()
+    assert len(calls) == attempts and all(str(req.url) == JPG for req in calls)
+    assert reason in caplog.text and "耗时=" in caplog.text
+    assert "private" not in caplog.text and "rkey" not in caplog.text
+
+
+async def test_cancelled_media_read_never_retries():
+    entered = asyncio.Event()
+    calls = []
+
+    async def serve(req):
+        calls.append(req)
+        entered.set()
+        await asyncio.Event().wait()
+
+    async with QQClient(QQ(), transport=httpx.MockTransport(serve)) as api:
+        task = asyncio.create_task(api.load_images((JPG,)))
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert len(calls) == 1
 
 
 async def test_attachment_without_data_or_index_only_does_not_guess_or_fetch_original(tmp_path):

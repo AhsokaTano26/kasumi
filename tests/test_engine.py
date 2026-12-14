@@ -30,7 +30,7 @@ class LocalChat:
             self.sent.clear()
             await self.sent.wait()
 
-    async def load_images(self, urls):
+    async def load_images(self, urls, *, log_id="-"):
         self.downloaded.extend(urls)
         return tuple("data:image/png;base64,AA" for url in urls if url == "ok")
 

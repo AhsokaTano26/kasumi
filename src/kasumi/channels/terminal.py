@@ -19,7 +19,7 @@ class Terminal:
         for part in parts:
             print(f"[表情 {part.stem}]" if isinstance(part, Path) else part, flush=True)
 
-    async def load_images(self, urls: tuple[str, ...]) -> tuple[str, ...]:
+    async def load_images(self, urls: tuple[str, ...], *, log_id: str = "-") -> tuple[str, ...]:
         return ()
 
     async def load_pdf(self, url: str) -> str | None:
