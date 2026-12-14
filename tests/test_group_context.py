@@ -4,7 +4,7 @@ from test_engine import ControlledModel, LocalChat
 
 from kasumi.channels.qq import decode
 from kasumi.config import Chat, Settings
-from kasumi.core.conversation import Message, Peer
+from kasumi.core.conversation import Message, Peer, Receipt
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
 
@@ -105,7 +105,7 @@ async def test_respond_only_to_known_bot_reply_and_avoid_repeat_loop(tmp_path):
 
         async def send(msg, parts):
             channel.messages.append((msg.id, parts))
-            return ["own" + msg.id]
+            return [Receipt(index="own" + msg.id)]
 
         channel.send = send
         app = Engine(cfg, store, model, channel)
@@ -191,7 +191,7 @@ async def test_rapid_reply_chain_winds_down_then_yields_and_resets_on_another_sp
 
         async def send(msg, parts):
             outgoing.append(msg)
-            return ["own" + msg.id]
+            return [Receipt(index="own" + msg.id)]
 
         channel.send = send
         app = Engine(cfg, store, model, channel)

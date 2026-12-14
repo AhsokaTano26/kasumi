@@ -1,7 +1,7 @@
 """Keep identity and visibility decisions independent of both network clients."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -55,6 +55,17 @@ class Peer:
 class Attachment:
     kind: str
     url: str
+    name: str = field(default="", compare=False)
+    size: int = field(default=0, compare=False)
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """The delivered bubble has its own identity, independent of the triggering message."""
+
+    id: str = ""
+    index: str = ""
+    reference: str = ""
 
 
 @dataclass(frozen=True)
@@ -89,6 +100,8 @@ class Message:
     attachment_present: bool = False
     sent_at: int | None = None
     embedded: tuple[Embedded, ...] = ()
+    assets: tuple[Attachment, ...] = ()
+    archive_number: int = 0
 
     @property
     def has_media(self) -> bool:
@@ -98,7 +111,7 @@ class Message:
 class Channel(Protocol):
     async def push(self, peer: Peer, text: str) -> str | None: ...
     async def typing(self, message: Message, seconds: int) -> None: ...
-    async def send(self, message: Message, parts: list[Bubble]) -> list[str] | None: ...
+    async def send(self, message: Message, parts: list[Bubble]) -> list[Receipt] | None: ...
     async def load_images(self, urls: tuple[str, ...]) -> tuple[str, ...]: ...
     async def load_pdf(self, url: str) -> str | None: ...
     async def load_voice(self, url: str) -> bytes | None: ...

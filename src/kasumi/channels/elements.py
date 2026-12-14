@@ -97,9 +97,43 @@ def _card(obj: dict) -> str:
     return f"[分享卡片] {info}" if info else ""
 
 
+def _asset(item: dict, mime: str) -> Attachment | None:
+    name = _string(item.get("filename"), 100)
+    ext = name.lower().rpartition(".")[2]
+    source = item.get("voice_wav_url" if mime == "voice" else "url")
+    if not isinstance(source, str) or not 0 < len(source) <= 8192:
+        return None
+    if mime == "voice":
+        kind = "wav"
+    elif mime == "image/gif" or (mime in {"image", "file"} and ext == "gif"):
+        kind = "gif"
+    elif mime == "video/mp4" or (mime in {"video", "file"} and ext == "mp4"):
+        kind = "mp4"
+    elif mime.startswith("image/") or mime == "image":
+        kind = "image"
+    elif mime == "application/pdf" or (mime == "file" and ext == "pdf"):
+        kind = "pdf"
+    elif ext in DOCUMENTS - {"pdf"} and mime != "video":
+        kind = ext
+    elif mime == "file" and ext in {"png", "jpg", "jpeg", "webp"}:
+        kind = "image"
+    else:
+        return None
+    size = item.get("size")
+    return Attachment(kind, source, name, size if type(size) is int and 0 < size < 10**12 else 0)
+
+
 def _extract(
     data: dict, auxiliary: bool, names: dict[str, str]
-) -> tuple[tuple[str, ...], str, str | None, tuple[Attachment, ...], tuple[Embedded, ...]]:
+) -> tuple[
+    tuple[str, ...],
+    str,
+    str | None,
+    tuple[Attachment, ...],
+    tuple[Embedded, ...],
+    tuple[Attachment, ...],
+]:
+    assets = []
     images, notes = [], []
     files = []
     pdf = None
@@ -128,44 +162,27 @@ def _extract(
                 truncated = True
         body.append(_card(obj))
         for item in _items(obj.get("attachments"), 6):
-            url = item.get("url")
             mime = _string(item.get("content_type")).lower()
             if depth:
                 media = mime.partition("/")[0]
                 label = {"voice": "语音", "image": "图片", "video": "视频"}.get(media, "文件")
                 body.append(f"[{label}]")
-            if mime == "voice":
-                if asr := _string(item.get("asr_refer_text"), 800):
-                    body.append("[语音转写] " + asr)
-                elif (
-                    not depth
-                    and (wav := item.get("voice_wav_url"))
-                    and isinstance(wav, str)
-                    and len(wav) <= 8192
-                    and not any(f.kind == "wav" for f in files)
-                ):
-                    files.append(Attachment("wav", wav))
+            if mime == "voice" and (asr := _string(item.get("asr_refer_text"), 800)):
+                body.append("[语音转写] " + asr)
                 continue
-            if not isinstance(url, str) or not 0 < len(url) <= 8192:
+            asset = _asset(item, mime)
+            if not asset or asset in assets or len(assets) >= 12:
                 continue
-            ext = _string(item.get("filename")).lower().rpartition(".")[2]
-            if mime == "image/gif" or (mime in {"image", "file"} and ext == "gif"):
-                files.append(Attachment("gif", url))
-            elif mime == "video/mp4" or (mime in {"video", "file"} and ext == "mp4"):
-                files.append(Attachment("mp4", url))
-            elif mime.startswith("image/") or mime == "image":
-                images.append(url)
-            elif (
-                not depth
-                and not pdf
-                and (
-                    mime == "application/pdf"
-                    or (mime == "file" and _string(item.get("filename")).lower().endswith(".pdf"))
-                )
-            ):
-                pdf = url
-            elif not depth and ext in DOCUMENTS - {"pdf"} and mime not in {"voice", "video"}:
-                files.append(Attachment(ext, url))
+            assets.append(asset)
+            if asset.kind == "image":
+                images.append(asset.url)
+            elif asset.kind in {"gif", "mp4"}:
+                files.append(asset)
+            elif not depth:
+                if asset.kind == "pdf":
+                    pdf = pdf or asset.url
+                elif asset.kind != "wav" or not any(f.kind == "wav" for f in files):
+                    files.append(asset)
         text = " ".join(filter(None, body))
         if depth:
             label = _label(obj.get("author"))
@@ -193,6 +210,7 @@ def _extract(
         pdf,
         tuple(dict.fromkeys(files))[:3],
         tuple(embedded),
+        tuple(assets),
     )
 
 
@@ -238,7 +256,7 @@ def decode(
     addressed = not full or self_mention
     content = render(content, names)
     auxiliary = data.get("message_type") in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
-    imgs, quote, pdf, files, embedded = _extract(data, auxiliary, names)
+    imgs, quote, pdf, files, embedded, assets = _extract(data, auxiliary, names)
     refs = indices(data)
     if data.get("message_type") == 103 and "ref_msg_idx" not in refs:
         parent = next(_items(data.get("msg_elements")), {}).get("msg_idx")
@@ -269,6 +287,7 @@ def decode(
         attachment_present=bool(data.get("attachments")),
         sent_at=_timestamp(data.get("timestamp")),
         embedded=embedded,
+        assets=assets,
         username=_string(author.get("username"), 40),
         scene=source
         if isinstance(source, str) and re.fullmatch(r"[a-zA-Z_]{1,32}", source)

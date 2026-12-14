@@ -13,7 +13,7 @@ from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.bubbles import clean_reply
 from kasumi.core.commands import HELP, Command, parse
-from kasumi.core.conversation import Attachment, Channel, Message, Peer, bubbles, persona
+from kasumi.core.conversation import Attachment, Channel, Message, Peer, Receipt, bubbles, persona
 from kasumi.core.groups import GroupContext
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
 from kasumi.core.memory import context_for
@@ -226,6 +226,7 @@ class Engine:
             len(combined.text) <= self.config.chat.input_chars
             and len(first.quote) + len(last.quote) + int(bool(first.quote and last.quote)) <= 3000
             and not (first.handoff and last.handoff)
+            and not (first.archive_number or last.archive_number)
             and not (first.ref and last.ref and first.ref != last.ref)
             and not (first.pdf and last.pdf)
             and sum(file.kind == "wav" for file in combined.files) <= 1
@@ -382,7 +383,7 @@ class Engine:
                         if name == "read":
                             self._dispatch(archive.reopen(message, arg))
                             return
-                        reply = archive.search(peer, arg)
+                        reply = archive.search(peer, arg, reference=message.ref)
                     except ValueError as exc:
                         reply = str(exc)
             case "qq" | "request" | "members":
@@ -705,7 +706,7 @@ class Engine:
         )
         answer = IMAGE_MARKER.sub("[图片]", answer)
         if parts and deliver:
-            indices = await self.channel.send(
+            receipts = await self.channel.send(
                 replace(
                     message,
                     seq=1 + job.used,
@@ -715,7 +716,7 @@ class Engine:
                 parts,
             )
             for i, part in enumerate(parts):
-                idx = indices[i] if indices and i < len(indices) else ""
+                receipt = receipts[i] if receipts and i < len(receipts) else Receipt()
                 body = (
                     part
                     if isinstance(part, str)
@@ -724,8 +725,8 @@ class Engine:
                     else "[表情]"
                 )
                 if self.admin:
-                    self.admin.archive.record(message, reply=body)
-                self.groups.add(message, reply=body, index=idx)
+                    self.admin.archive.record(message, reply=body, receipt=receipt)
+                self.groups.add(message, reply=body, index=receipt.index)
         if self.jobs.get(job.sid) is job:
             notify = None
             self.groups.commit(job.peer, job.sid, job.group_seen)
@@ -750,6 +751,12 @@ class Engine:
     ) -> tuple[str, tuple[str, ...], str | None, list[str]]:
         cfg = self.config.qq
         owner = message.peer.owner(self.config.access)
+        if message.archive_number and not (
+            self.admin
+            and message.peer.allowed(self.config.access)
+            and self.admin.archive.available(message.peer, message.archive_number)
+        ):
+            raise ModelError("附件授权失效或临时链接已过期，请重新发送。")
         files = message.files
         text = message.text
         if message.quote:

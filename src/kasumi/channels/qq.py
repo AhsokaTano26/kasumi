@@ -15,11 +15,12 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
+from kasumi.channels.elements import INDEX
 from kasumi.channels.elements import decode as decode
 from kasumi.channels.inline import plain_text
 from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
-from kasumi.core.conversation import Attachment, Bubble, Message, Peer
+from kasumi.core.conversation import Attachment, Bubble, Message, Peer, Receipt
 from kasumi.core.local_images import LocalImage
 
 API = "https://api.bot.qq.com"
@@ -234,8 +235,8 @@ class QQClient(AbstractAsyncContextManager):
             await self._request(target + "/messages", {"msg_type": 0, "content": plain_text(text)}),
         )
 
-    async def send(self, message: Message, parts: list[Bubble]) -> list[str]:
-        references = []
+    async def send(self, message: Message, parts: list[Bubble]) -> list[Receipt]:
+        receipts = []
         peer = message.peer
         target = f"/v2/groups/{peer.group}" if peer.group else f"/v2/users/{peer.user}"
         for seq, part in enumerate(parts, message.seq):
@@ -262,11 +263,17 @@ class QQClient(AbstractAsyncContextManager):
             else:
                 data.update(msg_type=0, content=plain_text(part))
             result = await self._request(target + "/messages", data)
-            self._record(peer, result)
+            mid = self._record(peer, result)
             detail = result.get("ext_info")
             idx = detail.get("ref_idx") if isinstance(detail, dict) else None
-            references.append(idx if isinstance(idx, str) and len(idx) <= 512 else "")
-        return references
+            receipts.append(
+                Receipt(
+                    mid,
+                    idx if isinstance(idx, str) and INDEX.fullmatch(idx) else "",
+                    target_ref if seq == message.seq and target_ref else "",
+                )
+            )
+        return receipts
 
     async def _download(self, url: str, limit: int) -> bytes | None:
         if url.startswith("//"):

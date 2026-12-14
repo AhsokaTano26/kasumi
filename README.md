@@ -179,11 +179,14 @@ audio_ids = []
 | `/a history 排练 from=用户OpenID after=2026-12-01 before=2027-01-01 page=2` | 按关键词、发言人和本地日期检索，含起始时间，不含截止时间。也可写 `after=2026-12-01T18:00+08:00`。机器人发言用 `from=bot`，昵称片段用 `name=小香` |
 | `/a history recent order=asc limit=5` | 按事件时间正序查看，默认倒序，每页 1 至 10 条 |
 | `/a history regex 第[一二]场 context=1` | 有限正则检索，限 100 字，禁用花括号、扩展分组和反向引用。正则和普通检索都可用 `context=0` 至 `5` 取前后文。每页连同上下文最多 11 条，相邻命中去重 |
-| `/a history show 编号`、`/a history around 编号` | 查看该条记录，或再带上前后各两条 |
-| `/a history files 文件名`、`/a read 编号 问题` | 检索收到的附件标记，或在临时链接仍可用时再次提问。重新读取会检查当前权限并调用模型 |
+| `/a history show 编号`、`/a history around 编号` | 查看该条记录和能匹配的引用，或查看前后各两条。可用 `id=消息ID` 或 `idx=引用索引` 替代编号，也可引用原消息后直接发送 `/a history show` |
+| `/a history files 文件名`、`/a read 编号 问题` | 单独检索附件清单，在临时链接仍有效时提问。可用 `/a read name=排练.txt 概括` 精确匹配不含空格的唯一文件名 |
+| `/a read quoted file=2 概括` | 引用原消息并读取第 2 份附件。也可用本地编号、`id=` 或 `idx=` 代替 `quoted`。附件序号见 `history show` |
 | `/a history clear confirm` | 清除当前聊天中自己的归档和相应回答。主人可用 `/a qq history 群ID clear confirm` 清除整群归档 |
 
-仅归档实际收到的非命令正文、附件名称和成功发出的模型回答，不补拉之前的历史或平台群文件目录。正文截取前 900 字并替换链接。每个范围默认最多 5000 条，按 `keep_days` 清理。链接缓存在内存中，最多 256 条、10 分钟，重启即失效。有 SQLite FTS5 trigram 时使用全文索引，短词或不支持时使用字面匹配。
+仅归档实际收到的非命令正文、内嵌消息摘要、支持识别的附件清单和成功发出的模型回答，不补拉之前的历史或平台群文件目录。正文截取前 900 字并替换链接。归档用摘要匹配 [QQ 消息 ID 和引用索引](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)，旧记录仍可用本地编号。每个范围默认最多 5000 条，按 `keep_days` 清理。有 SQLite FTS5 trigram 时使用全文索引，短词或不支持时使用字面匹配。
+
+附件清单每条最多 12 项。链接缓存在内存中，最多 256 条、10 分钟，重启即失效。`/a read` 将按当前聊天的媒体权限读取并调用模型，下载前复核记录仍有效。转发中的文档需要指定附件，重读每轮最多 3 个文件，图片遵守 `max_images`。不支持的格式、过期的链接或跨聊天的请求不会下载。
 
 #### 入群申请
 

@@ -289,7 +289,9 @@ async def test_visible_reference_is_separate_from_passive_reply_and_only_on_firs
         "message_id": "quoted=="
     }
     assert "message_reference" not in calls[1]
-    assert refs == ["SELF==", "SELF=="]
+    assert [ref.index for ref in refs] == ["SELF==", "SELF=="]
+    assert [ref.id for ref in refs] == ["out", "out"]
+    assert [ref.reference for ref in refs] == ["quoted==", ""]
 
 
 def test_bare_group_mention_can_be_distinguished_from_an_unusable_attachment():

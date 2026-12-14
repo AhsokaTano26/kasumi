@@ -5,6 +5,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import ClassVar
 
 import regex
 
@@ -45,6 +46,11 @@ def pattern(value: str) -> regex.Pattern:
 
 @dataclass
 class Query:
+    # Older archives only stored a trailing marker in the body.
+    filename_sql: ClassVar[str] = (
+        "coalesce((SELECT files FROM qq_history_refs r WHERE r.n=qq_history.n),"
+        "CASE WHEN instr(body,'[附件 ')>0 THEN substr(body,instr(body,'[附件 ')+4) ELSE '' END)"
+    )
     where: str
     args: list
     ascending: bool = False
@@ -100,6 +106,9 @@ class Query:
             result.match = pattern(query)
         elif len(query) > 100 or "\0" in query:
             raise ValueError("关键词限 100 字。")
+        elif op == "files" and query:
+            result.where += "AND instr(lower(" + cls.filename_sql + "),lower(?))>0 "
+            result.args.append(query)
         elif fts and len(query) >= 3:
             result.where += "AND n IN (SELECT rowid FROM qq_fts WHERE qq_fts MATCH ?) "
             result.args.append('"' + query.replace('"', '""') + '"')
