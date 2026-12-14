@@ -31,6 +31,7 @@ send-image user或group 目标ID [reply=消息ID] 目录别名/文件名
 recall 消息ID
 requests [页码]、resolve 请求ID
 history 群ID 关键词
+profile 群ID 成员ID
 pending 群ID [页码]、sync 群ID、review 申请编号
 hold、approve、decline 后接申请编号，拒绝时可附理由"""
 
@@ -327,6 +328,8 @@ class Console:
             return self.records.recent(key, number(params))
         if key == "history" and self.managed(first):
             return self.archive.search(Peer(self.bot, "bot", first), rest, admin=True)
+        if key == "profile" and self.managed(first) and valid(rest):
+            return self.archive.portraits.command(Peer(self.bot, rest, first), "")
         if key == "requests":
             return self.records.tickets(number(params))
         if key == "resolve":

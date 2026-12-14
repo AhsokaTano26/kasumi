@@ -26,6 +26,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a history 关键词 · /a read 编号 问题  检索已开启的本地归档
 /a history show · /a read quoted file=1 问题  查看引用消息或重读其附件
 /a remember 内容 · /a memory [关键词] · /a forget 编号  私聊笔记
+/a profile  查看本人在当前聊天的画像，群内结果公开可见
 /a bubbles [smart|short|plain|reset]  设置气泡
 /a clear  查看清除历史的方法
 也可以用 /k 代替 /a。"""
@@ -52,6 +53,7 @@ _COMMANDS = {
     "queue",
     "model",
     "memory",
+    "profile",
     "remember",
     "forget",
     "bubbles",

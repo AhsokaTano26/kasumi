@@ -409,6 +409,11 @@ class Engine:
                     return
                 else:
                     reply = "图片路径无效或未获授权。"
+            case "profile":
+                if self.admin:
+                    reply = self.admin.archive.portraits.command(peer, arg)
+                else:
+                    reply = "请在 QQ 内查看个人画像。"
             case "read" | "history":
                 if not self.admin:
                     reply = "请在 QQ 内使用历史归档功能。"
@@ -484,9 +489,9 @@ class Engine:
                     self.groups.clear(peer)
                     if self.admin:
                         self.admin.clear(peer)
-                    reply = "已清除本人在本聊天中的会话、归档、摘要、任务记录、私聊笔记和模型选择。"
+                    reply = "已清除本人在本聊天中的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择。"
                 else:
-                    reply = "发送 /a clear confirm 会删除本人在本聊天中的会话、归档、摘要、任务记录、私聊笔记和模型选择。"
+                    reply = "发送 /a clear confirm 会删除本人在本聊天中的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择。"
             case "switch":
                 if self.store.switch(key, arg):
                     self._stop(peer)

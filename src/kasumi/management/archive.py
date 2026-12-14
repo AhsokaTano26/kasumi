@@ -12,6 +12,7 @@ from kasumi.core.conversation import Message, Peer, Receipt
 from kasumi.core.groups import plain
 from kasumi.management.history_assets import descriptions, digest, inventory, read_asset
 from kasumi.management.history_query import Query, positive, radius
+from kasumi.management.portraits import Portraits
 
 
 def room(peer: Peer) -> str:
@@ -30,6 +31,7 @@ class Archive:
     ):
         self.opts, self.db, self.bot = opts, db, bot
         self.history, self.access = history or HistoryOptions(), access or Access()
+        self.portraits = Portraits(db, self.history, self.access, bot)
         self.media: OrderedDict[int, tuple[float, Message]] = OrderedDict()
         db.executescript("""
             CREATE TABLE IF NOT EXISTS qq_history(
@@ -203,6 +205,8 @@ class Archive:
                 self.db.execute(
                     "INSERT INTO qq_history_meta(n,kind) VALUES(?,?)", (result.lastrowid, kind)
                 )
+                if not reply and kind != "command":
+                    self.portraits.observe(msg, result.lastrowid, stamp)
             else:
                 self.db.execute(
                     "DELETE FROM qq_history WHERE n IN (SELECT n FROM qq_history "
@@ -218,6 +222,7 @@ class Archive:
 
     def clear(self, peer: Peer, *, whole: bool = False):
         with self.db:
+            self.portraits.clear(peer, whole=whole)
             if whole:
                 self.db.execute(
                     "DELETE FROM qq_history WHERE bot=? AND room=?", (self.bot, room(peer))

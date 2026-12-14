@@ -109,6 +109,8 @@ class AgentHarness:
         # Background work cannot consume live channel tools, handoffs or reply controls.
         channel = None if turn.background else self.admin
         context = [recalled]
+        if self.admin and cfg.memory.enabled:
+            context.append(self.admin.archive.portraits.context(peer))
         if channel:
             context.append(await channel.profiles.describe(msg))
         if not turn.background:

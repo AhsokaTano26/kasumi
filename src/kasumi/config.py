@@ -182,6 +182,13 @@ class Memory(Options):
 
 class HistoryOptions(Options):
     record_all: bool = False
+    profiles: bool = False
+
+    @model_validator(mode="after")
+    def validate_profiles(self) -> Self:
+        if self.profiles and not self.record_all:
+            raise ValueError("个人画像需要开启 history.record_all")
+        return self
 
 
 class Background(Options):
