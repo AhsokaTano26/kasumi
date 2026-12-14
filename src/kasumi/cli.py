@@ -131,8 +131,13 @@ async def run(
                     loop = asyncio.get_running_loop()
                     task = asyncio.current_task()
                     if task:
+                        handoff = None
+                        if health.launch:
+                            from kasumi.upgrade import spawn
+
+                            handoff = partial(spawn, config, health.instance)
                         engine.restart = Restart(
-                            partial(check_restart, settings, config), task.cancel
+                            partial(check_restart, settings, config), task.cancel, handoff
                         )
                     if task and sys.platform != "win32":
                         loop.add_signal_handler(signal.SIGTERM, task.cancel)

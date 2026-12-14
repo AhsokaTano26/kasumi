@@ -7,11 +7,10 @@ import stat
 import subprocess
 import sys
 import time
-import uuid
 from pathlib import Path
 
 from kasumi.config import Settings
-from kasumi.release import Failure, Manager
+from kasumi.release import Failure, Manager, release_name
 from kasumi.service import LAUNCH_ENV, Health, active_id, backup, instance_lock
 
 STABILITY_SECONDS = 6
@@ -119,7 +118,7 @@ class Daemon:
         raise Failure("旧版本仍有任务，未切换。")
 
     def backup(self, version: Path):
-        name = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8] + ".sqlite3"
+        name = release_name() + ".sqlite3"
         folder = self.settings.home / "backups"
         if folder.is_symlink():
             raise Failure("备份目录不能是符号链接。")
@@ -251,7 +250,7 @@ def execute(settings: Settings, args) -> int:
                     raise Failure(
                         "启动或更新需要在 Kasumi 源码仓库使用 uv run --locked kasumi up。"
                     )
-                name = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
+                name = release_name()
                 print("正在构建独立版本", name, flush=True)
                 manager.build(name)
                 manager.activate(name)

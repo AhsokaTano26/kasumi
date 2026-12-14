@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Replace the network boundaries only in the disposable source checkout.
 STUB = """
+import json
 from pathlib import Path
 from kasumi.core.conversation import Receipt
 
@@ -24,16 +25,19 @@ async def _offline(self):
     self.ready = True
     while True:
         if Path("restart").exists():
+            mid = Path("restart").read_text()
             Path("restart").unlink()
             self._dispatch({"op": 0, "t": "GROUP_AT_MESSAGE_CREATE", "s": 1, "d": {
-                "id": "owner-restart", "group_openid": "group1", "content": "重启一下",
+                "id": mid, "group_openid": "group1", "content": "重启一下吧",
+                "message_type": 103, "msg_elements": [{"msg_idx": "earlier", "content": "晚上好"}],
                 "author": {"member_openid": "alice"},
             }})
         await asyncio.sleep(0.1)
 
 async def _send(self, message, parts):
-    Path("ack").write_text("confirmed")
-    return [Receipt("delivered")]
+    with Path("ack").open("a") as out:
+        out.write(json.dumps([VERSION, message.peer.group, message.id, message.seq, parts]) + "\\n")
+    return [Receipt("delivered-" + message.id + str(message.seq))]
 
 Gateway.run = _offline
 QQClient.send = _send
@@ -83,37 +87,52 @@ def verify(tmp: Path):
     def started():
         return (source / "started").read_text().splitlines()
 
+    def request(mid, expected, after):
+        before = state()
+        (source / "restart").write_text(mid)
+        until = time.monotonic() + 60
+        path = source / "ack"
+        while time.monotonic() < until:
+            replies = (
+                [json.loads(row) for row in path.read_text().splitlines()] if path.exists() else []
+            )
+            matching = [row for row in replies if row[2] == mid]
+            if len(matching) >= 2:
+                first, last = matching
+                assert first[1:4] == ["group1", mid, 1] and "重启" in first[4][0]
+                assert last == [after, "group1", mid, 2, [expected]], last
+                status = state()
+                assert status["status"] == "ready" and status["instance"] != before["instance"]
+                assert status["launch"] != before["launch"]
+                print("Verified restart", mid, after, expected, flush=True)
+                return
+            time.sleep(0.1)
+        raise AssertionError((links / "kasumi.log").read_text()[-2000:])
+
     try:
         update("one")
         invoke("up")
         assert started() == ["one"]
         one = (links / "current").resolve(strict=True)
-        launch = state()["launch"]
-        instance = state()["instance"]
+        success = "⭐ Kasumi 重启完成，已重新上线！"
+        request("unchanged", success, "one")
+        assert started() == ["one", "one"] and one == (links / "current").resolve(strict=True)
+        assert not (links / "previous").exists()
         update("two")
-        (source / "restart").touch()
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            status = state()
-            if status["instance"] != instance and status["status"] == "ready":
-                break
-            time.sleep(0.1)
-        else:
-            raise AssertionError("Owner restart failed")
-        assert (source / "ack").read_text() == "confirmed"
-        assert status["launch"] == launch and started() == ["one", "one"]
+        request("changed", success, "two")
         invoke("status")
-        invoke("up")
         two = (links / "current").resolve(strict=True)
         assert one != two and (links / "previous").resolve(strict=True) == one
         assert started() == ["one", "one", "two"], started()
         update("broken")
-        assert "已恢复" in invoke("up", 1).stderr
+        request("rollback", "⚠ Kasumi 新版本启动失败，已恢复原版本。", "two")
         assert (links / "current").resolve(strict=True) == two
         assert (links / "previous").resolve(strict=True) == one
         assert started()[-2:] == ["broken", "two"]
         invoke("rollback")
         assert started()[-1] == "one" and (links / "current").resolve(strict=True) == one
+        assert len((source / "ack").read_text().splitlines()) == 6
+        assert not list((home / "state").glob(".restart-*.json"))
         assert "offline-only" not in (links / "kasumi.log").read_text()
         print("Verified isolated builds, owner restart, update, automatic and manual rollback")
     finally:

@@ -7,11 +7,13 @@ import os
 import re
 import sqlite3
 import stat
+import subprocess
 import tempfile
 import time
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,15 +34,22 @@ log = logging.getLogger(__name__)
 class Restart:
     """Coalesce requests and let the QQ acknowledgement finish before stopping intake."""
 
-    def __init__(self, check: Callable[["Peer"], bool], stop: Callable[[], None]):
+    def __init__(
+        self,
+        check: Callable[["Peer"], bool],
+        stop: Callable[[], None],
+        handoff: Callable[[notice.Ticket], subprocess.Popen] | None = None,
+    ):
         self.check = check
         self.stop = stop
+        self.handoff = handoff
+        self.job: subprocess.Popen | None = None
         self.pending = False
         self.requested = False
         self.ticket: notice.Ticket | None = None
 
     async def request(self, channel: "Channel", message: "Message"):
-        if self.pending or self.requested:
+        if self.pending or self.requested or (self.job and self.job.poll() is None):
             return
         self.pending = True
         try:
@@ -54,6 +63,17 @@ class Restart:
             )
             if not receipts or not receipts[0].id:
                 log.warning("未收到重启提示的 QQ 回执 %s，保留当前进程", message.log_id)
+                return
+            if self.handoff:
+                try:
+                    self.job = self.handoff(ticket)
+                    log.info("已确认重启请求 %s，开始检查更新", message.log_id)
+                except (OSError, subprocess.SubprocessError):
+                    log.warning("无法启动更新检查，保留当前进程")
+                    if ticket.peer.group:
+                        await channel.send(
+                            replace(message, seq=ticket.seq), [notice.TEXT["failed"]]
+                        )
                 return
             self.ticket = ticket
             self.requested = True
@@ -223,6 +243,8 @@ class Health:
         if not re.fullmatch("[a-f0-9]{32}", resume):
             resume = ""
         while True:
+            if app.restart and app.restart.job:
+                app.restart.job.poll()
             workers = app.workers
             pollers = [workers.poller, app.admin.monitor if app.admin else None]
             live = all(task is None or not task.done() for task in pollers)

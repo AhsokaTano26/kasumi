@@ -89,6 +89,18 @@ def test_switch_and_rollback_preserves_installations_and_checks_health(releases)
     assert (manager.root / "releases/two/bin/kasumi").is_file()
 
 
+def test_restart_verifies_the_same_release_without_replacing_rollback_target(releases):
+    manager, host = releases
+    manager.activate("one")
+    manager.activate("two")
+    host.actions.clear()
+    manager.activate("two", restart=True)
+    assert host.actions == [(key, "two") for key in ["check", "idle", "stop", "start", "health"]]
+    assert manager.link("current").name == "two" and manager.link("previous").name == "one"
+    with pytest.raises(release.Failure):
+        manager.activate("two")
+
+
 def test_automatic_rollback_health_check_and_no_switch_on_preflight_failure(releases):
     manager, host = releases
     manager.activate("one")

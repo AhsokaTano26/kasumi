@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import threading
+import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -13,6 +14,10 @@ from pathlib import Path
 
 class Failure(Exception):
     pass
+
+
+def release_name() -> str:
+    return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
 
 
 @contextmanager
@@ -55,6 +60,7 @@ class Manager:
         self.root = home / directory
         self.project = project or Path(__file__).resolve().parents[2]
         self.host = host
+        self._lock = None
 
     @contextmanager
     def locked(self):
@@ -67,7 +73,23 @@ class Manager:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Failure("已有发布任务正在执行。") from None
-            yield
+            self._lock = f
+            try:
+                self.phase("prepare")
+                yield
+            finally:
+                self._lock = None
+
+    def phase(self, name: str):
+        """Readers only consider this short status while the release lock is held."""
+        if self._lock:
+            try:
+                self._lock.seek(0)
+                self._lock.write(name.encode("ascii"))
+                self._lock.truncate()
+                self._lock.flush()
+            except OSError:
+                pass  # The display cannot block recovery.
 
     def version(self, name: str, *, prepared=True) -> Path:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", name):
@@ -106,6 +128,7 @@ class Manager:
     def build(self, name: str):
         from kasumi.source import digest, record_origin
 
+        self.phase("build")
         before = digest(self.project)
         dest = self.version(name, prepared=False)
         dest.mkdir(parents=True, mode=0o700, exist_ok=False)
@@ -134,16 +157,20 @@ class Manager:
         (dest / ".complete").touch(mode=0o600, exist_ok=False)
         print("已构建", dest, flush=True)
 
-    def activate(self, name: str, *, rollback: bool = False):
+    def activate(self, name: str, *, rollback: bool = False, restart: bool = False):
         new = self.version(name)
         old = self.link("current")
         self.link("previous")
-        if old == new:
+        if old == new and not restart:
             raise Failure("该版本已是当前版本。")
+        self.phase("check")
         self.host.check(new)
         if old:
+            self.phase("drain")
             self.host.wait_idle(old, allow_offline=rollback)
-            self.host.backup(new if rollback else old)
+            if old != new:
+                self.phase("backup")
+                self.host.backup(new if rollback else old)
         else:
             self.host.require_stopped(new)
         with _switch_window() as checkpoint:
@@ -151,21 +178,26 @@ class Manager:
         print("已切换并确认 QQ 连接", new.name)
 
     def _switch_and_verify(self, old: Path | None, new: Path, checkpoint):
+        self.phase("switch")
         if old:
             self.host.stop()
         try:
             checkpoint()
-            self.switch("current", new)
+            if old != new:
+                self.switch("current", new)
             self.host.start(new)
+            self.phase("verify")
             checkpoint(lambda: self.host.wait_online(new))
-            if old:
+            if old and old != new:
                 self.switch("previous", old)
         except (Failure, OSError, subprocess.SubprocessError, KeyboardInterrupt) as original:
+            self.phase("recover")
             try:
                 if self.link("current") == new:
                     self.host.stop()
                 if old:
-                    self.switch("current", old)
+                    if old != new:
+                        self.switch("current", old)
                     self.host.start(old)
                     self.host.wait_online(old)
                 elif self.link("current") == new:
