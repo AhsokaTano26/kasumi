@@ -106,12 +106,14 @@ def parse_incoming(message: Message) -> Command | None:
     if (
         not message.ambient
         and not message.record_only
-        and not message.structured
-        and not message.has_media
         and not message.attachment_present
-        and not message.quote
-        and not message.ref
-        and not message.embedded
+        and (
+            message.body_kind == "reply"
+            or (
+                message.body_kind == "text"
+                and not (message.has_media or message.quote or message.ref or message.embedded)
+            )
+        )
         and not message.archive_number
         and len(message.text) <= 64
         and _RESTART.fullmatch(re.sub(r"[ \t　]", "", message.text.strip()))

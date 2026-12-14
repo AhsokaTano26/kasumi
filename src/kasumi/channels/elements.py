@@ -301,14 +301,23 @@ def decode(
         peer = Peer(app_id, user, gid)
     except ValueError:
         return filtered("发送者或群标识无效")
-    auxiliary = data.get("message_type") in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
+    typ = data.get("message_type")
+    auxiliary = typ in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
     imgs, quote, pdf, files, embedded, assets = _extract(data, auxiliary, names, log_id)
     refs = indices(data)
-    if data.get("message_type") == 103 and "ref_msg_idx" not in refs:
+    if typ in (103, "103") and "ref_msg_idx" not in refs:
         parent = next(_items(data.get("msg_elements")), {}).get("msg_idx")
         if isinstance(parent, str) and INDEX.fullmatch(parent) and parent != refs.get("msg_idx"):
             refs["ref_msg_idx"] = parent
     text = "" if auxiliary else render(content, names).strip()
+    # A QQ reply has its own top-level author and content. Never parse a nested
+    # message, a forward or an unknown structured payload as a control request.
+    body_kind = "other"
+    if not auxiliary and typ in (None, 0, "0", 103, "103"):
+        if refs.get("ref_msg_idx") or (typ in (103, "103") and quote):
+            body_kind = "reply"
+        elif typ in (None, 0, "0") and not data.get("msg_elements"):
+            body_kind = "text"
     if re.fullmatch(r"[\s\u200b\ufeff]+", text):
         text = ""
     bare = not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx"))
@@ -316,7 +325,6 @@ def decode(
     if bare:
         # GROUP_AT itself is the address. QQ strips the leading mention, so
         # neither an echo in mentions nor a redundant text field is required.
-        typ = data.get("message_type")
         if (
             not (group and addressed)
             or (typ is not None and str(typ) != "0")
@@ -361,7 +369,7 @@ def decode(
         pdf,
         sender=_label(author),
         attachment_present=bool(data.get("attachments")),
-        structured=data.get("message_type") not in (None, 0, "0") or bool(data.get("msg_elements")),
+        body_kind=body_kind,
         sent_at=_timestamp(data.get("timestamp")),
         embedded=embedded,
         assets=assets,

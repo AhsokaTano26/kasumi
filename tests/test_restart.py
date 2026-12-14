@@ -86,11 +86,45 @@ def test_only_direct_qq_text_can_trigger_restart():
     assert parse(message_type=103) is None
     assert parse(msg_elements=[{"content": "重启"}]) is None
     assert parse(attachments=[{"content_type": "unknown"}]) is None
-    assert parse(message_scene={"ext": ["ref_msg_idx=1"]}) is None
+    assert parse(message_scene={"ext": ["ref_msg_idx=1"]}) == ("restart", "")
     assert parse(message_type=101) is None
     assert parse(message_type=102) is None
     assert parse_incoming(Message(ALICE, "1", "重启", quote="来自转发")) is None
     assert parse_incoming(Message(ALICE, "1", "重启", images=("x",))) is None
+
+
+@pytest.mark.parametrize("group", [True, False])
+def test_reply_restart_uses_only_the_author_text_and_never_the_quoted_payload(group):
+    data = {
+        "id": "owner-reply",
+        "message_type": 103,
+        "author": {"member_openid" if group else "user_openid": "alice"},
+        "msg_elements": [{"content": "晚上好", "author": {"id": "bot"}}],
+    }
+    if group:
+        data.update(group_openid="g1", mentions=[{"id": "self", "is_you": True}])
+
+    def command(text, **extra):
+        frame = {
+            "op": 0,
+            "t": "GROUP_MESSAGE_CREATE" if group else "C2C_MESSAGE_CREATE",
+            "d": data | {"content": ("<@self> " if group else "") + text} | extra,
+        }
+        msg = decode("123", frame, full_groups=["g1"])
+        return parse_incoming(msg) if msg else None
+
+    assert command("重启一下吧") == ("restart", "")
+    assert command("重启一下吧", message_scene={"ext": ["ref_msg_idx=101"]}) == ("restart", "")
+    assert command("重启一下吧", attachments=[{"content_type": "image/png"}]) is None
+    assert command("重启一下吧", message_type=102) is None
+    assert command("重启一下吧", message_type=101) is None
+    assert command("重启一下吧", message_type=3) is None
+    if group:
+        assert command("重启一下吧", mentions=[]) is None
+    data["msg_elements"] = [{"content": "重启一下吧", "msg_idx": "x", "author": {"id": "alice"}}]
+    assert command("") is None
+    assert command("你怎么看") is None
+    assert command("别重启") is None
 
 
 @pytest.mark.parametrize("peer", [ALICE, GROUP])
@@ -258,11 +292,14 @@ async def test_full_qq_restart_releases_service_lock_and_ignores_redelivery(tmp_
         self._dispatch(
             {
                 "op": 0,
-                "t": "GROUP_AT_MESSAGE_CREATE",
+                "t": "GROUP_MESSAGE_CREATE",
                 "s": 1,
                 "d": {
                     "id": "same",
-                    "content": "请重启一下",
+                    "content": "<@kasumi> 重启一下吧",
+                    "mentions": [{"id": "kasumi", "is_you": True}],
+                    "message_type": 103,
+                    "msg_elements": [{"msg_idx": "earlier", "content": "晚上好"}],
                     "group_openid": "g1",
                     "author": {"member_openid": "alice"},
                 },
