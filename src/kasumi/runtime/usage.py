@@ -63,6 +63,7 @@ class ModelLog:
         self.elapsed = 0.0
         self.rounds: list[dict[str, int]] = []
         self.search_calls = 0
+        self.tools_changed: bool | None = None
         self.observed = 0
         self.retries = self.resumes = 0
         self.phase = "准备请求"
@@ -155,7 +156,7 @@ class ModelLog:
             logging.WARNING if failure else logging.INFO,
             "%s %s%s model=%s%s%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "
             "input_tokens=%s output_tokens=%s total_tokens=%s cached_tokens=%s reasoning_tokens=%s "
-            "web_search_calls=%s cache_write_tokens=%s",
+            "web_search_calls=%s cache_write_tokens=%s%s",
             self.log_id,
             self.kind,
             result,
@@ -173,4 +174,5 @@ class ModelLog:
             total("reasoning_tokens"),
             self.search_calls if self.rounds and self.observed == len(self.rounds) else "-",
             total("cache_write_tokens"),
+            f" 工具切换={int(self.tools_changed)}" if self.tools_changed is not None else "",
         )

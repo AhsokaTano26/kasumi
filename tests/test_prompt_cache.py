@@ -9,7 +9,7 @@ from test_runtime import response
 from test_streams import events, sse
 
 from kasumi import metrics
-from kasumi.config import ConfigError, OpenAI, Tools, load
+from kasumi.config import Access, ConfigError, OpenAI, PageReader, Settings, Tools, load
 from kasumi.core.conversation import Message
 from kasumi.core.harness import AgentTurn
 from kasumi.runtime import ModelError, Request, cache
@@ -330,3 +330,113 @@ async def test_followup_preserves_markers_without_comparing_or_replaying_a_compl
     assert records[2]["prompt_cache_options"] == {"mode": "explicit"}
     assert records[2]["input"][:-2] == records[1]["input"]
     assert records[2]["input"][-1]["output"] == "document"
+
+
+async def test_restricted_draw_preserves_other_tools_and_permissions_across_a_continuation():
+    records, calls = [], []
+
+    async def read(query):
+        calls.append(query)
+        return "document"
+
+    async def endpoint(req):
+        records.append(json.loads(req.content))
+        if len(records) == 1:
+            call = {
+                "type": "function_call",
+                "name": "read",
+                "call_id": "read_once",
+                "arguments": '{"query":"example"}',
+            }
+            return httpx.Response(200, json=response() | {"output": [call]})
+        return httpx.Response(200, json=response("ok"))
+
+    box = Toolbox(Tools())
+    box.functions["read"] = lookup("read", "read", read)
+    config = OpenAI(api_key="example", web_search=True)
+    async with Runtime(config, transport=httpx.MockTransport(endpoint)) as runtime:
+        result = await runtime.generate(sample(4, drawing_blocked=True, tools=box, web_search=True))
+    assert result == "ok" and calls == ["example"]
+    first, continued = records
+    assert (
+        first["tool_choice"]
+        == continued["tool_choice"]
+        == {
+            "type": "allowed_tools",
+            "mode": "auto",
+            "tools": [{"type": "function", "name": "read"}, {"type": "web_search"}],
+        }
+    )
+    assert first["tools"] == continued["tools"]
+    assert [t.get("name", t["type"]) for t in first["tools"]] == [
+        "draw_image",
+        "read",
+        "web_search",
+    ]
+    assert continued["input"][:-2] == first["input"]
+    assert continued["input"][-1]["output"] == "document"
+
+
+@pytest.mark.parametrize("reject", [False, True])
+async def test_turn_specific_url_stays_out_of_the_stable_prefix_and_cannot_leak(reject, caplog):
+    cfg = Settings(
+        access=Access(owners=["alice"]), tools=Tools(pages=PageReader(hosts=["docs.test"]))
+    )
+    records = []
+    caplog.set_level(logging.INFO, logger="kasumi.runtime")
+
+    async def endpoint(req):
+        body = json.loads(req.content)
+        records.append(body)
+        if reject and len(records) == 1:
+            param = f"input[{len(body['input']) - 2}].type"
+            return httpx.Response(400, json={"error": {"param": param, "message": "unsupported"}})
+        return httpx.Response(200, json=response("ok"))
+
+    async with Runtime(
+        OpenAI(api_key="key", web_search=True), transport=httpx.MockTransport(endpoint)
+    ) as runtime:
+        for path in ("one", "two", ""):
+            url = "https://docs.test/" + path if path else "chat"
+            box = Toolbox.build(cfg, ALICE, url)
+            await runtime.generate(sample(4, tools=box, web_search=True, text=url))
+    assert len(records) == 3 + int(reject)
+    first, second, last = records[0], records[-2], records[-1]
+    assert first["input"][-2]["type"] == "additional_tools"
+    assert first["input"][-2]["role"] == "developer" and "prompt_cache_breakpoint" not in str(
+        first["input"][-2]
+    )
+    assert "docs.test/one" not in str(second)
+    assert "read_page" not in str(last) and "docs.test" not in caplog.text
+    if reject:
+        assert second["tools"][0]["name"] == "read_page" and "additional_tools" not in str(second)
+    else:
+        assert first["tools"] == second["tools"] == last["tools"] == [{"type": "web_search"}]
+        assert first["input"][:-2] == second["input"][:-2] == last["input"][:-1]
+        assert "首差=本轮工具" in caplog.text
+    assert "prompt_cache_options" in last
+
+
+@pytest.mark.parametrize("reject", [False, True])
+async def test_search_size_is_opt_in_and_only_that_option_can_downgrade(reject):
+    records = []
+
+    async def endpoint(req):
+        records.append(json.loads(req.content))
+        if reject and len(records) == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"param": "tools[0].search_context_size", "message": "unsupported"}},
+            )
+        return httpx.Response(200, json=response("ok"))
+
+    cfg = OpenAI(api_key="test", web_search=True, web_search_context_size="low")
+    async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as runtime:
+        for n in (4, 5):
+            await runtime.generate(sample(n, web_search=True, concise=True))
+        await runtime.generate(sample(6, web_search=False))
+    assert len(records) == 3 + int(reject)
+    assert records[0]["tools"] == [{"type": "web_search", "search_context_size": "low"}]
+    assert records[-2]["tools"] == ([{"type": "web_search"}] if reject else records[0]["tools"])
+    assert all("prompt_cache_options" in p for p in records)
+    assert "tools" not in records[-1]

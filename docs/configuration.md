@@ -149,6 +149,10 @@ reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
 
 Kasumi 将固定的人设和回复规则放在输入开头，按[官方提示缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching)给固定指令和已有历史设置最多四个显式断点。身份、时间、记忆、群聊摘录和本轮问题仍逐次更新。工具始终按权限提供。历史窗口较长时，主对话按两轮或四轮对齐，窗口最早的至多三轮单独标明时间顺序，放在主对话后供参考。保留的每轮问答只发一次，数据库顺序、历史上限和归档规则不变。
 
+在已获准画图的聊天里，画图定义尽量保持不变。若当前消息不允许画图，Kasumi 会用 [`allowed_tools`](https://developers.openai.com/api/docs/guides/function-calling#tool-choice) 只开放本轮能用的工具，其他工具也不可用时设为 `none`。本地不会给受限消息注册画图处理函数，实际生成前仍会再次核对权限。聊天本身没有画图权限时不会发送画图定义。若接口拒绝限制参数，程序会先去掉被禁用的工具再发送。
+
+指定网页和音频转写的参数取决于本条消息。Kasumi 用 [`additional_tools`](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input) 把当轮定义放在历史断点之后。收到下一条消息时会重新生成参数，不沿用之前工具定义里的网址或视频编号。工具调用的后续轮次沿用相同定义和限制，已执行的工具不会因格式回退而重放。
+
 同一会话的下一轮可用上次响应标识请求[缓存诊断](https://developers.openai.com/api/docs/guides/prompt-caching/diagnostics)。本地只在内存中保留最近 128 个会话的对照记录，包含短期标识和带随机密钥的内容摘要，超过 30 分钟不再使用。对照不续接服务端对话，不改变存储选项。若端点明确拒绝对照参数或缓存格式，当前进程停用相应优化。缓存写入和读取费率可能不同，请结合实际用量判断。
 
 ## 模型接口和流式回复
@@ -176,6 +180,8 @@ web_search_terminal = false
 总开关默认关闭。打开后主人私聊可以搜索，`web_search_groups` 中各群获准聊天的成员也能使用。群列表默认为空。终端开关默认开启，受总开关约束。以上示例只允许主人私聊和指定群搜索，保留原有的群准入和 @ 要求。请填写群 OpenID，新增群需另外列入。共享个人画像不会改变联网范围。
 
 可直接问「帮我查一下今天的官方公告，附上来源」。模型按需决定是否检索，闲聊和改写无需强制搜索。搜索可能产生额外费用，避免发送需要保密的查询。QQ Markdown 支持显示行内来源链接，纯文本保留来源网址。`web_search_calls` 是本轮模型返回的网页工具调用条数，不等同于计费次数。日志不输出搜索词、结果或来源地址。
+
+针对同一对话中已核实、仍有效的内容，Kasumi 会优先沿用已有来源。明确要求重查、需要最新消息或资料不足时仍会检索。启用[提示缓存](#提示缓存)的前台聊天可以在 `[openai]` 设置 `web_search_context_size`，不填时沿用服务端默认值。[搜索上下文大小](https://developers.openai.com/api/docs/guides/tools-web-search#search-context-size)可以选 `low`、`medium` 或 `high`。更小的范围可能减少可供核实的材料，不保证节省固定数量的 Token。为了保持工具定义一致，程序不会随问题切换这个参数。
 
 ## 按需画图和改图
 

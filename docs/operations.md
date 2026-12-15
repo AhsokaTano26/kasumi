@@ -150,6 +150,8 @@ tail -F .kasumi/background/kasumi.log
 
 `cached_tokens` 是实际读取量，`cache_write_tokens` 是服务端报告的写入量。若返回诊断，`diagnostic` 和 `reason` 表示服务端判定，`comparison_reusable_tokens` 和 `cache_missed_tokens` 分别表示上次可复用量与本次估计错失量。用 `生成完成` 统计总量，避免把首轮对照再加一次。
 
+主人私聊发送 `/a diagnose`，有相应日志时会额外列出实际联网和可用工具切换的缓存命中率。前者只统计 `web_search_calls > 0` 的回答，后者只统计 `工具切换=1` 的回答。同一条回答可能属于两组。首次请求没有可比样本，会省略切换标记。即使工具可用性改变，固定定义仍有机会复用。核对日志时请区分 `首差=模型或工具`（请求开头变化）和 `首差=本轮工具`（历史之后的定义变化）。联网可能增加本轮输入，分析时要同时比较缓存读取量和输入总量。
+
 ## 健康检查与备份
 
 `kasumi health` 检查本机连接状态和后台服务心跳，前台面板模式下约每秒更新，其他模式约每 5 秒更新，超过 35 秒或 WebSocket 未就绪会返回非零。它不验证 OpenAI 额度。`kasumi health --idle` 在有运行中任务时返回 3。macOS 和 Linux 还会验证同一状态目录与 AppID 的网关锁。`kasumi health --stopped` 可检查网关是否已完全退出。

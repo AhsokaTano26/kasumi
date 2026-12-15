@@ -83,6 +83,7 @@ class Baseline:
     at: float
     response_id: str
     layout: tuple[tuple[str, bytes], ...]
+    available: bytes
 
 
 @dataclass(frozen=True, repr=False)
@@ -91,6 +92,11 @@ class Comparison:
     layout: tuple[tuple[str, bytes], ...]
     previous: Baseline | None
     history: int
+    available: bytes
+
+    @property
+    def tools_changed(self) -> bool | None:
+        return self.previous.available != self.available if self.previous else None
 
     def options(self, *, compare: bool = True) -> dict:
         opts = {"mode": "explicit"}
@@ -107,8 +113,10 @@ class Comparison:
             zip(self.layout, self.previous.layout, strict=False)
         ):
             if kind != prior_kind or digest != old:
-                if kind == "历史问" and prior_kind in ("背景", "本轮"):
+                if kind == "历史问" and prior_kind in ("背景", "本轮工具", "本轮"):
                     return "历史追加", index, common
+                if "本轮工具" in (kind, prior_kind):
+                    return "本轮工具", index, common
                 return kind, index, common
             common += int(kind in {"历史问", "历史答"})
         if len(self.layout) != len(self.previous.layout):
@@ -124,6 +132,9 @@ class PromptCache:
         self._seen: OrderedDict[bytes, Baseline] = OrderedDict()
         self.compare = True
         self.disabled = False
+        self.additional_tools = True
+        self.restrict_tools = True
+        self.search_size = True
 
     def _hash(self, value) -> bytes:
         if not isinstance(value, str):
@@ -137,9 +148,15 @@ class PromptCache:
         effort: str | None,
         messages: list[dict],
         history: int,
+        *,
+        available: list[dict] | None = None,
+        low_verbosity: bool = False,
     ) -> Comparison:
-        layout = [("模型或工具", self._hash((request.model, effort, tools)))]
+        layout = [("模型或工具", self._hash((request.model, effort, low_verbosity, tools)))]
         for index, msg in enumerate(messages):
+            if msg.get("type") == "additional_tools":
+                layout.append(("本轮工具", self._hash(msg["tools"])))
+                continue
             if index == 0:
                 kind = "常驻指令"
             elif index <= 2 * history:
@@ -169,7 +186,11 @@ class PromptCache:
         while self._seen and next(iter(self._seen.values())).at < cutoff:
             self._seen.popitem(last=False)
         return Comparison(
-            request.cache_scope, tuple(layout), self._seen.get(request.cache_scope), history
+            request.cache_scope,
+            tuple(layout),
+            self._seen.get(request.cache_scope),
+            history,
+            self._hash(tools if available is None else available),
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -178,7 +199,9 @@ class PromptCache:
         ident = response_field(response, "id")
         if not isinstance(ident, str) or not re.fullmatch(r"resp_[A-Za-z0-9_-]{1,240}", ident):
             ident = ""
-        self._seen[comparison.scope] = Baseline(time.monotonic(), ident, comparison.layout)
+        self._seen[comparison.scope] = Baseline(
+            time.monotonic(), ident, comparison.layout, comparison.available
+        )
         self._seen.move_to_end(comparison.scope)
         while len(self._seen) > 128:
             self._seen.popitem(last=False)

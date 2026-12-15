@@ -38,6 +38,7 @@ stream_idle_seconds = 30
 resume_attempts = 0 # 设为 1 或 2 会启用 Responses 后台模式并允许服务端临时保存以续接
 retry_transient = 0 # 连接建立失败、早期 5xx 或临时限流，可选 1 或 2 次重试
 web_search = false # 联网总开关。打开后允许主人私聊按需使用 Responses 网页搜索
+# web_search_context_size = "medium" # 缓存优化开启时可选 low、medium、high，不填沿用服务端默认值
 web_search_groups = [] # 额外允许按需搜索的群 OpenID，仅该群内生效
 web_search_terminal = true # 总开关开启时是否也允许本地终端搜索
 # image_model = "gpt-image-2.5-flare" # 指定后允许 QQ 主人私聊按需画图和改图，单独计费

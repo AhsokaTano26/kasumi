@@ -211,6 +211,28 @@ async def test_diagnosis_is_a_read_only_turn_and_cannot_disclose_tools_to_groups
         assert ("55.5%" in api.answer(local)[0]) == (not peer.group)
 
 
+async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, monkeypatch):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, _):
+        app.inspector.stats.started = 1
+        log_file(tmp_path).write_text(
+            entries(
+                "runtime.usage #1 生成完成 model=a input_tokens=1000 cached_tokens=500 web_search_calls=2 工具切换=1",
+                "runtime.usage #2 生成完成 model=a input_tokens=500 cached_tokens=0 web_search_calls=0 工具切换=1",
+                "runtime.usage #3 生成完成 model=a input_tokens=300 cached_tokens=200 web_search_calls=1 工具切换=0",
+            )
+        )
+        model.generate = AsyncMock(side_effect=ModelError("offline"))
+        private = send("/a diagnose", ALICE)
+        await app.drain()
+        reply = api.answer(private)[0]
+        assert "实际联网 2 次，缓存命中 53.8%" in reply
+        assert "可用工具切换 2 次，缓存命中 33.3%" in reply
+        group = send("/a diagnose", GROUP)
+        await app.drain()
+        assert "%" not in api.answer(group)[0]
+        model.generate.assert_not_awaited()
+
+
 async def test_owner_timeout_diagnosis_does_not_depend_on_a_second_model_call(
     tmp_path, monkeypatch
 ):

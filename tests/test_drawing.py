@@ -267,6 +267,82 @@ async def test_model_controls_drawing_without_keywords_and_only_for_authorized_t
     assert not OWNER.can_draw(cfg)
 
 
+@pytest.mark.parametrize("web", [True, False])
+async def test_cached_draw_turns_keep_the_same_prefix_and_recheck_their_scope(
+    tmp_path, web, caplog
+):
+    cfg = configured(tmp_path, model="gpt-6.3-astra", web_search=web, web_search_groups=["room"])
+    payloads = []
+    caplog.set_level(logging.INFO, logger="kasumi.runtime")
+
+    async def api(req):
+        assert req.url.path == "/v1/responses"
+        payloads.append(json.loads(req.content))
+        return httpx.Response(200, json=response("ok"))
+
+    async with running(cfg, api) as (engine, _):
+        sid = engine.store.active(GROUP.key)
+        for n in range(6):
+            engine.store.save(GROUP.key, sid, f"question {n}", f"answer {n}")
+        for n, ambient in enumerate((False, True, False)):
+            msg = Message(GROUP, str(n), "继续", ambient=ambient, log_id=f"#{n}")
+            result = await engine.harness.ask(AgentTurn(msg, sid, cfg.openai.model))
+            assert result.request.drawing_blocked is ambient
+            assert bool(result.request.tools) is not ambient
+        cfg.openai.image_groups = []
+        await engine.harness.ask(AgentTurn(msg, sid, cfg.openai.model))
+        cfg.openai.web_search_groups = []
+        await engine.harness.ask(AgentTurn(msg, sid, cfg.openai.model))
+    first, blocked, active, revoked, no_web = payloads
+    assert first["tools"] == blocked["tools"] == active["tools"]
+    assert first["input"] == blocked["input"] == active["input"]
+    assert first["include"] == blocked["include"]
+    assert "tool_choice" not in active
+    assert "draw_image" not in blocked["instructions"]
+    if web:
+        assert blocked["tool_choice"] == {
+            "type": "allowed_tools",
+            "mode": "auto",
+            "tools": [{"type": "web_search"}],
+        }
+    else:
+        assert blocked["tool_choice"] == "none"
+    assert "draw_image" not in str(revoked) and "tool_choice" not in revoked
+    assert "tools" not in no_web and "按需联网" not in str(no_web)
+    assert caplog.text.count("工具切换=1") >= 3
+    assert "首差=相同" in caplog.text
+
+
+@pytest.mark.parametrize("reject", [False, True])
+async def test_blocked_draw_is_rejected_even_if_provider_ignores_or_rejects_tool_choice(
+    tmp_path, reject
+):
+    cfg = configured(tmp_path, model="gpt-6.3-astra", web_search=True, web_search_groups=["room"])
+    payloads = []
+
+    async def api(req):
+        assert req.url.path == "/v1/responses"
+        payloads.append(json.loads(req.content))
+        if reject and len(payloads) == 1:
+            return httpx.Response(
+                400, json={"error": {"message": "unsupported", "param": "tool_choice.tools"}}
+            )
+        return httpx.Response(200, json=proposal())
+
+    async with running(cfg, api) as (engine, _):
+        msg = Message(GROUP, "bad", "帮我画图", images=(PNG,))
+        turn = AgentTurn(msg, engine.store.active(GROUP.key), cfg.openai.model)
+        with pytest.raises(ModelError, match="不能画图"):
+            await engine.harness.ask(turn)
+    assert len(payloads) == 1 + int(reject)
+    assert payloads[0]["tool_choice"]["tools"] == [{"type": "web_search"}]
+    if reject:
+        assert "draw_image" not in str(payloads[1])
+        assert payloads[1]["tools"] == [{"type": "web_search"}]
+        assert "tool_choice" not in payloads[1]
+        assert "prompt_cache_options" in payloads[1]
+
+
 @pytest.mark.parametrize(("refs", "count"), [([1], 1), ([2, 2], 1), ([], 2)])
 async def test_unavailable_reference_or_parallel_calls_cannot_purchase_an_image(
     tmp_path, refs, count

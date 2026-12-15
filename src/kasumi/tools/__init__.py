@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from kasumi.config import Scope, Settings, Tools
 from kasumi.core.conversation import Peer
-from kasumi.core.drawing import Drawing
+from kasumi.core.drawing import Drawing, drawing_definition
 from kasumi.tools import bilibili, repository, web
 
 log = logging.getLogger(__name__)
@@ -21,6 +21,8 @@ class Function:
     schema: dict
     stage: str
     handler: Callable[[dict], Awaitable[str | Drawing]]
+    # Availability or arguments depend on this message rather than chat access alone.
+    turn_only: bool = False
 
 
 def lookup(description: str, stage: str, reader: Callable[[str], Awaitable[str]]) -> Function:
@@ -73,11 +75,10 @@ class Toolbox:
                     raise ValueError
                 return Drawing.model_validate(args)
 
+            spec = drawing_definition()
             box.functions["draw_image"] = Function(
-                "当且仅当当前发言者想获得一张新图片或修改附图时，单独调用本工具作为最终回复。"
-                "prompt 写完整画面要求，size 选方形、横图或竖图。文生图 references 填空数组，"
-                "改图或参考图创作填本轮需要的附图序号（从 1 开始）。成图会直接发给对方。",
-                Drawing.model_json_schema(),
+                spec["description"],
+                spec["parameters"],
                 "准备绘图",
                 draw,
             )
@@ -151,6 +152,7 @@ class Toolbox:
                 web_schema,
                 "读取指定网页",
                 read_page,
+                turn_only=True,
             )
         bili = cfg.tools.bilibili
         if bili and allowed(bili):
@@ -192,6 +194,7 @@ class Toolbox:
                     schema,
                     "转写视频音频",
                     audio,
+                    turn_only=True,
                 )
         return box if box.functions else None
 

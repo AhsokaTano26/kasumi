@@ -34,6 +34,8 @@ class Request:
     history_offset: int = 0
     diagnostic: bool = False
     concise: bool = False  # Opt in for live chat only. Tools and internal jobs keep their budgets.
+    # Eligible chat, ineligible turn. Never add a handler for this flag.
+    drawing_blocked: bool = False
 
 
 class ModelError(Exception):

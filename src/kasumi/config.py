@@ -82,6 +82,7 @@ class OpenAI(Options):
     resume_attempts: int = Field(0, ge=0, le=2)
     retry_transient: int = Field(0, ge=0, le=2)
     web_search: bool = False
+    web_search_context_size: Literal["low", "medium", "high"] | None = None
     prompt_cache: bool = True
     web_search_groups: list[OpenID] = []
     web_search_terminal: bool = True

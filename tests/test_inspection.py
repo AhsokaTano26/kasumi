@@ -182,6 +182,25 @@ def test_telemetry_reads_totals_and_constant_categories_without_ids_free_text_or
     assert "private" not in json.dumps(reports) and "#42" not in json.dumps(reports)
 
 
+def test_tool_switch_and_search_cache_counts_use_complete_generations_only(tmp_path):
+    log_file(tmp_path).write_text(
+        entries(
+            "runtime.usage #1 生成完成 model=a input_tokens=1000 cached_tokens=500 web_search_calls=2 工具切换=1",
+            "runtime.usage #2 生成完成 model=a input_tokens=500 cached_tokens=0 web_search_calls=0 工具切换=1",
+            "runtime.usage #3 生成完成 model=a input_tokens=300 cached_tokens=200 web_search_calls=1 工具切换=0",
+            "runtime.usage #4 生成完成 model=a input_tokens=900 cached_tokens=- web_search_calls=1 工具切换=1",
+            "runtime.usage #5 生成超时 model=a input_tokens=100 cached_tokens=5 web_search_calls=1 工具切换=1",
+        )
+    )
+    row = telemetry.summaries(tmp_path, 1)["current"]
+    assert (row["search_records"], row["search_input"], row["search_cached"]) == (2, 1300, 700)
+    assert (
+        row["changed_tools_records"],
+        row["changed_tools_input"],
+        row["changed_tools_cached"],
+    ) == (2, 1500, 500)
+
+
 @pytest.mark.parametrize("case", ["symlink", "hardlink", "parent", "public", "fifo", "missing"])
 def test_telemetry_denies_untrusted_files(tmp_path, case):
     path = log_file(tmp_path)

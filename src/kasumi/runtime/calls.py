@@ -20,6 +20,7 @@ class Step:
 class Calls:
     def __init__(self, request: Request):
         self.toolset = request.tools
+        self.drawing_blocked = request.drawing_blocked
         self.progress = request.progress
         self.rounds = 0
         self.count = 0
@@ -44,6 +45,8 @@ class Calls:
         if not self.toolset:
             return []
         specs = self.toolset.definitions()
+        if self.drawing_blocked:
+            specs = [spec for spec in specs if spec.get("name") != "draw_image"]
         if chat:
             return [
                 {"type": "function", "function": {k: v for k, v in spec.items() if k != "type"}}
@@ -56,6 +59,8 @@ class Calls:
     ) -> list[dict] | Drawing:
         self.rounds += 1
         self.count += len(calls)
+        if self.drawing_blocked and any(name == "draw_image" for _, name, _ in calls):
+            raise ModelError("这条消息暂时不能画图，请直接告诉我想画什么，并补齐需要的参考图。")
         if (
             not self.toolset
             or self.rounds > self.toolset.config.max_rounds
@@ -70,8 +75,11 @@ class Calls:
                 or not isinstance(name, str)
             ):
                 raise ModelError("模型返回了无效的工具调用。")
-            if name == "draw_image" and len(calls) != 1:
-                raise ModelError("一次只能单独画一张图，这次没有开始绘制。")
+            if name == "draw_image":
+                if name not in self.toolset.functions:
+                    raise ModelError("这次聊天没有可用的画图权限。")
+                if len(calls) != 1:
+                    raise ModelError("一次只能单独画一张图，这次没有开始绘制。")
             self.ids.add(call_id)
         results = []
         for call_id, name, args in calls:

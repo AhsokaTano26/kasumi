@@ -17,7 +17,7 @@ _ENTRY = re.compile(
 )
 _NUMBER = re.compile(
     r"(?:^| )(input_tokens|cached_tokens|cache_write_tokens|模型耗时|共同历史消息|"
-    r"cache_missed_tokens|comparison_reusable_tokens|历史|图片|收到|成功)=([0-9]{1,10})(?:ms)?(?= |$)"
+    r"cache_missed_tokens|comparison_reusable_tokens|web_search_calls|工具切换|历史|图片|收到|成功)=([0-9]{1,10})(?:ms)?(?= |$)"
 )
 _REF = r"(?:#[0-9]+(?:\+#[0-9]+)*|-)"
 _GENERATION = re.compile(_REF + r" 生成(完成|超时|失败|取消) ")
@@ -96,6 +96,7 @@ _EVENTS = {
 _CHANGES = {
     "首次": "first",
     "模型或工具": "tools_changed",
+    "本轮工具": "additional_tools_changed",
     "常驻指令": "instructions_changed",
     "历史问": "history_changed",
     "历史答": "history_changed",
@@ -231,6 +232,14 @@ class _Summary:
                 self.usage.cache([row])
                 if self.usage.cache_records > before:
                     self.reads[row["cached_tokens"]] += 1
+                    for label, include in (
+                        ("search", row.get("web_search_calls", 0) > 0),
+                        ("changed_tools", row.get("工具切换") == 1),
+                    ):
+                        if include:
+                            self.events[label + "_records"] += 1
+                            self.events[label + "_input"] += row["input_tokens"]
+                            self.events[label + "_cached"] += row["cached_tokens"]
         elif logger == "runtime.cache" and body.startswith("缓存对照 "):
             self.events["comparisons"] += 1
             tags = dict(part.split("=", 1) for part in body.split() if "=" in part)
