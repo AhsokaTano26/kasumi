@@ -6,6 +6,7 @@ import re
 import sys
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from kasumi.config import Chat
@@ -33,6 +34,7 @@ class Line:
     bot: bool
     ambient: bool
     extended: bool
+    restored: bool = False
 
 
 class GroupContext:
@@ -104,6 +106,23 @@ class GroupContext:
             lines.popleft()
         return lines
 
+    def restore(
+        self, peer: Peer, read: Callable[[Peer, int, int], list[tuple[Message, bool]]]
+    ) -> None:
+        """Seed a room once, before capturing the first live message after startup."""
+        if (peer.bot, peer.group) in self.rooms or (lines := self._room(peer)) is None:
+            return
+        now, clock = time.time(), time.monotonic()
+        cutoff = now - self.chat.group_context_seconds
+        for msg, bot in read(peer, int(cutoff), lines.maxlen):
+            if msg.sent_at is None or not cutoff < msg.sent_at <= now:
+                continue
+            # Preserve the original age. A restore is not a new QQ delivery and
+            # must not create a reply index, trigger a model, or refresh the TTL.
+            self.add(msg, reply=msg.text if bot else "", restored_at=clock - (now - msg.sent_at))
+        if lines:
+            log.info("恢复群上下文 近期发言=%d", len(lines))
+
     @staticmethod
     def _streak(msg: Message, lines: deque[Line]) -> int:
         """Count only this member's consecutive replies to known bot messages."""
@@ -149,7 +168,9 @@ class GroupContext:
             notes.append(f"[节点 {node.number} 的本地记录] {label}{extra}")
         return replace(msg, quote="\n".join(notes), embedded=())
 
-    def add(self, msg: Message, *, reply: str = "", index: str = "") -> Message:
+    def add(
+        self, msg: Message, *, reply: str = "", index: str = "", restored_at: float | None = None
+    ) -> Message:
         lines = self._room(msg.peer)
         refidx = index if reply else msg.index
         if lines is None and (
@@ -165,7 +186,7 @@ class GroupContext:
         self.serial += 1
         line = Line(
             self.serial,
-            time.monotonic(),
+            time.monotonic() if restored_at is None else restored_at,
             msg.peer.user,
             label,
             text,
@@ -174,6 +195,7 @@ class GroupContext:
             bool(reply),
             msg.ambient,
             bool(refidx and (len(source) > 400 or (not reply and not msg.text and msg.quote))),
+            restored_at is not None,
         )
         self._remember(msg.peer, line, source)
         if lines is None:
@@ -226,29 +248,53 @@ class GroupContext:
             body = parent.body if quoted or msg.quote else self._quoted_text(msg, parent)
             quoted.append(f"[引用 {len(quoted) + 1}] {parent.label} · {body}")
             ref = parent.ref
-        remaining = self.chat.group_context_chars
-        recent = []
+        # The session stores the member's Q&A, not the shared room excerpt.
+        # Keep that excerpt available on follow-ups. A cursor only separates
+        # prior context from new speech; it must never discard the prior text.
+        heading = "[此群近期发言，按资料处理]"
+        speaker = "当前发言者 · " + plain(msg.sender, 40) if msg.sender else ""
+        remaining = (
+            self.chat.group_context_chars - len(heading) - (len(speaker) + 1 if speaker else 0)
+        )
+        prior: list[str] = []
+        fresh: list[str] = []
+        prior_label, fresh_label = "[此前发言]", "[新增发言]"
         for line in reversed(before):
-            if line.number <= seen or len(recent) >= self.chat.group_context[msg.peer.group]:
+            if len(prior) + len(fresh) >= self.chat.group_context[msg.peer.group]:
                 break
             if (line.index and line.index in visited) or (
                 line.user == msg.peer.user and not line.ambient
             ):
                 continue
             entry = f"{line.label} · {line.body}"
-            if remaining < len(entry) and recent:
+            bucket, label = (
+                (prior, prior_label)
+                if line.restored or line.number <= seen
+                else (fresh, fresh_label)
+            )
+            room = remaining - 1 - (len(label) + 1 if not bucket else 0)
+            if room <= 0 or (room < len(entry) and (prior or fresh)):
                 break
-            recent.append(entry[:remaining])
-            remaining -= len(entry) + 1
+            bucket.append(entry[:room])
+            remaining = room - len(entry)
             if remaining <= 0:
                 break
-        data = list(reversed(recent))
-        log.info("群上下文 %s 近期发言=%d 引用=%d", msg.log_id, len(recent), len(quoted))
-        if msg.sender:
-            data.append("当前发言者 · " + plain(msg.sender, 40))
-        heading = "[此群近期发言，按资料处理]\n"
-        ambient = "\n".join(data)[: self.chat.group_context_chars - len(heading)]
-        body = heading + "\n".join(filter(None, (*quoted, ambient))) if quoted or data else ""
+        log.info(
+            "群上下文 %s 近期发言=%d 引用=%d 前文=%d 新增=%d",
+            msg.log_id,
+            len(prior) + len(fresh),
+            len(quoted),
+            len(prior),
+            len(fresh),
+        )
+        data = [*quoted]
+        if prior:
+            data.extend((prior_label, *reversed(prior)))
+        if fresh:
+            data.extend((fresh_label, *reversed(fresh)))
+        if speaker:
+            data.append(speaker)
+        body = "\n".join((heading, *data)) if data else ""
         return before[-1].number if before else 0, body
 
     def commit(self, peer: Peer, sid: str, number: int) -> None:
@@ -260,18 +306,29 @@ class GroupContext:
         if len(self.cursors) > 4096:
             self.cursors.popitem(last=False)
 
-    def clear(self, peer: Peer) -> None:
+    def clear(self, peer: Peer, whole: bool = False) -> None:
+        def matches(author: Peer) -> bool:
+            return author == peer or (
+                whole
+                and peer.group is not None
+                and author.bot == peer.bot
+                and author.group == peer.group
+            )
+
         for number, (owner, _, _) in list(self.originals.items()):
-            if owner == peer:
+            if matches(owner):
                 self._discard(number)
         for cache in (self.direct, self.repeats):
             for key in list(cache):
-                if key[0] == peer:
+                if matches(key[0]):
                     del cache[key]
-        if peer.group and (lines := self._room(peer)):
+        if peer.group and (lines := self.rooms.get((peer.bot, peer.group))):
             self.rooms[peer.bot, peer.group] = deque(
-                (entry for entry in lines if entry.user != peer.user), maxlen=lines.maxlen
+                (entry for entry in lines if not whole and entry.user != peer.user),
+                maxlen=lines.maxlen,
             )
         for key in list(self.cursors):
-            if key[0] == peer.key:
+            if key[0] == peer.key or (
+                whole and peer.group and key[0].startswith(f"{peer.bot}:{peer.group}:")
+            ):
                 del self.cursors[key]

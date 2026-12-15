@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from dataclasses import replace
 
 import pytest
@@ -8,7 +9,7 @@ from test_management import event, options, server
 
 from kasumi.channels.qq import QQError
 from kasumi.config import HistoryOptions, Management
-from kasumi.core.conversation import Message, Peer
+from kasumi.core.conversation import Message, Peer, Receipt
 
 
 def history(app):
@@ -56,6 +57,61 @@ async def test_group_context_logs_distinguish_archiving_buffering_and_use(tmp_pa
         assert "只归档" not in app.model.prompts[-1].context
         assert "近期发言=1 引用=0" in caplog.text
         assert all(s not in caplog.text for s in ("带入的普通发言", "private-user", "未识别.bin"))
+
+
+@pytest.mark.parametrize("disabled", ["", "search", "full", "context"])
+async def test_restart_restores_only_authorized_recent_group_text_once(tmp_path, disabled, caplog):
+    opts = HistoryOptions(record_all=True, model_search_groups=["g1"])
+    member = Peer("123", "bob", "g1")
+    ignored = Peer("123", "ignored", "g1")
+    now = int(time.time())
+    async with server(tmp_path, Management(), history=opts) as (_, _, _, _, admin):
+        archive = admin.archive
+        archive.capture(Message(member, "expired", "过期排练", ambient=True, sent_at=now - 1900))
+        archive.capture(Message(BOB, "direct", "私聊秘密"))
+        archive.capture(Message(Peer("123", "bob", "g2"), "other", "另一个群"))
+        archive.capture(Message(ignored, "ignored", "不再准入"))
+        archive.capture(Message(member, "secret", "/a remember 秘密笔记"))
+        archive.capture(Message(member, "normal", "周六排练", ambient=True, sent_at=now - 120))
+        original = Message(member, "question", "有变动吗", quote="引用里的内容")
+        archive.capture(original)
+        archive.delivered(original, "时间不变", Receipt("reply", "old-index"))
+    if disabled == "search":
+        opts.model_search_groups.clear()
+    caplog.set_level(logging.INFO, logger="kasumi")
+    async with server(tmp_path, Management(), history=opts) as (send, _, app, _, admin):
+        app.config.access.ignored_users = ["ignored"]
+        if disabled != "context":
+            app.config.chat.group_context = {"g1": 12}
+        if disabled != "full":
+            app.config.qq.full_groups = ["g1"]
+        app.submit(Message(member, "live", "新发言", ambient=True))
+        await app.drain()
+        assert not app.model.prompts
+        assert not app.groups.is_reply(Message(GROUP, "x", "旧回复", ref="old-index"))
+        await send("大家刚说了啥", GROUP)
+        context = app.model.prompts[-1].context
+        assert all(
+            x not in context
+            for x in ("过期排练", "私聊秘密", "另一个群", "不再准入", "秘密笔记", "引用里的内容")
+        )
+        if disabled:
+            assert "周六排练" not in context and "时间不变" not in context
+            return
+        assert context.count("周六排练") == 1 and context.count("新发言") == 1
+        assert context.index("周六排练") < context.index("有变动吗") < context.index("时间不变")
+        assert context.index("时间不变") < context.index("[新增发言]") < context.index("新发言")
+        line = app.groups.rooms["123", "g1"][0]
+        assert time.monotonic() - line.at >= 119
+        await send("继续说", GROUP)
+        assert app.model.prompts[-1].context.count("周六排练") == 1
+        assert caplog.text.count("恢复群上下文") == 1 and "周六排练" not in caplog.text
+        admin.archive.clear(member)
+        await send("还有吗", GROUP)
+        assert "周六排练" not in app.model.prompts[-1].context
+        assert "新发言" not in app.model.prompts[-1].context
+        admin.archive.clear(GROUP, whole=True)
+        assert not app.groups.rooms["123", "g1"]
 
 
 async def test_model_search_is_scoped_read_only_and_revocable_without_management(tmp_path):

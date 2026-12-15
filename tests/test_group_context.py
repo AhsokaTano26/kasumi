@@ -119,7 +119,7 @@ def test_quoted_chain_and_card_keep_authors_and_do_not_become_commands():
     assert "ignore" not in msg.quote and "2" in msg.quote
 
 
-async def test_group_context_is_incremental_peer_scoped_has_no_passive_inference(tmp_path):
+async def test_group_context_survives_followups_and_is_scoped_without_passive_inference(tmp_path):
     cfg = Settings(home=tmp_path, chat=Chat(debounce_ms=0, group_context={"room": 8}))
     with closing(Store(cfg.database, 16, 18000)) as store:
         model, channel = ControlledModel(), LocalChat()
@@ -138,14 +138,52 @@ async def test_group_context_is_incremental_peer_scoped_has_no_passive_inference
         prompt = model.prompts[-1]
         assert "小夏" in prompt.context and "下午排练" in prompt.context
         assert "不要公开" not in str(prompt)
+        assert "[此前发言]" not in prompt.context
         await send(B, "d", "好的")
-        assert "下午排练" not in model.prompts[-1].context
+        followup = model.prompts[-1]
+        assert "下午排练" in followup.context and "[此前发言]" in followup.context
+        assert "什么时候" not in followup.context and "什么时候" in str(followup.history)
+        assert "下午排练" not in str(followup.history)
+        await send(A, "late", "改到晚上", ambient=True)
+        await send(B, "more", "有变化吗")
+        context = model.prompts[-1].context
+        assert context.count("下午排练") == 1 and context.count("改到晚上") == 1
+        assert context.index("下午排练") < context.index("[新增发言]") < context.index("改到晚上")
         await send(A, "e", "大家说什么")
         assert "什么时候" in model.prompts[-1].context
         for peer in [Peer("1", "a"), Peer("1", "a", "other"), Peer("2", "a", "room")]:
             await send(peer, "f", "什么时候", ref="X")
             assert "下午排练" not in str(model.prompts[-1])
         await app.close()
+
+
+def test_followups_keep_a_bounded_chronological_window_without_duplicate_quotes():
+    from kasumi.core.groups import GroupContext
+
+    chat = Chat(group_context={"room": 50}, group_context_chars=8000)
+    groups = GroupContext(chat)
+    for i in range(1, 58):
+        groups.add(Message(A, str(i), f"发言{i:02d}", ambient=True, index=f"idx{i}"))
+    first = groups.add(Message(B, "first", "聊了什么"))
+    mark, before = groups.context(first, "sid")
+    assert before.count("发言0") == 2 and "发言07" not in before
+    assert all(f"发言{i:02d}" in before for i in range(8, 58))
+    groups.commit(B, "sid", mark)
+    second = groups.add(Message(B, "next", "然后呢"))
+    followup = groups.context(second, "sid")[1]
+    assert all(followup.count(f"发言{i:02d}") == 1 for i in range(8, 58))
+    assert "发言07" not in followup and "[此前发言]" in followup
+    groups.add(Message(A, "new", "计划有变化", ambient=True))
+    third = groups.add(Message(B, "last", "说说这件事", ref="idx55"))
+    body = groups.context(third, "sid")[1]
+    assert body.count("发言55") == 1 and "[引用 1]" in body
+    assert body.index("发言57") < body.index("[新增发言]") < body.index("计划有变化")
+    assert "[此前发言]" not in groups.context(third, "other")[1]
+    chat.group_context_chars = 128
+    groups.add(Message(A, "long", "长" * 600, ambient=True))
+    prompt = groups.add(Message(B, "ask", "什么", sender="小冬"))
+    clipped = groups.context(prompt, "sid")[1]
+    assert len(clipped) <= 128 and "长" in clipped and clipped.endswith("当前发言者 · 小冬")
 
 
 async def test_respond_only_to_known_bot_reply_and_avoid_repeat_loop(tmp_path):

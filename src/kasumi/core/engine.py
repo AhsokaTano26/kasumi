@@ -68,6 +68,8 @@ class Engine:
         self.config, self.store, self.model, self.channel = config, store, model, channel
         self.admin = admin
         self.groups = GroupContext(config.chat)
+        if admin:
+            admin.archive.on_clear = self.groups.clear
         self.harness = AgentHarness(config, store, model, admin)
         self.workers = Workers(config, store, self.harness, channel, self._busy)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
@@ -157,6 +159,12 @@ class Engine:
 
         if reason := peer.denial(self.config.access):
             return filtered(reason)
+        if (
+            self.admin
+            and peer.group in self.config.qq.full_groups
+            and peer.group in self.config.history.model_search_groups
+        ):
+            self.groups.restore(peer, self.admin.archive.recent_group)
         # Capture the individual message before merging, rate limiting or expanding quotes.
         if self.admin and not self.admin.archive.capture(message):
             return filtered("重复消息")
@@ -551,9 +559,10 @@ class Engine:
                     self._stop(peer)
                     self.workers.stop(peer)
                     self.store.clear(key)
-                    self.groups.clear(peer)
                     if self.admin:
                         self.admin.clear(peer)
+                    else:
+                        self.groups.clear(peer)
                     reply = "已清除本人在本聊天中的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择。"
                 else:
                     reply = "发送 /a clear confirm 会删除本人在本聊天中的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择。"

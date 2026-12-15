@@ -4,6 +4,7 @@ import re
 import sqlite3
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import replace
 
 from kasumi.config import Access, HistoryOptions, Management
@@ -35,6 +36,7 @@ class Archive:
     ):
         self.opts, self.db, self.bot = opts, db, bot
         self.history, self.access = history or HistoryOptions(), access or Access()
+        self.on_clear: Callable[[Peer, bool], None] | None = None
         self.portraits = Portraits(db, self.history, self.access, bot)
         self.media: OrderedDict[int, tuple[float, Message]] = OrderedDict()
         # Only alternative download addresses for already supplied image attachments.
@@ -168,6 +170,40 @@ class Archive:
     def _collects(self, peer: Peer) -> bool:
         return self.history.record_all and peer.bot == self.bot and peer.allowed(self.access)
 
+    def recent_group(self, peer: Peer, since: int, limit: int) -> list[tuple[Message, bool]]:
+        """Rebuild only public text in the current explicitly authorized room."""
+        if (
+            not peer.group
+            or peer.group not in self.history.model_search_groups
+            or not self._collects(peer)
+        ):
+            return []
+        rows = self.db.execute(
+            "SELECT peer,label,substr(body,1,400),stamp,kind FROM qq_history "
+            "JOIN qq_history_meta USING(n) WHERE bot=? AND room=? AND stamp>=? "
+            "AND kind IN ('ambient','message','reply') ORDER BY stamp DESC,n DESC LIMIT ?",
+            (self.bot, room(peer), since, limit),
+        ).fetchall()
+        result = []
+        for key, label, body, stamp, kind in reversed(rows):
+            user = key.rpartition(":")[2]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", user):
+                continue
+            author = Peer(self.bot, user, peer.group)
+            if key != author.key or not author.allowed(self.access):
+                continue
+            text = body.partition("\n[引用]\n")[0].partition(" [附件 ")[0] or "[附件或引用]"
+            restored = Message(
+                author,
+                "",
+                text,
+                sender=label if label != user else "",
+                ambient=kind == "ambient",
+                sent_at=stamp,
+            )
+            result.append((restored, kind == "reply"))
+        return result
+
     def capture(self, msg: Message) -> bool:
         """False means an already recorded delivery, including replays after a restart."""
         if not self._collects(msg.peer):
@@ -296,6 +332,8 @@ class Archive:
                 self.db.execute(
                     "DELETE FROM qq_history WHERE bot=? AND peer=?", (self.bot, peer.key)
                 )
+        if self.on_clear:
+            self.on_clear(peer, whole)
         for num, (_, msg) in list(self.media.items()):
             if msg.peer == peer or (whole and room(msg.peer) == room(peer)):
                 del self.media[num]
