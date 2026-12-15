@@ -166,7 +166,8 @@ class Engine:
         ):
             self.groups.restore(peer, self.admin.archive.recent_group)
         # Capture the individual message before merging, rate limiting or expanding quotes.
-        if self.admin and not self.admin.archive.capture(message):
+        archived = self.admin.archive.capture(message) if self.admin else 0
+        if archived is None:
             return filtered("重复消息")
         if message.record_only:
             reason = (
@@ -216,7 +217,9 @@ class Engine:
         if not stop_only and not self._within_rate(peer):
             return filtered("达到每分钟频率上限")
         if self.admin:
-            self.admin.observe(message, command is not None)
+            legacy = self.admin.observe(message, command is not None)
+            if archived or legacy:
+                message = replace(message, history_before=archived or legacy)
         if not message.bare_mention and len(message.text) > self.config.chat.input_chars:
             filtered("消息过长")
             self._notice(message, "消息太长了，请分段发送。")

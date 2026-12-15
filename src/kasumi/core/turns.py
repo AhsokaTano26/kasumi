@@ -124,11 +124,12 @@ class Pending:
 def merge(first: Message, last: Message) -> Message:
     # Keep the real question's reply ID, quote and attachments in either order.
     if first.bare_mention:
-        return last
+        return replace(last, history_before=first.history_before or last.history_before)
     if last.bare_mention:
         return first
     return replace(
         last,
+        history_before=first.history_before or last.history_before,
         text="\n".join(filter(None, (first.text, last.text))),
         quote="\n".join(filter(None, (first.quote, last.quote))),
         ref=last.ref or first.ref,

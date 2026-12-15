@@ -105,7 +105,7 @@ class Console:
         return valid(group) and group in self.opts.groups
 
     def lookups(
-        self, peer: Peer, *, current_id: str = "", reference: str = "", log_id: str = "-"
+        self, peer: Peer, *, before: int = 0, reference: str = "", log_id: str = "-"
     ) -> dict[str, Function]:
         def permitted():
             return peer.bot == self.bot and peer.allowed(self.cfg.access)
@@ -139,7 +139,7 @@ class Console:
                 if not permitted():
                     raise ValueError
                 result = self.archive.search(
-                    peer, query, read_only=True, current_id=current_id, reference=reference
+                    peer, query, read_only=True, before=before, reference=reference
                 )
                 log.info(
                     "历史检索 %s %s 返回字符=%d",
@@ -257,29 +257,32 @@ class Console:
             return self.archive.original_image(msg, url)
         return None
 
-    def observe(self, msg: Message, is_command: bool):
+    def observe(self, msg: Message, is_command: bool) -> int:
         if not is_command and self._image_context(msg.peer):
             self.archive.remember_images(msg, self.cfg.chat.group_context_seconds)
         if not self.opts.enabled or msg.peer.bot != self.bot:
-            return
+            return 0
         self.cleanup()
         peer = msg.peer
         if peer.group and not self.managed(peer.group):
-            return
+            return 0
         self.profiles.observe(msg)
+        archived = 0
         first = self.records.first(peer)
         if not peer.group and msg.sender:
             self.records.remember_name("user", peer.user, msg.sender)
         if not is_command:
             self.outbound.remember(peer, msg.id, msg.index, incoming=True)
             if not self.cfg.history.record_all:
-                self.archive.record(msg)
+                archived = self.archive.record(msg)
         if first and self.opts.first_contact and not peer.group and not peer.owner(self.cfg.access):
             body = f"首次私聊 · {peer.user}"
             self.records.event(f"first:{peer.key}:{msg.id}", body)
             if not is_command and self.opts.preview_chars:
                 body += "\n" + short(msg.text, self.opts.preview_chars)
             self.alert(body)
+
+        return archived
 
     def alert(self, text: str):
         for user in set(self.opts.owner_alerts):

@@ -114,6 +114,28 @@ async def test_restart_restores_only_authorized_recent_group_text_once(tmp_path,
         assert not app.groups.rooms["123", "g1"]
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_history_excludes_every_part_of_merged_question_even_with_no_usable_qq_id(
+    tmp_path, legacy
+):
+    opts = HistoryOptions(record_all=not legacy, model_search_private=not legacy)
+    management = (
+        options(archive_private=True, history_tool_private=True) if legacy else Management()
+    )
+    async with server(tmp_path, management, history=opts) as (send, _, app, _, _):
+        await send("之前的约定是周五。")
+        app.config.chat.debounce_ms = 10
+        app.submit(Message(ALICE, "unsupported?1", "查查约定", index="i1"))
+        app.submit(Message(ALICE, "unsupported?2", "还记得吗", index="i2"))
+        await app.drain()
+        question = app.model.prompts[-1]
+        assert "查查约定" in question.text and "还记得吗" in question.text
+        for query in ("recent", "recent from=me", "约定 context=2", "around 1"):
+            result = await question.tools.invoke("qq_history", json.dumps({"query": query}))
+            assert "周五" in result and "查查" not in result and "还记得" not in result
+        assert "没有找到" in await question.tools.invoke("qq_history", '{"query":"show 3"}')
+
+
 async def test_model_search_is_scoped_read_only_and_revocable_without_management(tmp_path):
     opts = HistoryOptions(record_all=True, model_search_private=True, model_search_groups=["g1"])
     async with server(tmp_path, Management(), history=opts) as (send, _, app, _, admin):

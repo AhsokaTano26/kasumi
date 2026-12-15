@@ -145,6 +145,8 @@ class Message:
     log_id: str = field(default="-", compare=False, repr=False)  # Process-local, never a QQ ID.
     union_key: bytes | None = field(default=None, compare=False, repr=False)
     body_kind: Literal["text", "reply", "other"] = "text"
+    # First local archive row in this turn. Never populated from the QQ payload.
+    history_before: int = field(default=0, compare=False, repr=False)
 
     @property
     def has_media(self) -> bool:

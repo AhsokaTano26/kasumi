@@ -204,10 +204,10 @@ class Archive:
             result.append((restored, kind == "reply"))
         return result
 
-    def capture(self, msg: Message) -> bool:
-        """False means an already recorded delivery, including replays after a restart."""
+    def capture(self, msg: Message) -> int | None:
+        """Return the new row number, zero when not recorded, or None for a replay."""
         if not self._collects(msg.peer):
-            return True
+            return 0
         self._expire_media()
         kind = msg.record_only or ("ambient" if msg.ambient else "message")
         command = parse_incoming(msg)
@@ -232,19 +232,20 @@ class Archive:
             body = f"[命令回执 /a {command.name}]"
         self._insert(msg, body, receipt=receipt, kind=kind)
 
-    def record(self, msg: Message, reply: str = "", *, receipt: Receipt | None = None):
+    def record(self, msg: Message, reply: str = "", *, receipt: Receipt | None = None) -> int:
         """Bounded legacy archives are collected only after dispatch."""
         if self.enabled(msg.peer):
-            self._insert(msg, reply, receipt=receipt)
+            return self._insert(msg, reply, receipt=receipt) or 0
+        return 0
 
     def _insert(
         self, msg: Message, reply: str = "", *, receipt: Receipt | None = None, kind: str = ""
-    ) -> bool:
+    ) -> int | None:
         peer = msg.peer
         now = int(time.time())
         stamp = now if reply or msg.sent_at is None else min(now, msg.sent_at)
         if stamp < self.cutoff():
-            return True
+            return 0
         label = "Kasumi" if reply else plain(msg.sender, 40) or peer.user
         sender = "bot" if reply else peer.user
         assets = () if reply or kind == "command" else inventory(msg)
@@ -273,7 +274,7 @@ class Archive:
             content += " [附件 " + filenames[:180] + "]"
         if not content:
             if not kind:
-                return True
+                return 0
             content = "[引用消息]" if msg.ref else "[空消息]"
         if reply:
             receipt = receipt or Receipt()
@@ -293,7 +294,7 @@ class Archive:
                     (mid, idx, self.bot, peer.key, sender),
                 ).fetchone()
             ):
-                return False
+                return None
             result = self.db.execute(
                 "INSERT INTO qq_history(bot,room,peer,sender,label,body,media,stamp) VALUES(?,?,?,?,?,?,?,?)",
                 (self.bot, group, peer.key, sender, label, content, media, stamp),
@@ -319,7 +320,7 @@ class Archive:
         if assets and self.enabled(peer, search=True):
             self.media[result.lastrowid] = (time.monotonic() + 600, replace(msg, text="", quote=""))
             self._expire_media()
-        return True
+        return result.lastrowid
 
     def clear(self, peer: Peer, *, whole: bool = False):
         with self.db:
@@ -462,7 +463,7 @@ class Archive:
         admin: bool = False,
         read_only: bool = False,
         reference: str = "",
-        current_id: str = "",
+        before: int = 0,
     ) -> str:
         if read_only:
             if admin or not self.tool_enabled(peer):
@@ -486,15 +487,9 @@ class Archive:
                 if peer.group
                 else ("CASE WHEN sender='bot' THEN 'Kasumi' ELSE '对方' END")
             )
-            if mid := digest(current_id):
-                current = self.db.execute(
-                    "SELECT n FROM qq_history_refs JOIN qq_history USING(n) "
-                    "WHERE mid=? AND bot=? AND peer=? AND sender=? ORDER BY n DESC LIMIT 1",
-                    (mid, self.bot, peer.key, peer.user),
-                ).fetchone()
-                if current:
-                    where += "AND n<? "
-                    params = (*scope, current[0])
+            if before:
+                where += "AND n<? "
+                params = (*scope, before)
         select = f"SELECT n,stamp,{label},body " + where
         if key == "clear":
             if read_only or arg != "clear confirm":
