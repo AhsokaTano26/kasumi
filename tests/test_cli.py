@@ -2,6 +2,9 @@ import os
 import subprocess
 import sys
 
+from kasumi.config import QQ, Settings
+from kasumi.service import image_worker_env
+
 
 def cli(path, *args, env=None, stdin=""):
     environment = {
@@ -116,6 +119,29 @@ def test_check_reports_drawing_scope_without_group_ids(tmp_path):
     assert "群授权 2 个" in result.stdout and "180s" in result.stdout
     assert "private" not in result.stdout and "secret" not in result.stdout
     assert "按需画图" not in cli(tmp_path, "--check", "chat", env=env).stdout
+
+
+def test_large_images_have_process_local_limits_and_no_offline_relaunch(tmp_path, monkeypatch):
+    monkeypatch.delenv("MallocLargeCache", raising=False)
+    cfg = Settings(home=tmp_path, qq=QQ(max_image_bytes=10_000_000))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not image_worker_env(cfg)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert image_worker_env(cfg) == {"MallocLargeCache": "0"}
+    assert "MallocLargeCache" not in os.environ
+    assert not image_worker_env(Settings(home=tmp_path))
+    cfg.qq.images = False
+    assert not image_worker_env(cfg)
+    cfg.qq.images = True
+    for value in ("0", "1"):
+        monkeypatch.setenv("MallocLargeCache", value)
+        assert not image_worker_env(cfg)
+    monkeypatch.delenv("MallocLargeCache")
+    (tmp_path / "kasumi.toml").write_text("[qq]\nmax_image_bytes=10000000\nmax_images=3\n")
+    env = {"QQ_BOT_ID": "42", "QQ_BOT_SECRET": "test", "OPENAI_API_KEY": "test"}
+    check = cli(tmp_path, "--check", env=env)
+    assert check.returncode == 0 and "看图 每轮 3 张 · 单张上限 10,000,000 字节" in check.stdout
+    assert not (tmp_path / "state").exists()
 
 
 def test_offline_check_shows_effective_token_budget_and_reasoning_only_for_selected_model(tmp_path):

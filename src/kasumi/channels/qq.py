@@ -27,6 +27,7 @@ from kasumi.core.attachments import MOTION, extract
 from kasumi.core.bubbles import LiteralCode
 from kasumi.core.conversation import Attachment, Bubble, ImageRetrySource, Message, Peer, Receipt
 from kasumi.core.drawing import GeneratedImage, ImageUploadError
+from kasumi.core.image_errors import ImageFailure
 from kasumi.core.live import StreamUnavailable
 from kasumi.core.local_images import DIRECT_LIMIT, LocalImage
 
@@ -506,7 +507,19 @@ class QQClient(AbstractAsyncContextManager):
                     )
                 async for chunk in response.aiter_bytes(65536):
                     if len(buf) + len(chunk) > limit:
-                        raise _MediaError(f"超过大小上限 上限={limit}B")
+                        reason = f"超过大小上限 上限={limit}B"
+                        if image:
+                            reason += f" 已读={len(buf) + len(chunk)}B"
+                            size = response.headers.get("content-length", "")
+                            if (
+                                not response.headers.get("content-encoding")
+                                and size.isascii()
+                                and size.isdigit()
+                                and len(size) <= 12
+                                and int(size) >= len(buf) + len(chunk)
+                            ):
+                                reason += f" 声明={int(size)}B"
+                        raise _MediaError(reason)
                     buf.extend(chunk)
             if not buf:
                 raise _MediaError("响应为空")
@@ -527,7 +540,12 @@ class QQClient(AbstractAsyncContextManager):
             return None
 
     async def _load_image(
-        self, url: str, log_id: str, index: int, retry_source: ImageRetrySource | None
+        self,
+        url: str,
+        log_id: str,
+        index: int,
+        retry_source: ImageRetrySource | None,
+        on_failure: Callable[[ImageFailure], None] | None = None,
     ) -> str | None:
         for attempt in (1, 2):
             original = retry_source(url) if attempt > 1 and retry_source else None
@@ -560,6 +578,8 @@ class QQClient(AbstractAsyncContextManager):
                     error,
                 )
                 if not retry:
+                    if on_failure:
+                        on_failure(ImageFailure.parse(str(error)))
                     return None
                 await asyncio.sleep(0.2)
                 continue
@@ -580,12 +600,13 @@ class QQClient(AbstractAsyncContextManager):
         *,
         log_id: str = "-",
         retry_source: ImageRetrySource | None = None,
+        on_failure: Callable[[ImageFailure], None] | None = None,
     ) -> tuple[str, ...]:
         if not self.config.images:
             return ()
         images = await asyncio.gather(
             *(
-                self._load_image(url, log_id, index, retry_source)
+                self._load_image(url, log_id, index, retry_source, on_failure)
                 for index, url in enumerate(urls[: self.config.max_images], start=1)
             )
         )

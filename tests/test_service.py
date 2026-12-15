@@ -70,8 +70,10 @@ def test_proc_lock_rejects_duplicates_and_detects_abrupt_exit_and_stale_heartbea
 
 
 @pytest.mark.skipif(os.name != "posix", reason="flock")
-def test_duplicate_run_is_rejected_before_opening_the_database(tmp_path):
+@pytest.mark.parametrize("max_bytes", [4_000_000, 10_000_000])
+def test_duplicate_run_is_rejected_before_opening_the_database(tmp_path, max_bytes):
     cfg = Settings(home=tmp_path / "state", qq=QQ(app_id="123"))
+    (tmp_path / "kasumi.toml").write_text(f"[qq]\nmax_image_bytes={max_bytes}\n")
     env = {"QQ_BOT_ID": "123", "QQ_BOT_SECRET": "local", "OPENAI_API_KEY": "local"}
     with Health(cfg).exclusive():
         result = cli(tmp_path, "run", env=env)

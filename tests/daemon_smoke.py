@@ -21,10 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 # Replace the network boundaries only in the disposable source checkout.
 STUB = """
 import json
+import os
+import sys
 from pathlib import Path
 from kasumi.core.conversation import Receipt
 
 async def _offline(self):
+    if sys.platform == "darwin":
+        assert os.getenv("MallocLargeCache") == "0"
     with Path("started").open("a") as out:
         out.write(VERSION + "\\n")
     if VERSION == "broken":
@@ -64,7 +68,9 @@ def verify(tmp: Path):
     gateway = source / "src/kasumi/channels/gateway.py"
     original = gateway.read_text()
     config = source / "override.toml"
-    config.write_text('[access]\nowners=["alice"]\n[history]\nrecord_all=true\n')
+    config.write_text(
+        '[access]\nowners=["alice"]\n[history]\nrecord_all=true\n[qq]\nmax_image_bytes=10_000_000\n'
+    )
     (source / ".env").write_text(
         "QQ_BOT_ID=123\nQQ_BOT_SECRET=offline-only\nOPENAI_API_KEY=offline-only\n"
     )

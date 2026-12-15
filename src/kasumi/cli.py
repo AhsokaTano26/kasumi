@@ -19,7 +19,7 @@ from kasumi.core.background import deadline
 from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
-from kasumi.service import LAUNCH_ENV, Health, Restart, active_id, backup, serve
+from kasumi.service import LAUNCH_ENV, Health, Restart, active_id, backup, image_worker_env, serve
 
 RESTART = 75
 
@@ -37,6 +37,11 @@ def qq_features(settings: Settings) -> str:
     groups = settings.chat.group_context.keys()
     ambient = groups & set(settings.qq.full_groups)
     opts = settings.openai
+    images = (
+        f"看图 每轮 {settings.qq.max_images} 张 · 单张上限 {settings.qq.max_image_bytes:,} 字节"
+        if settings.qq.images
+        else "看图 关"
+    )
     drawing = (
         f"按需画图 {opts.image_model} · 主人私聊 · 群授权 {len(set(opts.image_groups))} 个"
         f" · 质量 {opts.image_quality} · 并发 {opts.image_concurrency} · 超时 {opts.image_timeout_seconds:g}s"
@@ -51,6 +56,7 @@ def qq_features(settings: Settings) -> str:
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
         f" · 主人授权改码 {flag(settings.service.self_edit and bool(settings.access.owners))}"
         f" · 只读排查 {flag(settings.service.diagnostics and bool(settings.access.owners))}"
+        f" · {images}"
         f" · {drawing}"
     )
 
@@ -356,6 +362,14 @@ def main() -> int:
                 print(qq_features(settings))
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0
+        if args.action in (None, "run") and (extra := image_worker_env(settings)):
+            # Direct run or first upgrade from an older daemon. macOS reads this
+            # at process start. Re-enter once, before opening the DB or QQ.
+            os.execve(
+                sys.executable,
+                [sys.executable, "-m", "kasumi", *sys.argv[1:]],
+                {**os.environ, **extra},
+            )
         if args.action != "status":
             prepare_home(settings.home)
         if args.action in background:

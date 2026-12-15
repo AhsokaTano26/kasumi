@@ -21,6 +21,7 @@ from kasumi.channels.qq import QQClient, decode
 from kasumi.config import QQ, Chat, HistoryOptions, Management, OpenAI, Settings
 from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
+from kasumi.core.image_errors import ImageFailure, image_notice
 from kasumi.core.sessions import Store
 from kasumi.management import archive
 from kasumi.runtime.openai import Runtime
@@ -93,7 +94,9 @@ def test_old_session_attachment_rows_are_redacted_on_read_not_downloaded(tmp_pat
         assert "看看" in history[0][0] and "转发" in history[0][0]
 
 
-@pytest.mark.parametrize("case", ["normal", "expired", "limited", "disabled", "timeout"])
+@pytest.mark.parametrize(
+    "case", ["normal", "expired", "limited", "disabled", "timeout", "large", "partial"]
+)
 async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_download_ticket(
     tmp_path, caplog, case
 ):
@@ -105,12 +108,17 @@ async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_dow
             secret="private-secret",
             images=case != "disabled",
             max_images=1 if case == "limited" else 3,
+            max_image_bytes=1024,
         ),
         chat=Chat(debounce_ms=0),
         openai=OpenAI(api_key="private-api"),
     )
     downloads, requests, replies = [], [], []
     blobs = {JPG: b"\xff\xd8\xffimage01", PNG: b"\x89PNG\r\n\x1a\nimage02"}
+    if case in ("large", "partial"):
+        blobs[JPG] += bytes(1024)
+    if case == "large":
+        blobs[PNG] += bytes(1024)
 
     def handle(req):
         if req.method == "GET":
@@ -159,7 +167,14 @@ async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_dow
     assert "rkey" not in str((requests, replies, history, caplog.text))
     content = requests[0]["input"][-1]["content"]
     if case == "expired":
-        assert "没能读取图片" in content and "请勿推测" in content
+        assert "没能读取图片" in content and "链接无法访问" in content and "请勿推测" in content
+    elif case == "large":
+        assert "超过单张 1,024 字节" in content and "请压缩" in content
+        assert "不要让对方重发同一张原图" in requests[0]["instructions"]
+    elif case == "partial":
+        assert [item["type"] for item in content] == ["input_text", "input_image"]
+        assert "部分图片" in content[0]["text"] and "请压缩" in content[0]["text"]
+        assert base64.b64decode(content[1]["image_url"].split(",")[1]) == blobs[PNG]
     elif case == "disabled":
         assert "未开启图片" in content
     else:
@@ -189,6 +204,7 @@ async def test_qq_quote_reaches_vision_input_as_bytes_without_forwarding_the_dow
 )
 async def test_image_download_has_a_bound_and_a_safe_diagnosis(failure, reason, attempts, caplog):
     calls = []
+    issues = []
 
     def serve(req):
         calls.append(req)
@@ -199,10 +215,50 @@ async def test_image_download_has_a_bound_and_a_safe_diagnosis(failure, reason, 
         raise failure("private-error " + JPG)
 
     async with QQClient(QQ(max_image_bytes=1024), transport=httpx.MockTransport(serve)) as api:
-        assert await api.load_images((JPG,)) == ()
+        assert await api.load_images((JPG,), on_failure=issues.append) == ()
+    assert len(issues) == 1 and issues[0].kind != "unknown"
+    if failure is TimeoutError:
+        assert "超时" in image_notice(issues, partial=False)
+    if issues[0].kind == "format":
+        assert "PNG" in image_notice(issues, partial=False)
     assert len(calls) == attempts and all(str(req.url) == JPG for req in calls)
     assert reason in caplog.text and "耗时=" in caplog.text
     assert "private" not in caplog.text and "rkey" not in caplog.text
+
+
+async def test_ten_mb_inclusive_three_image_limit_and_early_stop(caplog):
+    calls, issues = [], []
+
+    class Stream(httpx.AsyncByteStream):
+        def __init__(self, size):
+            self.size = size
+
+        async def __aiter__(self):
+            yield b"\xff\xd8\xff" + bytes(self.size - 3)
+            if self.size > 10_000_001:
+                raise AssertionError("read beyond first oversize chunk")
+
+    def serve(req):
+        calls.append(str(req.url))
+        if str(req.url) == JPG:
+            return httpx.Response(200, stream=Stream(10_000_000))
+        if str(req.url) == PNG:
+            return httpx.Response(200, stream=Stream(10_000_001))
+        return httpx.Response(
+            200, stream=Stream(10_100_000), headers={"Content-Length": "20000000"}
+        )
+
+    qq = QQ(max_image_bytes=10_000_000, max_images=3)
+    urls = (JPG, PNG, JPG + "&large=1", PNG + "&ignore=1")
+    async with QQClient(qq, transport=httpx.MockTransport(serve)) as api:
+        images = await api.load_images(urls, log_id="#4", on_failure=issues.append)
+    assert sorted(calls) == sorted(urls[:3])
+    assert len(images) == 1 and len(base64.b64decode(images[0].split(",")[1])) == 10_000_000
+    assert len(issues) == 2 and ImageFailure("size", 10_000_000, 10_000_001) in issues
+    declared = next(f for f in issues if f.declared_bytes)
+    assert declared.declared_bytes == 20_000_000 and 10_000_000 < declared.read_bytes < 10_100_000
+    assert "超过单张 10 MB" in image_notice(issues, partial=True)
+    assert "声明=20000000B" in caplog.text and "rkey" not in caplog.text
 
 
 async def test_cancelled_media_read_never_retries():

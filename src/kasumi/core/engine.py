@@ -7,6 +7,7 @@ import re
 import time
 from collections import deque
 from collections.abc import Coroutine
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,7 @@ from kasumi.core.conversation import (
 from kasumi.core.drawing import GeneratedImage, ImageUploadError
 from kasumi.core.groups import GroupContext
 from kasumi.core.harness import AgentHarness, AgentTurn
+from kasumi.core.image_errors import ImageFailure, image_notice
 from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
 from kasumi.core.sessions import Store
@@ -69,6 +71,12 @@ class Engine:
         self.harness = AgentHarness(config, store, model, admin)
         self.workers = Workers(config, store, self.harness, channel, self._busy)
         self.slots = asyncio.Semaphore(config.chat.concurrency)
+        # Raw images, base64, serialized JSON and the HTTP body overlap in memory.
+        # Allow at least one configured batch. Text never queues behind this budget.
+        self.image_capacity = asyncio.BoundedSemaphore(
+            max(config.qq.max_images, 30_000_000 // config.qq.max_image_bytes)
+        )
+        self.image_queue = asyncio.Lock()
         self.router_slots = asyncio.Semaphore(min(4, config.chat.concurrency))
         self.jobs: dict[str, Job] = {}
         self.waiting: dict[Peer, Pending] = {}
@@ -958,12 +966,14 @@ class Engine:
         failures = []
         if message.images and cfg.images:
             job.enter("读取图片")
+            issues: list[ImageFailure] = []
             images = await self.channel.load_images(
                 message.images,
                 log_id=message.log_id,
                 retry_source=partial(self.admin.image_retry, message)
                 if self.admin and message.quote and not message.archive_number
                 else None,
+                on_failure=issues.append,
             )
             log.info(
                 "读取图片 %s 收到=%d 成功=%d 上限=%d",
@@ -972,10 +982,14 @@ class Engine:
                 len(images),
                 cfg.max_images,
             )
-            if not images:
+            if issues:
+                failures.append(image_notice(issues, partial=bool(images)))
+            elif not images:
                 failures.append("这次没能读取图片，可以稍后再试。")
             elif len(images) < len(message.images):
                 failures.append("部分图片未能读取或超过数量限制，只能根据实际附图回答。")
+            if issues and len(message.images) > cfg.max_images:
+                failures.append("另有图片超过数量限制。")
         elif message.images:
             log.info("跳过图片 %s 图片能力已关闭", message.log_id)
             failures.append("当前未开启图片读取。")
@@ -1038,14 +1052,30 @@ class Engine:
             text += "\n[" + " ".join(failures) + "请勿推测其内容。]"
         return text.strip(), images, pdf, excerpts
 
+    @asynccontextmanager
+    async def _reserve_images(self, message: Message):
+        held = 0
+        try:
+            if message.images and self.config.qq.images:
+                # A single waiter can reserve a partial batch. Release even when
+                # cancelled mid-acquisition by a stop, takeover or service shutdown.
+                async with self.image_queue:
+                    for _ in range(min(len(message.images), self.config.qq.max_images)):
+                        await self.image_capacity.acquire()
+                        held += 1
+            yield
+        finally:
+            for _ in range(held):
+                self.image_capacity.release()
+
     async def _generate(self, job: Job, message: Message, live: LiveReply):
         peer = message.peer
-        async with self.slots:
+        async with self._reserve_images(message), self.slots:
             text, images, pdf, excerpts = await self._inputs(job, message)
             job.enter("加载人格和记忆")
             job.seen, notes = self.store.notes(peer.key, job.sid)
             job.group_seen, group = self.groups.context(message, job.sid)
-            return await self.harness.ask(
+            reply = await self.harness.ask(
                 AgentTurn(
                     message,
                     job.sid,
@@ -1063,3 +1093,9 @@ class Engine:
                     ),
                 )
             )
+            if images:
+                # Only the prepared text is used during delivery. Progress callbacks
+                # also close over the original turn and its base64 strings.
+                request = replace(reply.request, images=(), progress=None, on_text=None, tools=None)
+                return replace(reply, request=request)
+            return reply

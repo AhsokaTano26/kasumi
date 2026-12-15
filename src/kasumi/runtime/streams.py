@@ -1,6 +1,7 @@
 """Stream one provider exchange at a time. Never replay completed tool calls."""
 
 import asyncio
+import gc
 import logging
 import re
 import time
@@ -61,6 +62,7 @@ class Cursor:
 class Exchange:
     def __init__(self, cfg: OpenAI, request: Request, *, route: bool = False):
         self.route = route
+        self.large_images = sum(map(len, request.images)) >= 4_000_000
         kind = "分类" if route else "排查" if request.diagnostic else "生成"
         self.metrics = ModelLog(kind, request.model, request.log_id)
         self.streaming = cfg.stream and not route
@@ -96,6 +98,10 @@ class Exchange:
     async def _run(self, resource, options):
         self.started = False
         for attempt in range(self.retries + 1):
+            if self.large_images:
+                # A previous SDK exchange may retain a full serialized request in
+                # a response cycle. Reclaim young cycles before building another.
+                gc.collect(0)
             self.metrics.phase = "等待模型响应"
             if attempt:
                 self.metrics.retries += 1

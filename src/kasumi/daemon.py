@@ -16,7 +16,15 @@ from kasumi.config import Settings
 from kasumi.dashboard import Screen
 from kasumi.metrics import cache_label
 from kasumi.release import Failure, Manager, PanelClosed, release_name, run_step
-from kasumi.service import LAUNCH_ENV, PANEL_ENV, Health, active_id, backup, instance_lock
+from kasumi.service import (
+    LAUNCH_ENV,
+    PANEL_ENV,
+    Health,
+    active_id,
+    backup,
+    image_worker_env,
+    instance_lock,
+)
 
 STABILITY_SECONDS = 6
 POLL_SECONDS = 0.25
@@ -151,6 +159,7 @@ class Daemon:
         if self.guard():
             raise Failure("旧进程尚未退出。")
         env = self.env(version)
+        env.update(image_worker_env(self.settings))
         # A failed first attachment must restore the existing detached service
         # without tying it to the terminal that failed to update it.
         if self.panel and (not self.attach_version or self.attach_version == version.name):

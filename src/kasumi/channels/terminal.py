@@ -1,9 +1,11 @@
 import asyncio
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from kasumi.core.conversation import Attachment, Bubble, ImageRetrySource, Message, Peer
 from kasumi.core.engine import Engine
+from kasumi.core.image_errors import ImageFailure
 
 
 class Terminal:
@@ -25,6 +27,7 @@ class Terminal:
         *,
         log_id: str = "-",
         retry_source: ImageRetrySource | None = None,
+        on_failure: Callable[[ImageFailure], None] | None = None,
     ) -> tuple[str, ...]:
         return ()
 

@@ -8,6 +8,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -29,6 +30,18 @@ if TYPE_CHECKING:
     from kasumi.core.engine import Engine
 
 log = logging.getLogger(__name__)
+
+
+def image_worker_env(settings: Settings) -> dict[str, str]:
+    """Keep macOS from caching freed, multi-megabyte image upload buffers."""
+    if (
+        sys.platform == "darwin"
+        and settings.qq.images
+        and settings.qq.max_image_bytes > 4_000_000
+        and "MallocLargeCache" not in os.environ
+    ):
+        return {"MallocLargeCache": "0"}
+    return {}
 
 
 class Restart:

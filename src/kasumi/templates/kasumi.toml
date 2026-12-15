@@ -18,8 +18,8 @@ max_video_bytes = 20000000
 max_document_bytes = 8000000
 document_chars = 6000
 images = true
-max_images = 3
-max_image_bytes = 4000000
+max_images = 3 # 每轮最多处理的图片数，范围 1 到 6
+max_image_bytes = 4000000 # 单图上限，按字节计算。允许 10 MB 时填 10000000
 image_hosts = ["multimedia.nt.qq.com", "multimedia.nt.qq.com.cn", "gchat.qpic.cn", "c2cpicdw.qpic.cn"]
 
 [openai]

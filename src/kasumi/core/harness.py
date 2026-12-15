@@ -135,7 +135,10 @@ class AgentHarness:
         elif msg.index or msg.ref:
             guide += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
         if not turn.images and msg.images and self.cfg.qq.images:
-            guide += "\n本轮附图加载失败。能根据文字回答就直接回答，确需看图时简短说明加载失败，不要猜测原因或画面。"
+            guide += (
+                "\n本轮附图加载失败。能根据文字回答就直接回答，确需看图时优先说明本轮提供的失败原因。"
+                "文件过大时建议压缩后再发，不要让对方重发同一张原图。不要猜测原因或画面。"
+            )
         elif not turn.images and msg.ref and not msg.images:
             guide += "\n本轮没有可查看的图片。引用编号不等于图片，若需要看图，请对方直接发送原图，不要猜测画面。"
         return guide

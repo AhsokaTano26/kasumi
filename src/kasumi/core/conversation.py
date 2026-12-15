@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 from kasumi.config import TEMPLATES, Access, Scope, Settings
 from kasumi.core.bubbles import Bubble as Bubble
 from kasumi.core.bubbles import bubbles as bubbles
+from kasumi.core.image_errors import ImageFailure
 from kasumi.core.stickers import catalogue
 
 # A transport and buffering bound, independent of the selected model's tokenizer.
@@ -160,6 +161,7 @@ class Channel(Protocol):
         *,
         log_id: str = "-",
         retry_source: ImageRetrySource | None = None,
+        on_failure: Callable[[ImageFailure], None] | None = None,
     ) -> tuple[str, ...]: ...
     async def load_pdf(self, url: str) -> str | None: ...
     async def load_voice(self, url: str) -> bytes | None: ...

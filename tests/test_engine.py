@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from kasumi.config import Access, Chat, OpenAI, Settings
+from kasumi.config import QQ, Access, Chat, OpenAI, Settings
 from kasumi.core import engine
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.sessions import Store
@@ -30,7 +30,7 @@ class LocalChat:
             self.sent.clear()
             await self.sent.wait()
 
-    async def load_images(self, urls, *, log_id="-", retry_source=None):
+    async def load_images(self, urls, *, log_id="-", retry_source=None, on_failure=None):
         self.downloaded.extend(urls)
         return tuple("data:image/png;base64,AA" for url in urls if url == "ok")
 
@@ -69,9 +69,10 @@ class ControlledModel:
 
 
 @asynccontextmanager
-async def running(tmp_path, *, access=None, chat=None, openai=None):
+async def running(tmp_path, *, access=None, chat=None, openai=None, qq=None):
     cfg = Settings(
         home=tmp_path,
+        qq=qq or QQ(),
         chat=chat or Chat(debounce_ms=0, media_debounce_ms=0),
         access=access or Access(),
         openai=openai or OpenAI(),
@@ -92,6 +93,31 @@ async def running(tmp_path, *, access=None, chat=None, openai=None):
     finally:
         await app.close()
         store.close()
+
+
+async def test_large_image_batches_release_capacity_on_cancel_without_blocking_text(tmp_path):
+    qq = QQ(max_image_bytes=10_000_000, max_images=3)
+    async with running(tmp_path, qq=qq) as (send, app, _, channel, _):
+        two = Message(ALICE, "one", "看图", ("a", "b"))
+        entered = asyncio.Event()
+
+        async def blocked():
+            async with app._reserve_images(two):
+                entered.set()
+
+        async with app._reserve_images(two):
+            waiter = asyncio.create_task(blocked())
+            await asyncio.sleep(0)
+            assert not entered.is_set() and app.image_capacity.locked()
+            mid = send("文字", BOB)
+            await channel.wait_for(1)
+            assert channel.answer(mid) == ["答 文字"] and not entered.is_set()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+        # The fourth image will not be downloaded or consume a slot.
+        async with app._reserve_images(Message(BOB, "two", "图", ("a", "b", "c", "d"))):
+            assert app.image_capacity.locked()
 
 
 async def test_qq_owner_relationship_and_response_style_are_scoped_to_the_current_speaker(tmp_path):
