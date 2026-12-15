@@ -157,6 +157,7 @@ async def test_usage_unavailable_and_cancelled_requests_emit_safe_summaries(capl
         (503, "server_error", "服务端错误"),
         (502, "private-code", "服务端错误"),
         (429, "insufficient_quota", "额度不足"),
+        (429, "credit_balance_exhausted", "额度不足"),
         (429, "rate_limit_exceeded", "服务限流"),
         (401, "invalid_api_key", "鉴权失败"),
         (400, "context_length_exceeded", "上下文过长"),

@@ -150,7 +150,7 @@ uv run --locked kasumi chat
 
 在 `.env` 设置 `KASUMI_DIAGNOSTICS=true` 并重启。主人私聊发 `/a diagnose` 可直接查看本次运行的用量和[缓存命中率](docs/operations.md#缓存命中率)，无需模型请求。
 
-发「帮我查一下缓存命中率为什么这么低」或 `/a diagnose 为什么引用图片没读到`，Kasumi 可以结合脱敏统计和当前版本的源码回答。附带问题会调用配置的模型。群里需要主人直接 @，只显示结论。详见[只读排查](docs/operations.md#只读排查)。
+发「帮我查一下缓存命中率为什么这么低」或 `/a diagnose 为什么引用图片没读到`，Kasumi 可以结合脱敏日志和当前版本的源码回答。群里需要主人直接 @，只显示结论。群里有明确的图片下载失败记录时可直接由本机答复，其他排查可能调用模型。详见[只读排查](docs/operations.md#只读排查)。
 
 ### 让 Kasumi 修改自己的代码
 

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from test_engine import ALICE, BOB, GROUP, running
+from test_inspection import entries, log_file
 from test_runtime import response
 
 from kasumi.config import Access, ConfigError, OpenAI, load
@@ -19,6 +20,7 @@ from kasumi.management import diagnose
 from kasumi.metrics import Counters
 from kasumi.runtime import ModelError
 from kasumi.runtime.openai import Runtime
+from kasumi.tools.telemetry import Recent
 
 
 @asynccontextmanager
@@ -48,6 +50,113 @@ async def installed(tmp_path, monkeypatch):
         stats = Counters(calls=2, cache_input=1000, cached=555, cache_records=2)
         app.inspector = diagnose.Inspector(app.config, path, model, stats, managed=True)
         yield group
+
+
+async def test_owner_group_gets_fixed_local_image_conclusion_even_when_model_offline(
+    tmp_path, monkeypatch, caplog
+):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, store):
+        path = log_file(tmp_path)
+        path.write_text(
+            entries(
+                "channels.qq 图片下载失败 #17 序号=1 尝试=1 耗时=1070ms 原因=超过大小上限 上限=4000000B",
+                "core.engine 读取图片 #17 收到=1 成功=0 上限=3",
+                "runtime.usage #19 生成失败 model=private HTTP=429 错误码=private",
+            )
+        )
+        app.inspector.stats.started = int(time.mktime((2026, 12, 13, 12, 35, 0, 0, 0, -1)))
+        app.config.qq.max_image_bytes = 10_000_000
+        question = "回溯最近几次图片读取失败的记录，检查文件大小、分辨率限制、下载超时及图片解码错误，定位具体原因。"
+        model.generate = AsyncMock(side_effect=ModelError("private"))
+        caplog.set_level("INFO", logger="kasumi.management.diagnose")
+        mid = send("/a diagnose " + question, GROUP)
+        await app.drain()
+        reply = api.answer(mid)[0]
+        assert "重启前" in reply and "大小上限" in reply and "上限已调高" in reply
+        assert all(token not in reply for token in ("#17", "1070", "4000000", "原图", "private"))
+        assert "脱敏资料=images" in caplog.text
+        failed = send("/a diagnose 最近模型生成失败怎么回事", GROUP)
+        await app.drain()
+        assert "不足以区分" in api.answer(failed)[0] and "429" not in api.answer(failed)[0]
+        assert "脱敏资料=errors" in caplog.text
+        model.generate.assert_not_awaited()
+        assert not store.history(GROUP.key, store.active(GROUP.key))
+        mid = send("/a diagnose " + question, ALICE)
+        await app.drain()
+        reply = api.answer(mid)[0]
+        assert "1070 毫秒" in reply and "没有记录完整文件大小" in reply
+        assert "4,000,000" in reply and "10,000,000" in reply and "private" not in reply
+        model.generate.assert_awaited_once()
+
+
+async def test_owner_can_inspect_recent_sanitized_logs_without_exposing_source_or_urls(
+    tmp_path, monkeypatch
+):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, _):
+        app.inspector.stats.started = 1
+        log_file(tmp_path).write_text(
+            entries(
+                "channels.qq 图片下载失败 #4271 序号=1 尝试=1 耗时=27ms 原因=超过大小上限 上限=4000000B 已读=4063232B 声明=5543637B",
+                "channels.qq 图片下载重试 #4272 序号=1 尝试=1 耗时=12ms 原因=读取超时",
+                "channels.qq 图片下载恢复 #4272 序号=1 尝试=2 来源=当前附件",
+                "runtime.usage #4273 生成失败 model=private HTTP=429 错误码=private",
+                "channels.qq QQ 附件读取失败 原因=https://private.example/",
+            )
+        )
+
+        async def generate(req):
+            image = await req.tools.invoke("read_diagnostics", '{"period":"images"}')
+            errors = await req.tools.invoke("read_diagnostics", '{"period":"errors"}')
+            assert json.loads(image)[0]["declared_bytes"] == 5543637
+            assert json.loads(image)[0]["read_bytes"] == 4063232
+            assert [x["event"] for x in json.loads(errors)] == [
+                "attachment_error",
+                "model_failed",
+                "image_recovered",
+                "image_retry",
+                "image_failed",
+            ]
+            assert all(
+                x not in req.context + errors + image
+                for x in ("#427", "private", "http://", "https://", "12:34:56")
+            )
+            assert "未授权" in await req.tools.invoke("read_diagnostics", '{"period":"raw"}')
+            return "请先压缩。"
+
+        model.generate = generate
+        mid = send("/a diagnose 最近图片读取失败原因", ALICE)
+        await app.drain()
+        reply = api.answer(mid)[0]
+        assert "已读 4,063,232 字节" in reply and "声明的大小为 5,543,637 字节" in reply
+        assert "请先压缩" in reply
+        stats = send("/a diagnose", ALICE)
+        await app.drain()
+        assert "超限 1 次" in api.answer(stats)[0] and "重试后恢复 1 次" in api.answer(stats)[0]
+
+
+def test_diagnosis_does_not_attribute_other_events_or_old_failures_to_current_question():
+    recent = Recent()
+    recent.record(
+        False, "image_failed", kind="size", limit_bytes=4000000, attempt=1, elapsed_ms=123
+    )
+    recent.record(True, "image_retry", kind="timeout", attempt=1, elapsed_ms=44)
+    recent.record(True, "image_recovered")
+    report = diagnose.Report(Counters().snapshot(), {}, recent, 10_000_000)
+    assert report.public("重启后图片读取失败") == diagnose._UNCERTAIN
+    assert report.public("图片生成失败") == diagnose._UNCERTAIN
+    assert report.public("图片上传失败") == diagnose._UNCERTAIN
+    assert "上限已调高" in report.public("重启前图片读取失败", "uncertain")
+    recent.record(True, "image_failed", kind="format", attempt=1, elapsed_ms=17)
+    assert "多种原因" in report.public("图片读取失败")
+    assert "文件头" in report.public("重启后图片失败")
+    assert "分辨率" not in report.public("重启后图片失败")
+    recent.record(True, "model_failed", kind="quota", http_status=429)
+    assert "额度不足" in report.public("生成失败")
+    assert report.public("图片生成失败") == diagnose._UNCERTAIN
+    assert report.public("上传失败") == diagnose._UNCERTAIN
+    assert report.public("群主动消息额度") == diagnose._UNCERTAIN
+    recent.record(True, "model_failed", kind="rate", http_status=429)
+    assert "请求速率" in report.public("为什么有429")
 
 
 @pytest.mark.parametrize("peer", [ALICE, GROUP])

@@ -21,6 +21,7 @@ _CODES = {
     "server_error": "服务端错误",
     "invalid_api_key": "鉴权失败",
     "insufficient_quota": "额度不足",
+    "credit_balance_exhausted": "额度不足",
     "rate_limit_exceeded": "服务限流",
     "context_length_exceeded": "上下文过长",
     "model_not_found": "模型不可用",

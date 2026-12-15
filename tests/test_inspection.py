@@ -24,6 +24,68 @@ def entries(*bodies):
     return "".join("2026-12-13 12:34:56,001 INFO kasumi." + body + "\n" for body in bodies)
 
 
+def test_download_evidence_is_typed_separates_recovery_and_omits_identifiers(tmp_path):
+    path = log_file(tmp_path)
+    path.write_text(
+        "2026-12-13 12:34:55,001 WARNING kasumi.channels.qq 图片下载失败 #17 序号=1 尝试=1 耗时=1070ms 原因=超过大小上限 上限=4000000B\n"
+        + entries(
+            "channels.qq 图片下载重试 #2 序号=1 尝试=1 耗时=124ms 原因=读取超时",
+            "channels.qq 图片下载恢复 #2 序号=1 尝试=2 来源=同群原图",
+            "channels.qq 图片下载失败 #3 序号=1 尝试=1 耗时=60ms 原因=HTTP=403",
+            "channels.qq 图片下载失败 #4 序号=1 尝试=1 耗时=1ms 原因=超过大小上限 上限=123B https://private.example/abc",
+            "channels.qq 图片下载失败 #5+#6 序号=2 尝试=1 耗时=7ms 原因=超过大小上限 上限=10000000B 已读=10027008B 声明=11200000B",
+            "channels.qq QQ 附件读取失败 原因=private",
+            "runtime.usage #7 生成超时 model=private 模型耗时=10000ms",
+            "runtime.usage #8 生成失败 model=private HTTP=429 错误码=private 模型耗时=73ms",
+            "runtime.usage #9 生成失败 model=private HTTP=429 错误码=rate_limit_exceeded",
+            "runtime.usage #10 生成失败 model=private HTTP=429 错误码=insufficient_quota",
+        )
+    )
+    started = int(time.mktime((2026, 12, 13, 12, 34, 56, 0, 0, -1)))
+    recent = telemetry.Recent()
+    reports = telemetry.summaries(tmp_path, started, recent)
+    assert reports["before"] == {"image_failed": 1, "image_failed_size": 1}
+    row = reports["current"]
+    assert row["image_retry_timeout"] == row["image_recovered"] == 1
+    assert row["image_failed"] == 3 and row["attachment_error"] == 1
+    assert row["image_failed_size"] == row["image_failed_unknown"] == 1
+    latest, untrusted, denied, previous = recent.images
+    assert latest == dict(
+        current=1,
+        event="image_failed",
+        kind="size",
+        limit_bytes=10_000_000,
+        read_bytes=10_027_008,
+        declared_bytes=11_200_000,
+        elapsed_ms=7,
+        attempt=1,
+    )
+    assert untrusted["kind"] == "unknown" and "limit_bytes" not in untrusted
+    assert denied["http_status"] == 403 and denied["kind"] == "http"
+    assert not previous["current"] and "read_bytes" not in previous
+    assert recent.errors[0]["kind"] == "quota" and recent.errors[1]["kind"] == "rate"
+    assert recent.errors[2] == dict(current=1, event="model_failed", http_status=429, elapsed_ms=73)
+    assert recent.errors[3]["event"] == "model_timeout"
+    assert all(v not in str(recent) for v in ("private", "https", "#", "12:34", "QQ"))
+
+
+def test_only_six_terminal_downloads_and_twelve_recent_events_are_kept(tmp_path):
+    log_file(tmp_path).write_text(
+        entries(
+            *(
+                f"channels.qq 图片下载失败 #{i} 序号=1 尝试=2 耗时={i}ms 原因=下载超时"
+                for i in range(15)
+            ),
+            "channels.qq 图片下载恢复 #17 序号=1 尝试=2 来源=当前附件",
+        )
+    )
+    recent = telemetry.Recent()
+    current = telemetry.summaries(tmp_path, 1, recent)["current"]
+    assert current["image_failed_timeout"] == 15 and current["image_recovered"] == 1
+    assert len(recent.errors) == 12 and recent.errors[0]["event"] == "image_recovered"
+    assert [e["elapsed_ms"] for e in recent.images] == [14, 13, 12, 11, 10, 9]
+
+
 def test_telemetry_reads_totals_and_constant_categories_without_ids_free_text_or_duplicate_rounds(
     tmp_path,
 ):

@@ -37,6 +37,8 @@ _TESTS = (
     "prompt_cache",
     "diagnose",
     "inspection",
+    "quoted_images",
+    "model_logging",
     "drawing",
     "live",
     "qq_markdown",
