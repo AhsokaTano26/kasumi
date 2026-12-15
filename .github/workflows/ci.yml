@@ -23,6 +23,8 @@ jobs:
       - run: uv run --locked pytest -q
       - if: matrix.python == '3.12'
         run: uv run --locked python tests/daemon_smoke.py
+      - if: matrix.python == '3.12'
+        run: uv run --locked python tests/edit_smoke.py
       - run: uv build --no-sources
       - run: docker compose config --quiet
       - if: matrix.python == '3.12'

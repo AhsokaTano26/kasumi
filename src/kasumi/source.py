@@ -48,12 +48,14 @@ def digest(project: Path) -> str:
     return result.hexdigest()
 
 
-def record_origin(version: Path, project: Path, before: str):
+def record_origin(version: Path, project: Path, before: str, *, origin: Path | None = None):
     if digest(project) != before:
         raise Failure("构建期间源码发生变化，保留当前版本，请重试。")
     manifest = version / ".source.json"
     manifest.touch(mode=0o600, exist_ok=False)
-    manifest.write_text(json.dumps({"project": str(project.resolve()), "digest": before}))
+    manifest.write_text(
+        json.dumps({"project": str((origin or project).resolve()), "digest": before})
+    )
 
 
 def read_origin(version: Path) -> tuple[Path, str]:
@@ -117,7 +119,7 @@ def _git(root: Path, *args: str, guard=None) -> str:
     return os.fsdecode(proc.stdout).rstrip("\n")
 
 
-def _branch(project: Path):
+def require_idle_git(project: Path):
     gitdir = Path(_git(project, "rev-parse", "--absolute-git-dir"))
     if any(
         (gitdir / name).exists()
@@ -133,6 +135,10 @@ def _branch(project: Path):
         )
     ):
         raise Failure("源码仓库正在进行其他 Git 操作，保留当前版本。")
+
+
+def _branch(project: Path):
+    require_idle_git(project)
     ref = _git(project, "symbolic-ref", "--quiet", "HEAD")
     fields = _git(
         project,

@@ -33,15 +33,17 @@ class Ticket(BaseModel):
     index: str = Field(pattern=r"^[a-zA-Z0-9_+./=-]{0,512}$")
     seq: int = Field(ge=2, le=100)
     issued: int
+    change: str = Field(default="", pattern=r"^(?:[a-f0-9]{10})?$")
 
     @classmethod
-    def from_message(cls, message: Message):
+    def from_message(cls, message: Message, *, change: str = ""):
         return cls(
             peer=message.peer,
             mid=message.id,
             index=message.index,
             seq=message.seq + 1,
             issued=int(time.time()),
+            change=change,
         )
 
     def allowed(self, settings: Settings) -> bool:
@@ -49,6 +51,7 @@ class Ticket(BaseModel):
             self.peer.bot == settings.qq.app_id
             and self.peer.user in settings.access.owners
             and self.peer.allowed(settings.access)
+            and (not self.change or settings.service.self_edit)
         )
 
 
@@ -65,7 +68,7 @@ def path_for(settings: Settings, key: str) -> Path:
 
 
 def publish(settings: Settings, key: str, ticket: Ticket, result: Result) -> Path | None:
-    if not ticket.peer.group or not ticket.allowed(settings):
+    if not (ticket.peer.group or ticket.change) or not ticket.allowed(settings):
         return None
     path = path_for(settings, key)
     data = Notice(ticket=ticket, result=result).model_dump_json()
@@ -97,7 +100,7 @@ def claim(settings: Settings, key: str) -> tuple[Message, str] | None:
         item = Notice.model_validate_json(payload)
         ticket = item.ticket
         if (
-            not ticket.peer.group
+            not (ticket.peer.group or ticket.change)
             or not ticket.allowed(settings)
             or not 0 <= int(time.time()) - ticket.issued <= 270
         ):
@@ -107,6 +110,14 @@ def claim(settings: Settings, key: str) -> tuple[Message, str] | None:
     except (ValueError, OSError):
         log.warning("重启回执无效、已过期或权限变更，跳过发送")
         return None
+    text = TEXT[item.result]
+    if ticket.change:
+        result = {
+            "ready": "检查通过，已上线啦！",
+            "failed": f"没有完成升级，原版本仍在线。可发「查看改码 {ticket.change}」了解原因。",
+            "recovered": "新版本启动失败，已重新启用原版本。",
+        }[item.result]
+        text = f"改码 #{ticket.change} · {result}"
     return Message(
         ticket.peer,
         ticket.mid,
@@ -114,7 +125,7 @@ def claim(settings: Settings, key: str) -> tuple[Message, str] | None:
         seq=ticket.seq,
         index=ticket.index,
         markdown=settings.qq.markdown,
-    ), TEXT[item.result]
+    ), text
 
 
 async def deliver(channel: Channel, message: Message, text: str):
@@ -122,9 +133,9 @@ async def deliver(channel: Channel, message: Message, text: str):
         async with asyncio.timeout(15):
             receipts = await channel.send(message, [text])
         if receipts and receipts[0].id:
-            log.info("重启结果已回复原群")
+            log.info("重启结果已回复原会话")
             return
     except Exception as exc:
-        log.warning("原群重启回执未确认（%s）", type(exc).__name__)
+        log.warning("原会话重启回执未确认（%s）", type(exc).__name__)
         return
-    log.warning("原群重启回执未确认")
+    log.warning("原会话重启回执未确认")

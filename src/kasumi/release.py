@@ -171,11 +171,12 @@ class Manager:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def build(self, name: str):
+    def build(self, name: str, *, checkout: Path | None = None):
         from kasumi.source import digest, record_origin
 
         self.phase("build")
-        before = digest(self.project)
+        build_root = checkout or self.project
+        before = digest(build_root)
         dest = self.version(name, prepared=False)
         dest.mkdir(parents=True, mode=0o700, exist_ok=False)
         env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(dest)}
@@ -194,18 +195,20 @@ class Manager:
                 "--reinstall-package",
                 "kasumi",
             ],
-            cwd=self.project,
+            cwd=build_root,
             check=True,
             guard=self.guard,
             env=env,
         )
         if self.host.command(dest, "--help"):
             raise Failure("新版本无法运行。")
-        record_origin(dest, self.project, before)
+        record_origin(dest, build_root, before, origin=self.project)
         (dest / ".complete").touch(mode=0o600, exist_ok=False)
         print("已构建", dest, flush=True)
 
-    def activate(self, name: str, *, rollback: bool = False, restart: bool = False):
+    def activate(
+        self, name: str, *, rollback: bool = False, restart: bool = False, before_switch=None
+    ):
         new = self.version(name)
         old = self.link("current")
         self.link("previous")
@@ -222,6 +225,9 @@ class Manager:
         else:
             self.host.require_stopped(new)
         with _switch_window() as checkpoint:
+            if before_switch:
+                before_switch()
+                checkpoint()
             self._switch_and_verify(old, new, checkpoint)
         print("已切换并确认 QQ 连接", new.name)
 

@@ -48,35 +48,46 @@ class Restart:
         self.requested = False
         self.ticket: notice.Ticket | None = None
 
-    async def request(self, channel: "Channel", message: "Message"):
+    async def request(self, channel: "Channel", message: "Message", *, change: str = "") -> bool:
         if self.pending or self.requested or (self.job and self.job.poll() is None):
-            return
+            if change:
+                await channel.send(message, ["有发布正在进行，请稍后再试。"])
+            return False
+        if change and not self.handoff:
+            return False
         self.pending = True
         try:
             if not await asyncio.to_thread(self.check, message.peer):
                 log.warning("重启前检查未通过 %s，保留当前进程", message.log_id)
                 await channel.send(message, ["重启前检查没通过，我会先保持在线。"])
-                return
-            ticket = notice.Ticket.from_message(message)
-            receipts = await channel.send(message, [notice.TEXT["starting"]])
+                return False
+            ticket = notice.Ticket.from_message(message, change=change)
+            text = (
+                f"收到改码 #{change}，我去修改和检查，通过后自动升级。"
+                if change
+                else notice.TEXT["starting"]
+            )
+            receipts = await channel.send(message, [text])
             if not receipts or not receipts[0].id:
                 log.warning("未收到重启提示的 QQ 回执 %s，保留当前进程", message.log_id)
-                return
+                return False
             if self.handoff:
                 try:
                     self.job = self.handoff(ticket)
                     log.info("已确认重启请求 %s，开始检查更新", message.log_id)
                 except (OSError, subprocess.SubprocessError):
                     log.warning("无法启动更新检查，保留当前进程")
-                    if ticket.peer.group:
+                    if ticket.peer.group or change:
                         await channel.send(
                             replace(message, seq=ticket.seq), [notice.TEXT["failed"]]
                         )
-                return
+                    return False
+                return True
             self.ticket = ticket
             self.requested = True
             log.info("已确认重启请求 %s，开始收尾", message.log_id)
             self.stop()
+            return True
         finally:
             self.pending = False
 

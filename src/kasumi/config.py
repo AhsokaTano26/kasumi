@@ -137,11 +137,19 @@ class OpenAI(Options):
 
 class Access(Options):
     owners: list[OpenID] = []
+    owner_name: str = Field("", max_length=32, pattern=r"^[\p{L}\p{N}_.· -]*$")
     allowed_users: list[OpenID] = []
     allowed_groups: list[OpenID] = []
     ignored_users: list[OpenID] = []
     private: bool = True
     groups: bool = True
+
+    @property
+    def owner_label(self) -> str:
+        # Never assign a single display name to several people or expose an OpenID as a name.
+        return (
+            self.owner_name if len(self.owners) == 1 and self.owner_name not in self.owners else ""
+        )
 
 
 class Chat(Options):
@@ -341,6 +349,7 @@ class Management(Options):
 class Service(Options):
     shutdown_seconds: float = Field(60, ge=0, le=600)
     log_level: LogLevel = "INFO"
+    self_edit: bool = False
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -445,6 +454,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
     if state := values.get("KASUMI_STATE_DIR"):
         raw["state_dir"] = Path(state).expanduser().absolute()
     for section, fields in {
+        "access": {"owner_name": "KASUMI_OWNER_NAME"},
         "service": {"log_level": "KASUMI_LOG_LEVEL"},
         "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},
         "openai": {
@@ -466,6 +476,10 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         for key, var in fields.items():
             if values.get(var):
                 options[key] = values[var]
+    if switch := values.get("KASUMI_SELF_EDIT"):
+        if switch.lower() not in {"true", "false", "1", "0"}:
+            raise ConfigError("KASUMI_SELF_EDIT 只接受 true、false、1 或 0")
+        raw["service"]["self_edit"] = switch.lower() in {"true", "1"}
     if groups := values.get("OPENAI_IMAGE_GROUPS"):
         raw["openai"]["image_groups"] = [group.strip() for group in groups.split(",")]
     try:

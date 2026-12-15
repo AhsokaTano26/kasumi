@@ -35,6 +35,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 
 _COMMANDS = {
     "help",
+    "code",
     "qq",
     "members",
     "request",
@@ -100,13 +101,31 @@ _RESTART = re.compile(
 )
 
 
-def parse_incoming(message: Message) -> Command | None:
-    if command := parse(message.text):
-        return command
-    if (
-        not message.ambient
-        and not message.record_only
-        and not message.attachment_present
+_EDIT = re.compile(
+    r"(?:(?:kasumi|香橙|香澄|户山香橙|户山香澄)[，, ]*)?"
+    r"(?:(?:请|麻烦|拜托)?你?(?:帮我)?(?:修改|改)(?:一下)?"
+    r"(?:(?:你自己|你|自己|kasumi)的)?(?:源代码|源码|代码)|提交改码需求)"
+    r"[ \t，,:：]+([^\r\n]+)",
+    re.IGNORECASE,
+)
+_REVIEW = re.compile(
+    r"(批准|同意|拒绝|驳回|查看)(?:改码|改代码|代码修改)(?:需求|申请)?[ \t]*#?([a-f0-9]{10})[。！!]*",
+    re.IGNORECASE,
+)
+
+
+def direct_text(message: Message) -> bool:
+    """Only the outer QQ sender's typed text, before quote expansion or routing."""
+    return bool(
+        message.id.strip()
+        and not (
+            message.ambient
+            or message.bare_mention
+            or message.record_only
+            or message.attachment_present
+            or message.archive_number
+            or message.handoff
+        )
         and (
             message.body_kind == "reply"
             or (
@@ -114,9 +133,36 @@ def parse_incoming(message: Message) -> Command | None:
                 and not (message.has_media or message.quote or message.ref or message.embedded)
             )
         )
-        and not message.archive_number
-        and len(message.text) <= 64
-        and _RESTART.fullmatch(re.sub(r"[ \t　]", "", message.text.strip()))
-    ):
+    )
+
+
+def parse_incoming(message: Message) -> Command | None:
+    if command := parse(message.text):
+        return command
+    if not direct_text(message) or len(message.text) > 800:
+        return None
+    text = message.text.strip()
+    if len(text) <= 64 and _RESTART.fullmatch(re.sub(r"[ \t　]", "", text)):
         return Command("restart", "")
+    if match := _REVIEW.fullmatch(text):
+        action = {
+            "批准": "approve",
+            "同意": "approve",
+            "拒绝": "reject",
+            "驳回": "reject",
+            "查看": "show",
+        }
+        return Command("code", action[match[1]] + " " + match[2].lower())
+    if text in {"改码列表", "查看改码列表", "待审批改码"}:
+        return Command("code", "list")
+    if match := _EDIT.fullmatch(text):
+        task = match[1].strip()
+        if (
+            task
+            and not task.endswith(("?", "？"))
+            and not task.startswith(
+                ("不要", "别", "先不", "不需要", "怎么", "是否", "是什么意思", "可以吗", "有什么")
+            )
+        ):
+            return Command("code", "request " + task)
     return None

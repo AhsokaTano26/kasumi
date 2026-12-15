@@ -39,7 +39,7 @@ def spawn(config: Path | None, instance: str, ticket: notice.Ticket) -> subproce
 
 
 def _confirm(host: Daemon, ticket: notice.Ticket, result: notice.Result):
-    if not ticket.peer.group:
+    if not (ticket.peer.group or ticket.change):
         return
     try:
         launch = host.running()
@@ -78,16 +78,21 @@ def apply(host: Daemon, launch: str, instance: str, version: Path, ticket: notic
         try:
             manager.phase("source")
             manager.project, installed = source.read_origin(version)
-            print("重启检查 ·", source.sync(manager.project, guard=manager.guard), flush=True)
-            changed = source.digest(manager.project) != installed
-            name = release_name() if changed else version.name
-            if changed:
-                print("源码已变化，正在构建独立版本", name, flush=True)
-                manager.build(name)
+            if ticket.change:
+                from kasumi.editing.deploy import deploy
+
+                deploy(manager, ticket, installed, verify)
             else:
-                print("源码未变化，复用当前版本", name, flush=True)
-            verify()
-            manager.activate(name, restart=not changed)
+                print("重启检查 ·", source.sync(manager.project, guard=manager.guard), flush=True)
+                changed = source.digest(manager.project) != installed
+                name = release_name() if changed else version.name
+                if changed:
+                    print("源码已变化，正在构建独立版本", name, flush=True)
+                    manager.build(name)
+                else:
+                    print("源码未变化，复用当前版本", name, flush=True)
+                verify()
+                manager.activate(name, restart=not changed)
         except (Failure, OSError, ConfigError, subprocess.SubprocessError):
             if host.running() == launch:
                 _confirm(host, ticket, "failed")

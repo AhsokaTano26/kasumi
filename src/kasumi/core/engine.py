@@ -24,6 +24,7 @@ from kasumi.core.conversation import (
     Receipt,
     bubbles,
     persona,
+    private_identity_question,
 )
 from kasumi.core.drawing import GeneratedImage, ImageUploadError
 from kasumi.core.groups import GroupContext
@@ -45,6 +46,7 @@ from kasumi.core.workers import Workers
 from kasumi.runtime import Backend, ModelError
 
 if TYPE_CHECKING:
+    from kasumi.editing.review import Review
     from kasumi.management import Console
     from kasumi.service import Restart
 
@@ -75,6 +77,7 @@ class Engine:
         self.next_cleanup = 0.0
         self.failed_turns = 0
         self.restart: Restart | None = None
+        self.edits: Review | None = None
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -156,7 +159,9 @@ class Engine:
             log.info("仅归档 %s %s", message.log_id, reason)
             return
         command = parse_incoming(message)
-        message = self.groups.expand(message)
+        # Privileged actions only see the original envelope and the sender's own text.
+        if not command or command.name not in {"code", "restart"}:
+            message = self.groups.expand(message)
         if message.ambient:
             context = peer.group in self.config.chat.group_context
             archive = (
@@ -197,6 +202,8 @@ class Engine:
             self._notice(message, "消息太长了，请分段发送。")
         elif command:
             self._command(message, command)
+        elif private_identity_question(message, self.config.access):
+            self._notice(message, "这件事我只在和本人私聊时说哦♪")
         elif not self.groups.repeated(message):
             self._debounce(self.groups.add(message))
         else:
@@ -418,8 +425,13 @@ class Engine:
         peer = message.peer
         key = peer.key
         match name:
+            case "code":
+                if self.edits is not None:
+                    self._spawn(self.edits.handle(message, self.channel, self.restart))
+                    return
+                reply = "当前没有开启改码。"
             case "restart":
-                # This one operation also accepts an owner's own group message.
+                # A restart also accepts an owner's own group message.
                 # Never extend Peer.owner() or trust a profile, nickname or quoted author.
                 if peer.bot != self.config.qq.app_id or peer.user not in self.config.access.owners:
                     reply = "这条消息不能让我重启哦。"
@@ -463,6 +475,8 @@ class Engine:
                 reply = "请在 QQ 内使用管理命令。"
             case "help":
                 reply = HELP
+                if self.edits is not None:
+                    reply += "\n/a code  提交改码需求，主人直接要求或逐条批准后自动检查和升级"
                 if peer.can_draw(self.config):
                     reply += "\n想画图可以直接告诉我，改图请附上或引用原图。"
             case "id":

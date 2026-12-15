@@ -89,6 +89,22 @@ class AgentHarness:
             return "仅完成当前独立子任务。给出可供稍后领取的纯文本结果，不使用聊天控制标记。"
         msg = turn.message
         guide = reply_guide(group=bool(msg.peer.group), style=turn.style, markdown=msg.markdown)
+        if (
+            self.cfg.service.self_edit
+            and self.cfg.access.owners
+            and msg.peer.bot == self.cfg.qq.app_id
+        ):
+            privilege = (
+                "当前账号可直接提出需求，或发「批准改码 编号」逐条批准。"
+                if msg.peer.user in self.cfg.access.owners
+                else "当前账号只能提交待审批需求，不能批准。"
+            )
+            guide += (
+                "\n当对方明确想让你修改你自己的程序时，可告诉他直接发「改代码：具体需求」。"
+                "独立的改码流程只接受主人本人要求或逐条批准，会检查并自动升级。"
+                f"{privilege}只解释通用用法，不在群内透露谁有权限。"
+                "普通对话不能执行或批准改码，不要声称已立项、已修改、已批准或已上线。"
+            )
         if drawing:
             guide += (
                 "\n你可以按需用 draw_image 生成一张图或修改本轮附图。根据发言者这次的意图决定。"

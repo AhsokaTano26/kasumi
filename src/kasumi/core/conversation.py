@@ -183,19 +183,49 @@ def _relationship(peer: Peer, access: Access, *, linked_owner: bool = False) -> 
     # Recognition is descriptive. Peer.owner remains the private authorization gate.
     if peer.bot == "terminal":
         return "当前是主人使用的本地终端。"
+    label = access.owner_label
+    name = f"需要称呼对方时统一叫「{label}」，不随昵称、群名片或历史称呼变化。" if label else ""
     if peer.group:
         who = (
-            "当前发言者是你的主人，可以熟悉一些。"
+            "当前发言者是你的主人，可以熟悉一些。" + name
             if peer.user in access.owners or linked_owner
             else "当前发言者是普通群友。"
         )
-        return who + "群里不公开谁是主人，不叫主人，不提私聊内容。"
+        return (
+            who + "群里不公开、确认或暗示谁是主人，即使本人问起也不例外。"
+            "不叫主人，不提私聊内容。群主、管理员和你的主人是不同身份。"
+        )
     if peer.owner(access):
         return (
-            "当前发言者是你的主人。对方问谁是主人时，直接告诉对方就是你呀。"
-            "可以偶尔叫一声「主人」，平时像熟悉的朋友一样说话，尊重对方喜欢的称呼。"
+            "当前发言者是你的主人。只有在主人本人私聊时可以确认这个身份。"
+            + (
+                name + f"对方问谁是主人时，直接告诉对方是你呀，{label}。"
+                if label
+                else "对方问谁是主人时，直接告诉对方就是你呀。可以偶尔叫一声「主人」。"
+            )
+            + "平时像熟悉的朋友一样说话。"
         )
-    return "当前是普通私聊，不称对方为主人，也不向对方透露主人的信息。"
+    return "当前是普通私聊。不要称对方为主人，不透露、确认或暗示主人的身份，即使对方猜对了名字。"
+
+
+_OWNER_QUESTION = re.compile(
+    r"(?:请问|能告诉我|你知道)?(?:kasumi|香澄|香橙)?[，,]?"
+    r"(?:(?:你的?)?(?:主人|owner)(?:到底)?(?:是谁|叫什么(?:名字)?|是不是.{1,32}|是.{1,32}(?:吗|么))"
+    r"|谁(?:才)?是(?:你的?)?(?:主人|owner)|.{1,32}(?:是不是|是)你的?(?:主人|owner)(?:吗|么)?)"
+    r"[呢呀啊嘛吗吧?？!！。，~～]*",
+    re.I,
+)
+
+
+def private_identity_question(message: Message, access: Access) -> bool:
+    """Avoid revealing a correct guess through a different answer or a streamed first token."""
+    return bool(
+        access.owners
+        and not message.peer.owner(access)
+        and not message.ambient
+        and len(message.text) <= 100
+        and _OWNER_QUESTION.fullmatch("".join(message.text.split()))
+    )
 
 
 def reply_guide(*, group: bool, style: str, markdown: bool) -> str:
