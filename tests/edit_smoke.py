@@ -72,6 +72,18 @@ if __import__("os").getenv("EDIT_OFFLINE"):
 
     async def offline_generate(self, request):
         assert request.history == [] and not request.web_search
+        if request.diagnostic:
+            assert set(request.tools.functions) == {"read_source","search_source","read_diagnostics"}
+            query = json.dumps({"query":"def clean_reply("})
+            found = await request.tools.invoke("search_source",query)
+            assert "src/kasumi/core/bubbles.py:" in found
+            query = json.dumps({"path":"src/kasumi/core/bubbles.py","start":1,"limit":200})
+            code = await request.tools.invoke("read_source",query)
+            assert "def clean_reply(" in code
+            assert "local working draft" not in code
+            stats = await request.tools.invoke("read_diagnostics",'{"period":"live"}')
+            assert "cache_records" in json.loads(stats)
+            return "运行版本已核实" if "群内只返回" not in request.instructions else "general"
         task = json.loads(request.text)["task"]
         assert task in ("good","broken","unsafe")
         assert "主人「Aki」" in request.instructions
@@ -113,7 +125,7 @@ def verify(root: Path):
             out.write(code)
     (root / ".env").write_text(
         "QQ_BOT_ID=123\nQQ_BOT_SECRET=test\nOPENAI_API_KEY=test\n"
-        "KASUMI_SELF_EDIT=true\nKASUMI_OWNER_NAME=Aki\n"
+        "KASUMI_SELF_EDIT=true\nKASUMI_DIAGNOSTICS=true\nKASUMI_OWNER_NAME=Aki\n"
     )
     (root / "kasumi.toml").write_text('[access]\nowners=["owner"]\n')
     env = {
@@ -189,6 +201,17 @@ def verify(root: Path):
     cli = ("uv", "run", "--locked", "kasumi")
     try:
         run(*cli, "up", "--detach")
+        send("denied", "guest", "/a diagnose 工具")
+        assert "不能使用" in wait("denied")
+        original = (root / TARGET).read_bytes()
+        try:
+            (root / TARGET).write_bytes(b"# local working draft\n" + original)
+            send("inspect", "owner", "查一下运行日志和源码", group=False)
+            assert "运行版本已核实" in wait("inspect")
+            send("public", "owner", "/a diagnose 运行情况")
+            assert wait("public") == "本次运行还没有记录到模型调用失败。"
+        finally:
+            (root / TARGET).write_bytes(original)
         send("ask", "guest", "改代码：good")
         ref = re.search(r"#(\w{10})", wait("ask"))[1]
         send("not-owner", "guest", f"批准改码 {ref}")

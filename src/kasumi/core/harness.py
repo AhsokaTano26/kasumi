@@ -90,6 +90,16 @@ class AgentHarness:
         msg = turn.message
         guide = ""
         if (
+            self.cfg.service.diagnostics
+            and msg.peer.bot == self.cfg.qq.app_id
+            and msg.peer.user in self.cfg.access.owners
+        ):
+            guide += (
+                "\n有独立的只读排查入口。需要检查你自己的运行情况时，可提示直接发「/a diagnose 问题」"
+                "查看脱敏运行统计、查找并阅读已验证的源码。群内只给结论，不提权限或身份。"
+                "普通对话中没有调用这些工具，不要声称已经检查过。"
+            )
+        if (
             self.cfg.service.self_edit
             and self.cfg.access.owners
             and msg.peer.bot == self.cfg.qq.app_id

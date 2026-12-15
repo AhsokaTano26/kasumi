@@ -351,6 +351,7 @@ class Service(Options):
     shutdown_seconds: float = Field(60, ge=0, le=600)
     log_level: LogLevel = "INFO"
     self_edit: bool = False
+    diagnostics: bool = False
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -479,6 +480,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
                 options[key] = values[var]
     for section, field, name in (
         ("service", "self_edit", "KASUMI_SELF_EDIT"),
+        ("service", "diagnostics", "KASUMI_DIAGNOSTICS"),
         ("openai", "prompt_cache", "KASUMI_PROMPT_CACHE"),
     ):
         if switch := values.get(name):

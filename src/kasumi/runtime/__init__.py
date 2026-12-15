@@ -32,6 +32,7 @@ class Request:
     cache_scope: bytes = field(default=b"", repr=False, compare=False)
     stable_chars: int = 0
     history_offset: int = 0
+    diagnostic: bool = False
 
 
 class ModelError(Exception):

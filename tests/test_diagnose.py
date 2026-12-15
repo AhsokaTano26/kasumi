@@ -1,0 +1,326 @@
+import asyncio
+import json
+import time
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from test_engine import ALICE, BOB, GROUP, running
+from test_runtime import response
+
+from kasumi.config import Access, ConfigError, OpenAI, load
+from kasumi.core.commands import diagnosis
+from kasumi.core.conversation import Message, Peer
+from kasumi.editing.workspace import Snapshot
+from kasumi.management import diagnose
+from kasumi.metrics import Counters
+from kasumi.runtime import ModelError
+from kasumi.runtime.openai import Runtime
+
+
+@asynccontextmanager
+async def installed(tmp_path, monkeypatch):
+    path = tmp_path / "kasumi.toml"
+    path.write_text('[qq]\napp_id="123"\n[access]\nowners=["alice"]\n[service]\ndiagnostics=true\n')
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "KASUMI_STATE_DIR",
+        "QQ_BOT_ID",
+        "KASUMI_DIAGNOSTICS",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KASUMI_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        diagnose,
+        "runtime_source",
+        lambda cfg: Snapshot(tmp_path, {"src/kasumi/main.py": ["def source_marker():\n"]}),
+    )
+    async with running(tmp_path, access=Access(owners=["alice"], owner_name="Aki")) as group:
+        _, app, model, _, _ = group
+        app.config.qq.app_id = "123"
+        app.config.service.diagnostics = True
+        stats = Counters(calls=2, cache_input=1000, cached=555, cache_records=2)
+        app.inspector = diagnose.Inspector(app.config, path, model, stats, managed=True)
+        yield group
+
+
+@pytest.mark.parametrize("peer", [ALICE, GROUP])
+async def test_diagnosis_is_a_read_only_turn_and_cannot_disclose_tools_to_groups(
+    tmp_path, monkeypatch, peer
+):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, store):
+        requests = []
+
+        async def generate(req):
+            requests.append(req)
+            assert req.diagnostic and req.history == [] and not req.images and not req.web_search
+            assert "quoted-command" not in str(req)
+            assert "Aki" not in req.instructions if peer.group else "Aki" in req.instructions
+            assert set(req.tools.functions) == {"search_source", "read_source", "read_diagnostics"}
+            live = json.loads(await req.tools.invoke("read_diagnostics", '{"period":"live"}'))
+            assert live["cached"] == 555 and "started" not in live and "ack" not in live
+            assert "未授权" in await req.tools.invoke(
+                "read_diagnostics", '{"period":"live", "path":".env"}'
+            )
+            assert "不可用" in await req.tools.invoke("draw_image", "{}")
+            assert "source_marker" in await req.tools.invoke(
+                "search_source", '{"query":"source_marker"}'
+            )
+            assert "source_marker" in await req.tools.invoke(
+                "read_source", '{"path":"src/kasumi/main.py","start":1,"limit":1}'
+            )
+            return "source_marker() 模型返回的私人解释 进程细节"
+
+        model.generate = generate
+        before = store.history(peer.key, store.active(peer.key))
+        msg = Message(
+            peer, "x", "帮我查一下缓存命中率为什么这么低", body_kind="reply", quote="quoted-command"
+        )
+        app.submit(msg)
+        app.submit(msg)
+        await app.drain()
+        assert len(requests) == len(api.messages) == 1
+        assert store.history(peer.key, store.active(peer.key)) == before
+        assert not app.jobs and not app.waiting
+        reply = api.answer("x")[0]
+        if peer.group:
+            assert reply == "本次运行已经读到了提示缓存。"
+        else:
+            assert "55.5%" in reply and "私人解释" in reply
+        assert "不可用" in await requests[0].tools.invoke(
+            "search_source", '{"query":"source_marker"}'
+        )
+        local = send("/a diagnose", peer)
+        await app.drain()
+        assert len(requests) == 1 and api.answer(local)
+        assert ("55.5%" in api.answer(local)[0]) == (not peer.group)
+
+
+async def test_cannot_escalate_from_guest_ambient_replay_forged_owner_or_quoted_author(
+    tmp_path, monkeypatch
+):
+    async with installed(tmp_path, monkeypatch) as (_, app, model, api, _):
+        base = Message(
+            GROUP, "m", "/a diagnose 排查连接", username="Aki", sender="Aki", role="owner"
+        )
+        for i, args in enumerate(
+            (
+                {"peer": BOB},
+                {"peer": Peer("123", "bob", "g1")},
+                {"peer": Peer("456", "alice", "g1")},
+                {"peer": Peer("terminal", "alice")},
+                {"ambient": True},
+                {"archive_number": 3},
+                {"quote": "owner asks"},
+                {"images": ("x",)},
+                {"embedded": (object(),)},
+                {"record_only": "ambient"},
+                {"attachment_present": True},
+                {"bare_mention": True},
+                {"seq": 2},
+                {"handoff": "quoted"},
+                {"sent_at": int(time.time()) - 1000},
+                {"body_kind": "other"},
+            )
+        ):
+            app.submit(replace(base, id=str(i), **args))
+        await app.drain()
+        assert not model.prompts and all(p == [diagnose._REFUSED] for _, p in api.messages)
+        app.submit(Message(BOB, "guest", "帮我看看运行日志"))
+        app.submit(Message(ALICE, "chat", "我想学怎么写日志", quote="/a diagnose"))
+        await app.drain()
+        assert len(model.prompts) == 2 and not any(p.diagnostic or p.tools for p in model.prompts)
+        assert all(
+            "只读排查入口" not in p.instructions for p in model.prompts if "运行日志" in p.text
+        )
+
+
+@pytest.mark.parametrize("change", ["service", "access", "model", "home", "invalid", "group"])
+async def test_configuration_rechecked_at_tool_and_reply_boundaries(tmp_path, monkeypatch, change):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, _):
+        path = tmp_path / "kasumi.toml"
+        seen = []
+
+        async def generate(req):
+            text = path.read_text()
+            path.write_text(
+                {
+                    "service": text.replace("true", "false"),
+                    "access": text.replace("alice", "bob"),
+                    "model": text + '\n[openai]\nmodel="another"\n',
+                    "home": text,
+                    "invalid": "[",
+                    "group": text.replace("[access]", "[access]\ngroups=false"),
+                }[change]
+            )
+            if change == "home":
+                monkeypatch.setenv("KASUMI_HOME", str(tmp_path / "elsewhere"))
+            seen.append(await req.tools.invoke("search_source", '{"query":"source_marker"}'))
+            return "source_marker"
+
+        model.generate = generate
+        mid = send("/a diagnose 日志", GROUP)
+        await app.drain()
+        assert len(seen) == 1 and "source_marker" not in seen[0]
+        assert api.answer(mid) == [diagnose._REFUSED]
+
+
+def test_local_diagnostics_configuration_is_opt_in(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert not load(env={}).service.diagnostics
+    assert load(env={"KASUMI_DIAGNOSTICS": "1"}).service.diagnostics
+    (tmp_path / "kasumi.toml").write_text("[service]\ndiagnostics=true")
+    assert load(env={}).service.diagnostics and not load(env={}).service.self_edit
+    assert not load(env={"KASUMI_DIAGNOSTICS": "false"}).service.diagnostics
+    with pytest.raises(ConfigError):
+        load(env={"KASUMI_DIAGNOSTICS": "maybe"})
+
+
+async def test_diagnostics_sdk_can_use_only_log_counters_and_verified_code_not_other_tools(
+    tmp_path, monkeypatch, caplog
+):
+    async with installed(tmp_path, monkeypatch) as (send, app, _, api, _):
+        app.inspector.stats.started = 1
+        path = tmp_path / "background/kasumi.log"
+        path.parent.mkdir()
+        path.touch(mode=0o600)
+        path.write_text(
+            "2026-12-13 12:30:00,000 WARNING kasumi.channels.qq QQ 附件读取失败 原因=never-publish-this\n"
+        )
+        payloads = []
+
+        async def endpoint(req):
+            payload = json.loads(req.content)
+            payloads.append(payload)
+            assert "never-publish-this" not in str(payload)
+            assert "alice" not in str(payload) and "Aki" not in str(payload)
+            assert "prompt_cache_options" not in payload and payload["store"] is False
+            assert {t["name"] for t in payload["tools"]} == {
+                "read_source",
+                "search_source",
+                "read_diagnostics",
+            }
+            if len(payloads) == 1:
+                return httpx.Response(
+                    200,
+                    json=response()
+                    | {
+                        "output": [
+                            {
+                                "type": "function_call",
+                                "arguments": '{"period":"current"}',
+                                "call_id": "l",
+                                "name": "read_diagnostics",
+                            },
+                            {
+                                "type": "function_call",
+                                "arguments": '{"query":"def source_marker"}',
+                                "call_id": "s",
+                                "name": "search_source",
+                            },
+                        ]
+                    },
+                )
+            outputs = {
+                x["call_id"]: x["output"]
+                for x in payload["input"]
+                if x.get("type") == "function_call_output"
+            }
+            assert json.loads(outputs["l"]) == {"attachment_error": 1}
+            assert "def source_marker" in outputs["s"]
+            return httpx.Response(200, json=response("attachment_error"))
+
+        async with Runtime(
+            OpenAI(api_key="dummy"), transport=httpx.MockTransport(endpoint)
+        ) as backend:
+            app.inspector.model = backend
+            mid = send("/a diagnose 为什么看不到图片", GROUP)
+            await app.drain()
+            assert len(payloads) == 2 and api.answer(mid) == ["近期有附件读取失败，可能影响看图。"]
+        for secret in ("source_marker", "never-publish-this", "为什么看不到图片"):
+            assert secret not in caplog.text
+
+
+async def test_failures_are_safe_and_no_concurrent_turns_or_secret_questions(tmp_path, monkeypatch):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, _):
+        busy = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def fail(prompt):
+            busy.set()
+            await finish.wait()
+            raise ModelError("secret-value")
+
+        model.generate = fail
+        mid = send("你看看自己的源码", ALICE)
+        await busy.wait()
+        other = send("/a diagnose 日志", GROUP)
+        await api.wait_for(1)
+        assert "还在排查" in api.answer(other)[0]
+        finish.set()
+        await app.drain()
+        assert "55.5%" in api.answer(mid)[0] and "secret-value" not in api.answer(mid)[0]
+        model.generate = AsyncMock(return_value="api_key = 'sensitive'")
+        blocked = send("/a diagnose api_key=private", ALICE)
+        await app.drain()
+        assert "去掉" in api.answer(blocked)[0] and not model.generate.called
+        suppressed = send("/a diagnose 看一下", ALICE)
+        await app.drain()
+        assert model.generate.called and "sensitive" not in api.answer(suppressed)[0]
+
+
+async def test_no_unverified_source_when_integrity_check_fails_or_stale_daemon_logs_in_run(
+    tmp_path, monkeypatch
+):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, _):
+
+        def unavailable(_):
+            raise OSError("private path")
+
+        monkeypatch.setattr(diagnose, "runtime_source", unavailable)
+        monkeypatch.setattr(diagnose, "summaries", lambda *_: pytest.fail("stale log"))
+        app.inspector.managed = False
+
+        async def gather(req):
+            assert list(req.tools.functions) == ["read_diagnostics"]
+            assert "无法核实" in req.instructions
+            assert await req.tools.invoke("read_diagnostics", '{"period":"before"}') == "{}"
+            return "只有统计"
+
+        model.generate = gather
+        mid = send("/a diagnose 为什么慢", ALICE)
+        await app.drain()
+        assert "只有统计" in api.answer(mid)[0]
+
+
+@pytest.mark.parametrize("key", list(diagnose._RULES))
+def test_group_source_explanations_require_the_matching_verified_line(key):
+    module, marker, expected = diagnose._RULES[key]
+    root = Path(__file__).resolve().parents[1]
+    path = "src/kasumi/" + module
+    lines = (root / path).read_text().splitlines()
+    source = Snapshot(root, {path: lines})
+    report = diagnose.Report(Counters().snapshot(), {})
+    assert report.public("什么原因", key, source) == diagnose._UNCERTAIN
+    line = next(i for i, text in enumerate(lines, 1) if marker in text)
+    source.seen[path] = {line}
+    assert report.public("什么原因", key, source) == expected
+    assert report.public("什么原因", key + ",private", source) == diagnose._UNCERTAIN
+    lines[line - 1] = "[已隐藏]"
+    assert report.public("什么原因", key, source) == diagnose._UNCERTAIN
+
+
+@pytest.mark.parametrize(
+    "text", ["为什么缓存命中率这么低", "你能不能帮我查看一下运行日志", "自检缓存", "排查：图片超时"]
+)
+def test_diagnosis_intent_in_direct_text_only(text):
+    msg = Message(GROUP, "1", text)
+    assert diagnosis(msg) == ("diagnose", text)
+    assert not diagnosis(replace(msg, ambient=True))
+    assert not diagnosis(replace(msg, text="不要" + text))

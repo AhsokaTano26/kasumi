@@ -35,6 +35,8 @@ _TESTS = (
     "harness",
     "harness_flow",
     "prompt_cache",
+    "diagnose",
+    "inspection",
     "drawing",
     "live",
     "qq_markdown",

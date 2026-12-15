@@ -36,6 +36,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 _COMMANDS = {
     "help",
     "code",
+    "diagnose",
     "qq",
     "members",
     "request",
@@ -134,6 +135,27 @@ def direct_text(message: Message) -> bool:
             )
         )
     )
+
+
+_DIAGNOSIS = re.compile(
+    r"(?:(?:kasumi|香橙|香澄)[，, ]*)?(?:(?:请|麻烦)?你?(?:能不能|可以|能)?(?:帮我)?(?:自己)?"
+    r"(?:查查|查|检查|查看|看下|看看|看|分析|诊断|排查|自查|核对|读一下|读取)"
+    r"(?:一下|下)?[^。？?!！\n]{0,24}(?:运行日志|日志|源码|源代码|缓存命中|命中率|缓存读取)"
+    r"|自检(?:缓存|日志|运行状态)|(?:排查|自查|诊断)[：:]"
+    r"|(?:为什么|为啥|怎么)(?:你(?:自己)?的?)?(?:现在|最近|当前)?的?缓存(?:读取)?命中率"
+    r"|(?:你(?:自己)?的?)?(?:现在|最近|当前)?(?:的)?缓存命中率(?:怎么|为什么|为啥|是多少|多少|如何|咋))",
+    re.I,
+)
+
+
+def diagnosis(message: Message) -> Command | None:
+    """Called only for an authorized account, before any quoting, replay or merging."""
+    if not direct_text(message):
+        return None
+    text = message.text.strip()
+    if len(text) <= 800 and text.isprintable() and _DIAGNOSIS.match(text):
+        return Command("diagnose", text)
+    return None
 
 
 def parse_incoming(message: Message) -> Command | None:

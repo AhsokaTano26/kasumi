@@ -50,6 +50,7 @@ def qq_features(settings: Settings) -> str:
         f" · 模型读取画像 {flag(history.profiles and settings.memory.enabled)}"
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
         f" · 主人授权改码 {flag(settings.service.self_edit and bool(settings.access.owners))}"
+        f" · 只读排查 {flag(settings.service.diagnostics and bool(settings.access.owners))}"
         f" · {drawing}"
     )
 
@@ -146,6 +147,12 @@ async def run(
                     logging.getLogger(__name__).info(model_limits(settings))
                     console = Console(settings, store, api)
                     engine = Engine(settings, store, model, api, console)
+                    if settings.service.diagnostics and settings.access.owners:
+                        from kasumi.management.diagnose import Inspector
+
+                        engine.inspector = Inspector(
+                            settings, config, model, health.stats, managed=bool(health.launch)
+                        )
                     if settings.service.self_edit and settings.access.owners:
                         from kasumi.editing.review import Review
 

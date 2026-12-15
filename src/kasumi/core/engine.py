@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.bubbles import clean_reply, has_code
-from kasumi.core.commands import HELP, Command, parse_incoming
+from kasumi.core.commands import HELP, Command, diagnosis, parse_incoming
 from kasumi.core.conversation import (
     QQ_EVENT_BYTES,
     Attachment,
@@ -48,6 +48,7 @@ from kasumi.runtime import Backend, ModelError
 if TYPE_CHECKING:
     from kasumi.editing.review import Review
     from kasumi.management import Console
+    from kasumi.management.diagnose import Inspector
     from kasumi.service import Restart
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class Engine:
         self.failed_turns = 0
         self.restart: Restart | None = None
         self.edits: Review | None = None
+        self.inspector: Inspector | None = None
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -159,8 +161,10 @@ class Engine:
             log.info("仅归档 %s %s", message.log_id, reason)
             return
         command = parse_incoming(message)
+        if not command and self.inspector and self.inspector.allowed(peer):
+            command = diagnosis(message)
         # Privileged actions only see the original envelope and the sender's own text.
-        if not command or command.name not in {"code", "restart"}:
+        if not command or command.name not in {"code", "restart", "diagnose"}:
             message = self.groups.expand(message)
         if message.ambient:
             context = peer.group in self.config.chat.group_context
@@ -425,6 +429,11 @@ class Engine:
         peer = message.peer
         key = peer.key
         match name:
+            case "diagnose":
+                if self.inspector and self.inspector.allowed(peer):
+                    self._spawn(self.inspector.handle(message, self.channel))
+                    return
+                reply = "当前聊天不能使用运行排查。"
             case "code":
                 if self.edits is not None:
                     self._spawn(self.edits.handle(message, self.channel, self.restart))
@@ -477,6 +486,8 @@ class Engine:
                 reply = HELP
                 if self.edits is not None:
                     reply += "\n/a code  提交改码需求，主人直接要求或逐条批准后自动检查和升级"
+                if self.inspector and peer.owner(self.config.access):
+                    reply += "\n/a diagnose [问题]  查看脱敏运行统计，附问题可结合源码排查"
                 if peer.can_draw(self.config):
                     reply += "\n想画图可以直接告诉我，改图请附上或引用原图。"
             case "id":

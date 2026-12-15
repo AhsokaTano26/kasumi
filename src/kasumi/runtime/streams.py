@@ -61,7 +61,8 @@ class Cursor:
 class Exchange:
     def __init__(self, cfg: OpenAI, request: Request, *, route: bool = False):
         self.route = route
-        self.metrics = ModelLog("分类" if route else "生成", request.model, request.log_id)
+        kind = "分类" if route else "排查" if request.diagnostic else "生成"
+        self.metrics = ModelLog(kind, request.model, request.log_id)
         self.streaming = cfg.stream and not route
         self.retries = 0 if route else cfg.retry_transient
         self.resumes = 0 if route else cfg.resume_attempts
