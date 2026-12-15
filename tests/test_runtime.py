@@ -390,22 +390,24 @@ async def test_low_verbosity_is_chat_only_with_full_budget_and_complete_output(p
         api_key="example", protocol=protocol, router_model="gpt-5.4-mini", max_output_tokens=4096
     )
     prompt = ai.Request(cfg.model, "guide", [], "原文完整翻译", concise=True)
+    supported = (cfg.model, "gpt-5.4-mini-2026-03-17", "gpt-5.4", "gpt-6.3-astra")
     async with ai.Runtime(cfg, transport=httpx.MockTransport(endpoint)) as runtime:
-        for model in (cfg.model, "gpt-5.4-mini-2026-03-17", "gpt-5.4"):
+        for model in supported:
             assert await runtime.generate(replace(prompt, model=model)) == answer
         for other in (
             replace(prompt, concise=False),
             replace(prompt, diagnostic=True),
             replace(prompt, model="gpt-4.1"),
             replace(prompt, model="gpt-5.4-mini-custom"),
+            replace(prompt, model="gpt-6.3-astra-custom"),
         ):
             assert await runtime.generate(other) == answer
         assert await runtime.route("前一条", "后一条") == "queue"
     custom = cfg.model_copy(update={"base_url": "https://provider.test/v1"})
     async with ai.Runtime(custom, transport=httpx.MockTransport(endpoint)) as runtime:
         assert await runtime.generate(prompt) == answer
-    assert len(sent) == 9
-    for data in sent[:3]:
+    assert len(sent) == len(supported) + 7
+    for data in sent[: len(supported)]:
         if protocol == "responses":
             assert data["text"] == {"verbosity": "low"} and "verbosity" not in data
             assert data["max_output_tokens"] == 4096
@@ -413,4 +415,4 @@ async def test_low_verbosity_is_chat_only_with_full_budget_and_complete_output(p
             assert data["verbosity"] == "low" and "text" not in data
             assert data["max_completion_tokens"] == 4096
         assert "reasoning" not in data and "reasoning_effort" not in data
-    assert all("text" not in body and "verbosity" not in body for body in sent[3:])
+    assert all("text" not in body and "verbosity" not in body for body in sent[len(supported) :])

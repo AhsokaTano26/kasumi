@@ -97,7 +97,13 @@ async def test_real_sdk_retains_only_scoped_diagnostics_and_places_dynamic_data_
             return sse(items)
         return httpx.Response(200, json=result)
 
-    cfg = OpenAI(api_key="example", model=MODEL, stream=stream, web_search=True)
+    cfg = OpenAI(
+        api_key="example",
+        model=MODEL,
+        stream=stream,
+        web_search=True,
+        reasoning_effort_by_model={MODEL: "low"},
+    )
     box = Toolbox(Tools())
     for key in ("z", "a"):
         box.functions[key] = lookup("desc", "stage", None)
@@ -111,9 +117,12 @@ async def test_real_sdk_retains_only_scoped_diagnostics_and_places_dynamic_data_
                     pdf="secret-pdf",
                     tools=box,
                     web_search=True,
+                    concise=True,
                 )
             )
     a, other, b = records
+    assert all(req.get("text") == {"verbosity": "low"} for req in records)
+    assert all(req["reasoning"] == {"effort": "low"} for req in records)
     assert a["prompt_cache_options"] == other["prompt_cache_options"] == {"mode": "explicit"}
     assert b["prompt_cache_options"]["comparison_response_id"] == "resp_sensitive_1"
     assert not b["store"] and "previous_response_id" not in b and "prompt_cache_key" not in b

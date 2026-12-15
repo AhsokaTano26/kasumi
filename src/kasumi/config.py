@@ -139,7 +139,7 @@ class OpenAI(Options):
     def supports_low_verbosity(self, model: str) -> bool:
         # Compatible endpoints can reject unknown parameters, even with the same model ID.
         return self.base_url == "https://api.openai.com/v1" and bool(
-            re.fullmatch(r"gpt-5\.4(?:-mini)?(?:-\d{4}-\d{2}-\d{2})?", model)
+            re.fullmatch(r"gpt-(?:5\.4(?:-mini)?|6\.3-astra)(?:-\d{4}-\d{2}-\d{2})?", model)
         )
 
 
