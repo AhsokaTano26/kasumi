@@ -70,6 +70,8 @@ async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, mon
     for _ in range(2):
         assert await cli.run(cfg, terminal=False, prompt=None) == 0
     assert len(requests) == len(sent) == len(downloads) == 1
+    assert requests[0]["text"] == {"verbosity": "low"}
+    assert "看图" in requests[0]["instructions"] and "80 字" in requests[0]["instructions"]
     context, question = requests[0]["input"]
     assert "小夏" in context["content"] and "小冬" not in context["content"]
     assert "木吉他" in context["content"] and "青松路" not in str(requests[0])

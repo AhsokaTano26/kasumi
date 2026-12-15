@@ -79,10 +79,34 @@ async def test_same_harness_handles_foreground_and_worker_with_different_context
         await app.drain()
         await app.workers.wait()
         assert [turn.background for turn in asked] == [False, True]
+        assert model.prompts[0].concise and not model.prompts[1].concise
         assert all("喜欢弹吉他" in prompt.context for prompt in model.prompts)
         assert "仅完成当前独立子任务" in model.prompts[-1].instructions
         assert "仅完成当前独立子任务" not in model.prompts[0].instructions
         assert store.history(ALICE.key, asked[0].sid) == [("前台", "答 前台")]
+
+
+@pytest.mark.parametrize(
+    "peer,style,target", [(GROUP, "smart", 80), (ALICE, "plain", 120), (GROUP, "short", 48)]
+)
+async def test_concise_chat_preserves_the_persona_and_prefix_even_for_detailed_requests(
+    tmp_path, peer, style, target
+):
+    async with running(tmp_path) as (_, app, model, _, store):
+        sid = store.active(peer.key)
+        for text in ("这是什么？", "详细解释一下，再给我完整代码。"):
+            msg = Message(peer, "m", text, quote="写一篇长文", markdown=True)
+            await app.harness.ask(AgentTurn(msg, sid, app.config.openai.model, style=style))
+        a, b = model.prompts
+        prefix = a.instructions[: a.stable_chars]
+        assert prefix == b.instructions[: b.stable_chars]
+        assert a.concise and b.concise and "户山香澄" in prefix and "QQ Markdown" in prefix
+        assert f"{target} 字" in prefix and "本轮明确要求" in prefix and "完整代码" in prefix
+        assert "写一篇长文" not in prefix and "详细解释一下" in b.text
+        app.config.chat.concise_replies = False
+        await app.harness.ask(AgentTurn(msg, sid, app.config.openai.model, style=style))
+        default = model.prompts[-1]
+        assert not default.concise and f"{target} 字" not in default.instructions
 
 
 async def test_harness_gates_direct_invocations_and_rechecks_lease(tmp_path):

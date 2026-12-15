@@ -121,6 +121,12 @@ share_profiles = true # 开启画像时默认生效，设为 false 可按群和�
 
 ## 推理和回答长度
 
+前台聊天默认优先短答。普通提问、看图和联网搜索先给结论，群聊正文尽量在 80 字以内，私聊 120 字以内，`short` 气泡模式 48 字以内。搜索会保留必要的来源。想展开时可以直接说「详细讲讲第二点」或「给我完整代码」。这些目标用于引导模型生成，不会按字数裁剪回复。
+
+使用官方 `gpt-5.4-mini`、`gpt-5.4` 及其日期版本时，Kasumi 还会按 [OpenAI 的简洁度设置](https://developers.openai.com/api/docs/guides/deployment-checklist)发送 `low`。Responses 使用 `text.verbosity`，Chat Completions 使用 `verbosity`。其他模型和兼容端点只使用短答提示词。分类、独立后台任务、只读排查和授权改码沿用各自的生成规则。
+
+运行 `uv run --locked kasumi --check` 可查看默认模型的短答方式。若要恢复之前的回答风格，在现有 `[chat]` 段设置 `concise_replies = false` 后重启。对比效果时可分别查看有无搜索调用的 `生成完成` 日志，比较 `output_tokens`。输出包含推理和工具调用，不能直接当作聊天字数。
+
 聊天里建议的字数和 API 的输出上限分开控制。`[openai].max_output_tokens` 默认是 1200。对[推理模型](https://developers.openai.com/api/docs/guides/reasoning)，推理 token 和可见正文共用这份预算，可能在写出第一句前就用完。不要为了缩短闲聊而压低这个上限。
 
 使用 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 聊天时，可在当前生效的 `kasumi.toml` 内调整已有的 `[openai]` 段。下面的配置给生成留出更多空间，降低这个模型的推理强度。上限提高后，长回答可能消耗更多 token。

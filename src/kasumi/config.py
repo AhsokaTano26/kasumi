@@ -1,6 +1,7 @@
 """Local-only settings. Only explicitly named environment variables are consumed."""
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -135,6 +136,12 @@ class OpenAI(Options):
     def available_models(self) -> list[str]:
         return list(dict.fromkeys([self.model, *self.models]))
 
+    def supports_low_verbosity(self, model: str) -> bool:
+        # Compatible endpoints can reject unknown parameters, even with the same model ID.
+        return self.base_url == "https://api.openai.com/v1" and bool(
+            re.fullmatch(r"gpt-5\.4(?:-mini)?(?:-\d{4}-\d{2}-\d{2})?", model)
+        )
+
 
 class Access(Options):
     owners: list[OpenID] = []
@@ -154,6 +161,7 @@ class Access(Options):
 
 
 class Chat(Options):
+    concise_replies: bool = True
     notify_takeover: bool = False
     progress_seconds: int = Field(30, ge=0, le=900)
     debounce_ms: int = Field(900, ge=0, le=15000)

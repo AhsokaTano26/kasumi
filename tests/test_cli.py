@@ -158,3 +158,14 @@ def test_offline_check_shows_effective_token_budget_and_reasoning_only_for_selec
         assert result.returncode == 0 and "4096" in result.stdout
         assert f"推理强度 {effort}" in result.stdout
         assert "secret-for-test" not in result.stdout + result.stderr
+
+
+def test_check_shows_prompt_only_and_api_short_replies_separately(tmp_path):
+    env = {"OPENAI_API_KEY": "offline-only", "OPENAI_MODEL": "gpt-5.4-mini"}
+    assert "聊天短答 开（verbosity=low）" in cli(tmp_path, "--check", "chat", env=env).stdout
+    custom = {**env, "OPENAI_BASE_URL": "https://provider.test/v1"}
+    assert "聊天短答 开（提示词）" in cli(tmp_path, "--check", "chat", env=custom).stdout
+    (tmp_path / "kasumi.toml").write_text("[chat]\nconcise_replies=false\n")
+    check = cli(tmp_path, "--check", "chat", env=env)
+    assert check.returncode == 0 and "聊天短答 关" in check.stdout
+    assert "verbosity=low" not in check.stdout and not (tmp_path / "state").exists()

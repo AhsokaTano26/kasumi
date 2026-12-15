@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -181,8 +182,11 @@ async def test_streaming_tool_calls_reuse_the_same_budget_and_finalise_once(prot
 
     cfg = OpenAI(api_key="test", protocol=protocol, stream=True)
     async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as model:
-        assert await model.generate(request(tools=box)) == "hello world"
+        prompt = replace(request(tools=box, concise=True), model=cfg.model)
+        assert await model.generate(prompt) == "hello world"
     assert len(requests) == 2 and invoked == [{}] and "found" in str(requests[-1])
+    for body in requests:
+        assert (body["text"] if protocol == "responses" else body)["verbosity"] == "low"
 
 
 def recovering(**kwargs):

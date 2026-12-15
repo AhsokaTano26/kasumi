@@ -33,6 +33,7 @@ class Request:
     stable_chars: int = 0
     history_offset: int = 0
     diagnostic: bool = False
+    concise: bool = False  # Opt in for live chat only. Tools and internal jobs keep their budgets.
 
 
 class ModelError(Exception):

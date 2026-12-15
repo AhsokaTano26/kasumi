@@ -98,6 +98,9 @@ async def test_approved_group_and_private_owner_get_auto_search_without_expandin
                         "web_search" in [t["type"] for t in payload.get("tools", [])]
                     ) is allowed
                     assert ("按需联网" in payload["instructions"]) is allowed
+                    assert payload["text"] == {"verbosity": "low"}
+                    assert ("不逐条复述网页" in payload["instructions"]) is allowed
+                    assert ("80 字" if room else "120 字") in payload["instructions"]
                     assert payload.get("tool_choice", "auto") == "auto"
                 gw._dispatch(
                     {

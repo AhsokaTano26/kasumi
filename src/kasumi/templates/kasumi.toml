@@ -156,6 +156,7 @@ timeout_seconds = 10
 # groups = []
 
 [chat]
+# concise_replies = true # 默认简短回答，要求详细说明或完整成品时再展开
 group_context = {} # 如 { "群OpenID" = 12 }，允许共享本群最近 12 条发言
 group_context_chars = 2000
 group_context_seconds = 1800

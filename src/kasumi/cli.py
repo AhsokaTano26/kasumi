@@ -66,6 +66,11 @@ def model_limits(settings: Settings) -> str:
 
     opts = settings.openai
     cache = "开" if supported(opts, opts.model) else "关" if not opts.prompt_cache else "常规输入"
+    concise = "关"
+    if settings.chat.concise_replies:
+        concise = (
+            "开（verbosity=low）" if opts.supports_low_verbosity(opts.model) else "开（提示词）"
+        )
     stream = "关"
     if opts.stream:
         idle = opts.stream_idle_by_model.get(opts.model, opts.stream_idle_seconds)
@@ -73,7 +78,7 @@ def model_limits(settings: Settings) -> str:
     return (
         f"模型请求 · 整轮超时 {opts.timeout_seconds:g}s · 流式 {stream}"
         f" · 临时重试 {opts.retry_transient} 次 · 进度提醒间隔 {settings.chat.progress_seconds}s"
-        f" · 默认模型缓存优化 {cache}"
+        f" · 默认模型缓存优化 {cache} · 聊天短答 {concise}"
     )
 
 

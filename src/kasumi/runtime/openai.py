@@ -230,12 +230,18 @@ class Runtime(AbstractAsyncContextManager):
         # Opt in by exact model name. A compatible endpoint or independent
         # classifier may not accept the reasoning parameter at all.
         effort = None if route else self.config.reasoning_effort_by_model.get(request.model)
+        concise = request.concise and not route and not request.diagnostic
+        low = concise and self.config.supports_low_verbosity(request.model)
         if protocol == "responses":
             tools = loop.schemas(chat=False)
             guidance = GUIDANCE if request.tools else ""
             if request.web_search and self.config.web_search and not route:
                 tools.append({"type": "web_search"})
                 guidance += SEARCH_GUIDE
+                if concise:
+                    guidance += (
+                        "\n搜完只给与问题直接相关的结论和必要来源，不逐条复述网页，不叙述搜索过程。"
+                    )
             instructions = request.instructions + guidance
             inputs = _response_input(request)
             comparison = None
@@ -256,6 +262,7 @@ class Runtime(AbstractAsyncContextManager):
                 options = dict(
                     model=request.model,
                     max_output_tokens=limit,
+                    text={"verbosity": "low"} if low else openai.omit,
                     reasoning={"effort": effort} if effort else openai.omit,
                     store=False,
                     tools=tools or openai.omit,
@@ -334,6 +341,7 @@ class Runtime(AbstractAsyncContextManager):
                 model=request.model,
                 messages=messages,
                 max_completion_tokens=limit,
+                verbosity="low" if low else openai.omit,
                 reasoning_effort=effort or openai.omit,
                 store=False,
                 tools=tools or openai.omit,

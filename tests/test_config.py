@@ -89,6 +89,7 @@ def test_init_creates_private_templates_without_overwriting(tmp_path):
     [
         "[chat]\ndebounce_ms=2000\nmax_debounce_ms=100",
         "[chat]\nhistory_turns=-1",
+        '[chat]\nconcise_replies="false"',
         '[openai]\nmodel="   "',
         '[openai]\nbase_url="file:///tmp/api"',
         '[openai]\nprotocol="other"',

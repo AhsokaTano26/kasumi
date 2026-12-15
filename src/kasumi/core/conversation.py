@@ -231,9 +231,18 @@ def private_identity_question(message: Message, access: Access) -> bool:
     )
 
 
-def reply_guide(*, group: bool, style: str, markdown: bool) -> str:
+def reply_guide(*, group: bool, style: str, markdown: bool, concise: bool = True) -> str:
     target = 24 if style == "short" else 40 if group else 60
     rhythm = "尽量一句话说完" if group or style == "short" else "一两句就好"
+    if concise:
+        answer_chars = 48 if style == "short" else 80 if group else 120
+        detail = (
+            f"普通问答、看图和联网查询，整条回复用一到三句，正文尽量在 {answer_chars} 字以内。"
+            "第一句直接回答，只补必要的依据、条件或下一步。说清就停，不列提纲、不重复总结、不主动扩写。"
+            "只有对方本轮明确要求详细说明、指定篇幅或需要完整代码、译文等成品时才按需展开，直接给所需内容。"
+        )
+    else:
+        detail = "对方要求详细、创作或需要步骤、代码时，按需要展开，保留关键细节和完整示例。"
     layout = (
         "发送 QQ Markdown 正文。闲聊直接说话，不给每句话套格式。"
         "有重点可用 **加粗**，步骤可用短列表，引用用 >，长回答按需用一二级标题，段落间留空行。"
@@ -245,8 +254,7 @@ def reply_guide(*, group: bool, style: str, markdown: bool) -> str:
     return (
         f"日常闲聊{rhythm}，通常在 {target} 字以内。招呼简短接一句，能说完就收住。"
         "不要复述问题、用客服套话或每次都以反问结尾。"
-        "对方要求详细、创作或需要步骤、代码时，按需要展开，保留关键细节和完整示例。"
-        f"{layout}确需分开发送时用 [[split]]，最多三条。"
+        f"{detail}{layout}确需分开发送时用 [[split]]，最多三条。"
         "确实无需回应时只输出 [[noreply]]。"
     )
 

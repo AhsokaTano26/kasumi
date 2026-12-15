@@ -199,9 +199,10 @@ class AgentHarness:
         )
         offset, history = self.store.window(peer.key, turn.sid)
         stable = soul.stable
+        concise = not turn.background and cfg.chat.concise_replies
         if not turn.background:
             stable += "\n\n" + reply_guide(
-                group=bool(peer.group), style=turn.style, markdown=msg.markdown
+                group=bool(peer.group), style=turn.style, markdown=msg.markdown, concise=concise
             )
         dynamic = soul.instructions.removeprefix(soul.stable)
         request = Request(
@@ -225,6 +226,7 @@ class AgentHarness:
             ),
             stable_chars=len(stable),
             history_offset=offset,
+            concise=concise,
         )
         log.info(
             "模型输入 %s %s 历史=%d 图片=%d PDF=%d 本地工具=%d 允许联网=%s "
