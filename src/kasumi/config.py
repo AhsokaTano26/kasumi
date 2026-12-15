@@ -82,6 +82,11 @@ class OpenAI(Options):
     web_search: bool = False
     web_search_groups: list[OpenID] = []
     web_search_terminal: bool = True
+    image_model: ModelName | None = None
+    image_groups: list[OpenID] = []
+    image_quality: Literal["low", "medium", "high", "auto"] = "medium"
+    image_timeout_seconds: float = Field(180, gt=0, le=300)
+    image_concurrency: int = Field(1, ge=1, le=8)
     router_model: ModelName | None = None
     router_api_key: SecretStr = SecretStr("")
     router_base_url: str | None = None
@@ -426,6 +431,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             "base_url": "OPENAI_BASE_URL",
             "model": "OPENAI_MODEL",
             "protocol": "OPENAI_PROTOCOL",
+            "image_model": "OPENAI_IMAGE_MODEL",
             "router_model": "OPENAI_ROUTER_MODEL",
             "router_api_key": "OPENAI_ROUTER_API_KEY",
             "router_base_url": "OPENAI_ROUTER_BASE_URL",
@@ -439,6 +445,8 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         for key, var in fields.items():
             if values.get(var):
                 options[key] = values[var]
+    if groups := values.get("OPENAI_IMAGE_GROUPS"):
+        raw["openai"]["image_groups"] = [group.strip() for group in groups.split(",")]
     try:
         return Settings.model_validate(raw)
     except ValidationError as exc:

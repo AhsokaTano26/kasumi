@@ -86,6 +86,23 @@ def test_env_rejects_legacy_webhook_setting_and_does_not_log_invalid_secret():
     assert "test:key" not in str(exc.value)
 
 
+def test_images_have_their_own_opt_in_and_env_override(tmp_path):
+    assert config.load(env={}).openai.image_model is None
+    (tmp_path / "kasumi.toml").write_text(
+        '[openai]\nweb_search_groups=["search"]\nimage_groups=["toml"]\n'
+        'image_model="test-1"\nimage_quality="low"\nimage_timeout_seconds=45\n'
+    )
+    (tmp_path / ".env").write_text("OPENAI_IMAGE_MODEL=test-2\nOPENAI_IMAGE_GROUPS=g1, g2\n")
+    prefs = config.load(env={}).openai
+    assert prefs.image_model == "test-2" and prefs.image_groups == ["g1", "g2"]
+    assert prefs.web_search_groups == ["search"] and not prefs.web_search
+    assert prefs.image_quality == "low" and prefs.image_timeout_seconds == 45
+    assert config.load(env={"OPENAI_IMAGE_GROUPS": "g3"}).openai.image_groups == ["g3"]
+    for value in ["*", "g1,", "../me", "https://not-a-group"]:
+        with pytest.raises(config.ConfigError):
+            config.load(env={"OPENAI_IMAGE_GROUPS": value})
+
+
 def test_reject_a_mistyped_api_url_before_startup():
     for url in [
         "https://a b.com/v1",

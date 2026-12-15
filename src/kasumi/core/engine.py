@@ -25,6 +25,7 @@ from kasumi.core.conversation import (
     bubbles,
     persona,
 )
+from kasumi.core.drawing import GeneratedImage, ImageUploadError
 from kasumi.core.groups import GroupContext
 from kasumi.core.harness import AgentHarness, AgentTurn
 from kasumi.core.live import LiveReply
@@ -394,7 +395,8 @@ class Engine:
                     f" · 排队 {len(job.queue)}"
                 )
                 if job.current:
-                    status.append(f"  {job.model} · {preview(job.current)}")
+                    model = self.config.openai.image_model if job.drawing else job.model
+                    status.append(f"  {model} · {preview(job.current)}")
                     if len(job.phases) > 1:
                         status.append("  " + job.trace())
         if self.workers.allowed(peer) and (count := self.store.background.active_count(peer)):
@@ -461,6 +463,8 @@ class Engine:
                 reply = "请在 QQ 内使用管理命令。"
             case "help":
                 reply = HELP
+                if peer.can_draw(self.config):
+                    reply += "\n想画图可以直接告诉我，改图请附上或引用原图。"
             case "id":
                 reply = f"用户 OpenID {peer.user}"
                 if peer.group:
@@ -589,6 +593,7 @@ class Engine:
             and job
             and job.current
             and not job.delivering
+            and not job.drawing
             and not job.live
             and not job.queue
         ):
@@ -637,11 +642,12 @@ class Engine:
         if not pending or pending.task is not asyncio.current_task():
             return
         del self.routing[new.peer]
-        # The model might finish during classification. Never interrupt the next turn.
+        # The model might finish or start a paid image while classification is in flight.
         if (
             self.jobs.get(job.sid) is not job
             or job.current is not active
             or job.delivering
+            or job.drawing
             or job.live
             or job.queue
             or (
@@ -820,16 +826,20 @@ class Engine:
             reference = message.index
         answer = re.sub(r"\[(?:noquote|reply:[^\]\n]+)\]", "", answer).strip()
         displayed = "后台任务已完成\n" + answer if deliver and job.silent and answer else answer
-        parts = bubbles(
-            displayed,
-            reply.persona.stickers,
-            self.config.chat,
-            group=bool(job.peer.group),
-            used=job.used,
-            style=self._style(job.peer),
-            images=folders(self.config, job.peer),
-            prefix=live.prefix,
-            markdown=rich,
+        parts = (
+            [reply.image]
+            if reply.image
+            else bubbles(
+                displayed,
+                reply.persona.stickers,
+                self.config.chat,
+                group=bool(job.peer.group),
+                used=job.used,
+                style=self._style(job.peer),
+                images=folders(self.config, job.peer),
+                prefix=live.prefix,
+                markdown=rich,
+            )
         )
         answer = IMAGE_MARKER.sub("[图片]", answer)
         if deliver and (parts or job.live):
@@ -838,16 +848,26 @@ class Engine:
                 parts, first = await live.finish(parts)
                 receipts.append(first)
             if len(parts) > len(receipts):
-                tail = await self.channel.send(
-                    replace(
-                        message,
-                        seq=1 + job.used + len(receipts),
-                        pause_ms=self.config.chat.bubble_delay_ms,
-                        reference="" if job.live else reference,
-                        markdown=rich,
-                    ),
-                    parts[len(receipts) :],
+                outbound = replace(
+                    message,
+                    seq=1 + job.used + len(receipts),
+                    pause_ms=self.config.chat.bubble_delay_ms,
+                    reference="" if job.live else reference,
+                    markdown=rich,
                 )
+                if reply.image:
+                    if not job.peer.can_draw(self.config):
+                        return "画图授权失效"
+                    job.enter("发送图片")
+                try:
+                    tail = await self.channel.send(outbound, parts[len(receipts) :])
+                except ImageUploadError:
+                    self.failed_turns += 1
+                    await self._send_text(outbound, "画好了，可是这次没能把图片上传到 QQ。")
+                    return "图片上传失败"
+                if reply.image and not (tail and tail[0].id):
+                    self.failed_turns += 1
+                    return "图片发送未确认"
                 receipts.extend(tail or ())
             for i, part in enumerate(parts):
                 receipt = receipts[i] if receipts and i < len(receipts) else Receipt()
@@ -855,7 +875,7 @@ class Engine:
                     part
                     if isinstance(part, str)
                     else "[图片]"
-                    if isinstance(part, LocalImage)
+                    if isinstance(part, (LocalImage, GeneratedImage))
                     else "[表情]"
                 )
                 self._record_reply(message, body, receipt)
@@ -1012,5 +1032,9 @@ class Engine:
                     style=self._style(peer),
                     progress=job.advance,
                     on_text=live.feed if not live.blocked else None,
+                    can_deliver=lambda: (
+                        self.jobs.get(job.sid) is job
+                        and (not job.silent or self.config.chat.notify_takeover)
+                    ),
                 )
             )

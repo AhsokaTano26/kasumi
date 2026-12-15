@@ -12,8 +12,10 @@ from openai.types.chat import ChatCompletionContentPartParam, ChatCompletionMess
 from openai.types.responses import Response, ResponseInputContentParam, ResponseInputParam
 
 from kasumi.config import OpenAI
+from kasumi.core.drawing import Drawing, GeneratedImage
 from kasumi.runtime import Action, ModelError, Request
 from kasumi.runtime.calls import GUIDANCE, Calls, Step
+from kasumi.runtime.images import render
 from kasumi.runtime.streams import Exchange
 from kasumi.runtime.termination import response_stopped, stopped
 from kasumi.runtime.usage import ModelLog, trace_model_request
@@ -209,7 +211,14 @@ class Runtime(AbstractAsyncContextManager):
         ):
             raise ModelError("暂时无法获取服务端模型列表，请用 /a model 查看本地配置。") from None
 
-    async def _complete(self, request: Request, limit: int, exchange: Exchange) -> str:
+    async def draw(
+        self, drawing: Drawing, images: tuple[str, ...], *, safety_id: str, log_id: str
+    ) -> GeneratedImage:
+        return await render(
+            self.client, self.config, drawing, images, safety_id=safety_id, log_id=log_id
+        )
+
+    async def _complete(self, request: Request, limit: int, exchange: Exchange) -> str | Drawing:
         loop = Calls(request)
         route = exchange.route
         client = self.router if route else self.client
@@ -295,12 +304,14 @@ class Runtime(AbstractAsyncContextManager):
 
         return await loop.run(complete, chat=True)
 
-    async def generate(self, prompt: Request) -> str:
+    async def generate(self, prompt: Request) -> str | Drawing:
         exchange = Exchange(self.config, prompt)
         try:
             with exchange.metrics:
                 async with exchange.metrics.budget(self.config.timeout_seconds):
                     result = await self._complete(prompt, self.config.max_output_tokens, exchange)
+                if isinstance(result, Drawing):
+                    return result
                 if not result.strip():
                     raise ModelError("模型未返回有效的文本。")
                 return result.strip()

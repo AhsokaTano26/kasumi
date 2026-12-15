@@ -13,6 +13,9 @@ from kasumi.core.conversation import Message, Peer
 PUBLIC_STAGES = frozenset(
     {
         "生成回答",
+        "准备绘图",
+        "绘制图片",
+        "修改图片",
         "等待模型服务恢复",
         "恢复模型输出",
         "撰写回答",
@@ -75,6 +78,10 @@ class Job:
 
     def trace(self) -> str:
         return " → ".join(f"{seconds}秒 {label}" for seconds, label in self.phases)
+
+    @property
+    def drawing(self) -> bool:
+        return self.stage in {"准备绘图", "绘制图片", "修改图片", "发送图片"}
 
     @property
     def elapsed(self) -> int:

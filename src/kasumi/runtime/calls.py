@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from kasumi.core.drawing import Drawing
 from kasumi.runtime import ModelError, Request
 
 GUIDANCE = (
@@ -24,7 +25,9 @@ class Calls:
         self.count = 0
         self.ids = set()
 
-    async def run(self, step: Callable[[list[dict]], Awaitable[Step]], *, chat: bool) -> str:
+    async def run(
+        self, step: Callable[[list[dict]], Awaitable[Step]], *, chat: bool
+    ) -> str | Drawing:
         """Only the transport keeps opaque continuation items. One budget covers the turn."""
         outputs = []
         while True:
@@ -32,6 +35,10 @@ class Calls:
             if not reply.calls:
                 return reply.text
             outputs = await self.outputs(reply.calls, chat=chat)
+            if isinstance(outputs, Drawing):
+                # A final image is delivered by the harness. Never feed its bytes back
+                # into a model round, or repeat the purchase on a continuation.
+                return outputs
 
     def schemas(self, *, chat: bool) -> list[dict]:
         if not self.toolset:
@@ -44,7 +51,9 @@ class Calls:
             ]
         return specs
 
-    async def outputs(self, calls: list[tuple[str, str, str]], *, chat: bool) -> list[dict]:
+    async def outputs(
+        self, calls: list[tuple[str, str, str]], *, chat: bool
+    ) -> list[dict] | Drawing:
         self.rounds += 1
         self.count += len(calls)
         if (
@@ -61,6 +70,8 @@ class Calls:
                 or not isinstance(name, str)
             ):
                 raise ModelError("模型返回了无效的工具调用。")
+            if name == "draw_image" and len(calls) != 1:
+                raise ModelError("一次只能单独画一张图，这次没有开始绘制。")
             self.ids.add(call_id)
         results = []
         for call_id, name, args in calls:
@@ -68,6 +79,8 @@ class Calls:
             if self.progress and function:
                 self.progress(function.stage)
             text = await self.toolset.invoke(name, args)
+            if isinstance(text, Drawing):
+                return text
             if chat:
                 results.append({"role": "tool", "tool_call_id": call_id, "content": text})
             else:

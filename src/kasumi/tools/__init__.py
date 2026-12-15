@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from kasumi.config import Scope, Settings, Tools
 from kasumi.core.conversation import Peer
+from kasumi.core.drawing import Drawing
 from kasumi.tools import bilibili, repository, web
 
 log = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ class Function:
     description: str
     schema: dict
     stage: str
-    handler: Callable[[dict], Awaitable[str]]
+    handler: Callable[[dict], Awaitable[str | Drawing]]
 
 
 def lookup(description: str, stage: str, reader: Callable[[str], Awaitable[str]]) -> Function:
@@ -58,12 +59,28 @@ class Toolbox:
         transcribe: Callable[[bytes, str], Awaitable[str]] | None = None,
         lookups: dict[str, Function] | None = None,
         group_name: Callable[[Peer], str] | None = None,
+        allow_drawing: bool = False,
     ) -> "Toolbox | None":
         if not peer.allowed(cfg.access):
             return None
         box = cls(cfg.tools)
         if lookups:
             box.functions.update(lookups)
+        if allow_drawing and peer.can_draw(cfg):
+
+            async def draw(args: dict) -> Drawing:
+                if not peer.can_draw(cfg):
+                    raise ValueError
+                return Drawing.model_validate(args)
+
+            box.functions["draw_image"] = Function(
+                "当且仅当当前发言者想获得一张新图片或修改附图时，单独调用本工具作为最终回复。"
+                "prompt 写完整画面要求，size 选方形、横图或竖图。文生图 references 填空数组，"
+                "改图或参考图创作填本轮需要的附图序号（从 1 开始）。成图会直接发给对方。",
+                Drawing.model_json_schema(),
+                "准备绘图",
+                draw,
+            )
 
         def allowed(scope: Scope) -> bool:
             return peer.permitted(scope, cfg.access)
@@ -190,7 +207,7 @@ class Toolbox:
             for name, f in self.functions.items()
         ]
 
-    async def invoke(self, name: str, raw: str) -> str:
+    async def invoke(self, name: str, raw: str) -> str | Drawing:
         if not isinstance(raw, str) or len(raw) > 8192 or name not in self.functions:
             return "请求的工具不可用。"
         try:
@@ -204,5 +221,7 @@ class Toolbox:
         except Exception as exc:
             log.warning("工具调用失败 %s", type(exc).__name__)
             return "工具暂时不可用，请勿虚构查询结果。"
+        if isinstance(body, Drawing):
+            return body
         limit = self.config.output_chars
         return body if len(body) <= limit else body[: limit - 8] + "\n[结果截断]"

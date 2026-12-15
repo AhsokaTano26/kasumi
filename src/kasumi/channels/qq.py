@@ -26,8 +26,9 @@ from kasumi.config import QQ
 from kasumi.core.attachments import MOTION, extract
 from kasumi.core.bubbles import LiteralCode
 from kasumi.core.conversation import Attachment, Bubble, ImageRetrySource, Message, Peer, Receipt
+from kasumi.core.drawing import GeneratedImage, ImageUploadError
 from kasumi.core.live import StreamUnavailable
-from kasumi.core.local_images import LocalImage
+from kasumi.core.local_images import DIRECT_LIMIT, LocalImage
 
 API = "https://api.bot.qq.com"
 log = logging.getLogger(__name__)
@@ -238,14 +239,21 @@ class QQClient(AbstractAsyncContextManager):
         return data
 
     async def _upload(
-        self, target: str, path: Path | LocalImage, *, guard: Callable[[], None] | None = None
+        self,
+        target: str,
+        path: Path | LocalImage | GeneratedImage,
+        *,
+        guard: Callable[[], None] | None = None,
     ) -> str:
         async with self._uploads:
-            data = (
-                await asyncio.to_thread(path.read)
-                if isinstance(path, LocalImage)
-                else await asyncio.to_thread(self._read_sticker, path)
-            )
+            if isinstance(path, GeneratedImage):
+                data = path.data
+                if len(data) > DIRECT_LIMIT or _image_type(data) not in ("jpeg", "png"):
+                    raise QQError("生成图片不能上传")
+            elif isinstance(path, LocalImage):
+                data = await asyncio.to_thread(path.read)
+            else:
+                data = await asyncio.to_thread(self._read_sticker, path)
             payload = {
                 "file_type": 1,
                 "srv_send_msg": False,
@@ -426,10 +434,13 @@ class QQClient(AbstractAsyncContextManager):
                 target_ref = message.index
             if seq == message.seq and target_ref:
                 data["message_reference"] = {"message_id": target_ref}
-            if isinstance(part, (Path, LocalImage)):
+            if isinstance(part, (Path, LocalImage, GeneratedImage)):
                 try:
                     info = await self._upload(_target(peer), part)
-                except (QQError, httpx.HTTPError, OSError, ValueError):
+                except (QQError, httpx.HTTPError, OSError, ValueError) as exc:
+                    if isinstance(part, GeneratedImage):
+                        log.warning("QQ 生成图片上传失败 %s %s", message.log_id, type(exc).__name__)
+                        raise ImageUploadError from None
                     log.warning("QQ 图片上传失败，改用文字")
                     data.update(
                         msg_type=0,

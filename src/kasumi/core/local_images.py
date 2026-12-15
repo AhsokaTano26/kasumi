@@ -59,7 +59,7 @@ class LocalImage:
                 data = src.read(MAX_SOURCE + 1)
                 if len(data) != info.st_size:
                     raise ValueError
-        return _encode(data, SUFFIXES[Path(self.parts[-1]).suffix.lower()])
+        return encode_upload(data, SUFFIXES[Path(self.parts[-1]).suffix.lower()])
 
 
 def select(roots: dict[str, Path], value: str) -> LocalImage | None:
@@ -86,7 +86,7 @@ def select(roots: dict[str, Path], value: str) -> LocalImage | None:
     return LocalImage(root, parts)
 
 
-def _encode(data: bytes, fmt: str) -> bytes:
+def encode_upload(data: bytes, fmt: str) -> bytes:
     from PIL import Image, ImageOps
 
     try:

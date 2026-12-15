@@ -4,9 +4,10 @@ import re
 from pathlib import Path
 
 from kasumi.config import Chat
+from kasumi.core.drawing import GeneratedImage
 from kasumi.core.local_images import LocalImage, select
 
-type Bubble = str | Path | LocalImage
+type Bubble = str | Path | LocalImage | GeneratedImage
 
 _URL = re.compile(r"https?://[^\s，。！？；、（）【】《》「」“”<>]+", re.I)
 _INLINE = re.compile(

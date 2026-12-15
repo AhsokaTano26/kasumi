@@ -54,6 +54,15 @@ class Peer:
             return self.group in opts.web_search_groups
         return self.owner(config.access)
 
+    def can_draw(self, config: Settings) -> bool:
+        if not config.openai.image_model or self.bot != config.qq.app_id:
+            return False
+        if not self.allowed(config.access):
+            return False
+        if self.group:
+            return self.group in config.openai.image_groups
+        return self.owner(config.access)
+
     def denial(self, access: Access) -> str:
         if self.bot == "terminal":
             return ""

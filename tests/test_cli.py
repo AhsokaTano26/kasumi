@@ -81,6 +81,21 @@ def test_bad_config_exits_cleanly_without_traceback(tmp_path):
     assert "Traceback" not in result.stderr
 
 
+def test_check_reports_drawing_scope_without_group_ids(tmp_path):
+    env = {
+        "QQ_BOT_ID": "42",
+        "QQ_BOT_SECRET": "secret",
+        "OPENAI_API_KEY": "secret",
+        "OPENAI_IMAGE_MODEL": "image-example",
+        "OPENAI_IMAGE_GROUPS": "private1,private2,private1",
+    }
+    result = cli(tmp_path, "--check", env=env)
+    assert result.returncode == 0 and "按需画图 image-example" in result.stdout
+    assert "群授权 2 个" in result.stdout and "180s" in result.stdout
+    assert "private" not in result.stdout and "secret" not in result.stdout
+    assert "按需画图" not in cli(tmp_path, "--check", "chat", env=env).stdout
+
+
 def test_offline_check_shows_effective_token_budget_and_reasoning_only_for_selected_model(tmp_path):
     (tmp_path / "kasumi.toml").write_text(
         '[openai]\nmax_output_tokens=4096\nreasoning_effort_by_model={"gpt-6.3-astra"="low"}\n'

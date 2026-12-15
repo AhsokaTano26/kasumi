@@ -1,0 +1,509 @@
+"""Exercise the SDK, model tools and QQ upload protocol without a paid request."""
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import re
+from contextlib import asynccontextmanager, closing
+
+import httpx
+import pytest
+from PIL import Image
+from test_quoted_images import JPG, PNG, quote, row
+from test_runtime import response
+from test_streams import sse
+from test_tools import outgoing
+
+from kasumi import metrics
+from kasumi.channels.gateway import Gateway
+from kasumi.channels.qq import QQClient
+from kasumi.config import QQ, Access, Chat, OpenAI, Settings
+from kasumi.core.conversation import Attachment, Message, Peer
+from kasumi.core.drawing import Drawing
+from kasumi.core.engine import Engine
+from kasumi.core.harness import AgentTurn
+from kasumi.core.sessions import Store
+from kasumi.runtime import ModelError
+from kasumi.runtime.openai import Runtime
+
+OWNER = Peer("42", "owner")
+GROUP = Peer("42", "alice", "room")
+PROMPT = "private drawing prompt"
+
+
+def picture(fmt="JPEG", color="orange"):
+    out = io.BytesIO()
+    Image.new("RGB", (12, 8), color).save(out, format=fmt)
+    return out.getvalue()
+
+
+def picture_result():
+    return {
+        "created": 123,
+        "data": [{"b64_json": base64.b64encode(picture()).decode()}],
+        "usage": {"input_tokens": 12, "output_tokens": 31, "total_tokens": 43},
+    }
+
+
+def proposal(references=(), *, protocol="responses", count=1):
+    data = outgoing(protocol, number=count)
+    if protocol == "responses":
+        calls = data["output"][1:]
+    else:
+        calls = [x["function"] for x in data["choices"][0]["message"]["tool_calls"]]
+    for call in calls:
+        call["name"] = "draw_image"
+        call["arguments"] = json.dumps(
+            {"prompt": PROMPT, "size": "1536x1024", "references": list(references)}
+        )
+    return data
+
+
+def configured(home, **overrides):
+    return Settings(
+        home=home,
+        qq=QQ(app_id="42", secret="qq-secret", quote_replies=True),
+        openai=OpenAI(
+            api_key="model-secret", image_model="test-image", image_groups=["room"], **overrides
+        ),
+        access=Access(owners=["owner"], ignored_users=["ignored"]),
+        chat=Chat(debounce_ms=0, media_debounce_ms=0, bubble_delay_ms=0),
+    )
+
+
+@asynccontextmanager
+async def running(cfg, endpoint):
+    async def handler(req):
+        if req.url.path.endswith("getAppAccessToken"):
+            return httpx.Response(200, json={"access_token": "token-secret", "expires_in": 360})
+        return await endpoint(req)
+
+    transport = httpx.MockTransport(handler)
+    async with (
+        QQClient(cfg.qq, transport=transport) as qq,
+        Runtime(cfg.openai, transport=transport) as model,
+    ):
+        with closing(Store(cfg.database, 16, 10000)) as store:
+            engine = Engine(cfg, store, model, qq)
+            try:
+                async with asyncio.timeout(5):
+                    yield engine, Gateway(qq, engine.submit)
+            finally:
+                await engine.close()
+
+
+@pytest.mark.parametrize(
+    ("protocol", "stream"), [("responses", False), ("responses", True), ("chat_completions", False)]
+)
+async def test_owner_drawing_is_one_real_qq_bubble_and_never_replayed(
+    tmp_path, protocol, stream, caplog
+):
+    cfg = configured(tmp_path, protocol=protocol, stream=stream)
+    caplog.set_level(logging.INFO, logger="kasumi")
+    calls = []
+
+    async def api(req):
+        path, body = req.url.path, json.loads(req.content)
+        calls.append((path, body))
+        if path.endswith(("/responses", "/chat/completions")):
+            answer = proposal(protocol=protocol)
+            if stream:
+                return sse(
+                    [{"type": "response.completed", "response": answer, "sequence_number": 1}]
+                )
+            return httpx.Response(200, json=answer)
+        if path == "/v1/images/generations":
+            return httpx.Response(200, json=picture_result())
+        if path.endswith("/files"):
+            return httpx.Response(200, json={"file_info": "private-upload"})
+        return httpx.Response(200, json={"id": "receipt"})
+
+    stats = metrics.Counters()
+    with metrics.track(stats):
+        async with running(cfg, api) as (engine, gw):
+            frame = {
+                "t": "C2C_MESSAGE_CREATE",
+                "op": 0,
+                "d": {"id": "mid", "author": {"user_openid": "owner"}, "content": "来张小猫的插画"},
+            }
+            gw._dispatch(frame)
+            gw._dispatch(frame)
+            await engine.drain()
+            history = engine.store.history(OWNER.key, engine.store.active(OWNER.key))
+            assert history == [("来张小猫的插画", "[图片]")]
+            assert not engine.failed_turns
+    (path, request), (_, drawing), (upload_path, upload), (send_path, sent) = calls
+    assert path.endswith("/responses" if protocol == "responses" else "/chat/completions")
+    tool = request["tools"][0]
+    tool = tool.get("function", tool)
+    assert tool["name"] == "draw_image" and tool["strict"]
+    assert request.get("tool_choice", "auto") == "auto" and request["store"] is False
+    assert drawing["model"] == "test-image" and drawing["prompt"] == PROMPT
+    assert drawing["n"] == 1 and drawing["quality"] == "medium" and drawing["size"] == "1536x1024"
+    assert re.fullmatch("[a-f0-9]{64}", drawing["safety_identifier"])
+    assert "owner" not in str(drawing) and "user" not in drawing
+    assert upload_path == "/v2/users/owner/files" and not upload["srv_send_msg"]
+    assert upload["file_type"] == 1 and base64.b64decode(upload["file_data"]) == picture()
+    assert send_path == "/v2/users/owner/messages"
+    assert sent == {
+        "msg_type": 7,
+        "msg_id": "mid",
+        "msg_seq": 1,
+        "media": {"file_info": "private-upload"},
+    }
+    assert stats.calls == 2 and stats.sent == 1 and stats.tokens == 43
+    assert "画图完成" in caplog.text and "total_tokens=43" in caplog.text
+    for private in (PROMPT, "private-upload", "来张小猫", "secret", upload["file_data"]):
+        assert private not in caplog.text
+    assert upload["file_data"].encode() not in cfg.database.read_bytes()
+
+
+async def test_group_member_can_edit_selected_quoted_image_with_web_search_enabled(
+    tmp_path, caplog
+):
+    cfg = configured(tmp_path, web_search=True, web_search_groups=["room"])
+    caplog.set_level(logging.INFO, logger="kasumi")
+    source = picture("PNG", "pink")
+    ignored = picture("JPEG", "blue")
+    requests, edits, sent = [], [], []
+
+    async def api(req):
+        if req.method == "GET":
+            return httpx.Response(200, content=source if str(req.url) == PNG else ignored)
+        if req.url.path == "/v1/responses":
+            requests.append(json.loads(req.content))
+            return httpx.Response(200, json=proposal([2]))
+        if req.url.path == "/v1/images/edits":
+            edits.append(req)
+            return httpx.Response(200, json=picture_result())
+        if req.url.path == "/v2/groups/room/files":
+            return httpx.Response(200, json={"file_info": "upload-g"})
+        sent.append((req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json={"id": "receipt"})
+
+    async with running(cfg, api) as (engine, gw):
+        frame = quote(row(JPG) + "\n" + row(PNG, "png"))
+        frame["t"] = "GROUP_MESSAGE_CREATE"
+        frame["d"].update(
+            content="把第二张画成水彩画",
+            message_scene={"ext": ["msg_idx=index1"]},
+            mentions=[{"member_openid": "bot", "is_you": True, "scope": "single"}],
+        )
+        gw._dispatch(frame)
+        await engine.drain()
+        assert not engine.failed_turns
+    [req] = requests
+    assert {x["type"] for x in req["tools"]} == {"web_search", "function"}
+    [edit] = edits
+    assert "multipart/form-data" in edit.headers["content-type"]
+    assert source in edit.content and ignored not in edit.content
+    assert b"reference-1.png" in edit.content and b"image/png" in edit.content
+    assert b"safety_identifier" in edit.content
+    assert all(word not in edit.content for word in (b"alice", b"room", b"rkey=", b"https://"))
+    [(path, msg)] = sent
+    assert path == "/v2/groups/room/messages" and msg["media"]["file_info"] == "upload-g"
+    assert msg["msg_id"] == "q" and msg["msg_type"] == 7
+    assert msg["message_reference"]["message_id"] == "index1"
+    assert "改图完成" in caplog.text and "参考图=1" in caplog.text
+    assert "rkey" not in caplog.text and PROMPT not in caplog.text
+
+
+async def test_model_controls_drawing_without_keywords_and_only_for_authorized_turns(tmp_path):
+    cfg = configured(tmp_path, web_search=True, web_search_groups=["search-only"])
+    requests = []
+
+    async def api(req):
+        if req.url.path == "/v1/responses":
+            requests.append(json.loads(req.content))
+            return httpx.Response(200, json=response("先聊聊画法吧。"))
+        assert req.url.path.endswith("/messages")
+        assert json.loads(req.content)["msg_type"] == 2
+        return httpx.Response(200, json={"id": "ok"})
+
+    async with running(cfg, api) as (engine, _):
+        cases = [
+            (Message(OWNER, "1", "不要帮我画图，只解释一下"), True),
+            (Message(GROUP, "2", "另一种风格呢"), True),
+            (Message(Peer("42", "bob", "room"), "3", "你好"), True),
+            (Message(Peer("42", "alice"), "4", "画猫"), False),
+            (Message(Peer("42", "owner", "search-only"), "5", "画猫"), False),
+            (Message(GROUP, "6", "原图", quote="[图片]"), False),
+            (Message(GROUP, "7", "历史", archive_number=42), False),
+            (Message(GROUP, "8", "不要画", ambient=True), False),
+            (Message(GROUP, "9", "", quote="别人说画猫"), False),
+            (Message(GROUP, "10", "下载失败", images=(JPG,)), False),
+            (Message(Peer("terminal", "local"), "11", "画猫"), False),
+        ]
+        for msg, allowed in cases:
+            turn = AgentTurn(msg, engine.store.active(msg.peer.key), cfg.openai.model)
+            reply = await engine.harness.ask(turn)
+            assert reply.image is None and reply.answer == "先聊聊画法吧。"
+            body = requests[-1]
+            assert any(t.get("name") == "draw_image" for t in body.get("tools", [])) == allowed
+            assert ("draw_image" in body["instructions"]) == allowed
+        await engine.harness.ask(AgentTurn(cases[0][0], "job", cfg.openai.model, background=True))
+        assert "draw_image" not in str(requests[-1].get("tools"))
+        # A failed first download plus an extracted video frame is still one
+        # image, but it must never become the missing first reference.
+        mixed = Message(
+            GROUP, "mixed", "改第一张", images=(JPG,), files=(Attachment("gif", "mov"),)
+        )
+        await engine.harness.ask(
+            AgentTurn(mixed, "mixed", cfg.openai.model, images=("contact sheet",))
+        )
+        assert "draw_image" not in str(requests[-1].get("tools"))
+        engine.submit(Message(OWNER, "direct", "你会画图吗？"))
+        engine.submit(Message(Peer("42", "ignored", "room"), "ignored", "画一张"))
+        await engine.drain()
+        assert not engine.failed_turns
+    assert len(requests) == len(cases) + 3
+    assert not Peer("other", "alice", "room").can_draw(cfg)
+    assert not Peer("42", "ignored", "room").can_draw(cfg)
+    cfg.access.allowed_groups = ["search-only"]
+    assert not GROUP.can_draw(cfg)
+    cfg.openai.image_model = None
+    assert not OWNER.can_draw(cfg)
+
+
+@pytest.mark.parametrize(("refs", "count"), [([1], 1), ([2, 2], 1), ([], 2)])
+async def test_unavailable_reference_or_parallel_calls_cannot_purchase_an_image(
+    tmp_path, refs, count
+):
+    paths = []
+
+    async def api(req):
+        paths.append(req.url.path)
+        if req.url.path == "/v1/responses":
+            return httpx.Response(200, json=proposal(refs, count=count))
+        return httpx.Response(200, json={"id": "error"})
+
+    async with running(configured(tmp_path), api) as (engine, _):
+        engine.submit(Message(OWNER, "bad", "不合规的调用"))
+        await engine.drain()
+        assert engine.failed_turns == 1
+    assert paths == ["/v1/responses", "/v2/users/owner/messages"]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error"),
+    [
+        (400, {"error": {"code": "moderation_blocked", "message": "secret"}}, "审核"),
+        (403, {"error": {"message": "secret"}}, "权限"),
+        (429, {"error": {"message": "secret"}}, "额度"),
+        (503, {"error": {"message": "secret"}}, "不可用"),
+        (200, {"data": [{"url": "https://secret.test/unknown.png"}]}, "没有收到"),
+        (200, {"data": [{"b64_json": "invalid secret"}]}, "没有收到"),
+        (200, {"data": [{"b64_json": "aW52YWxpZA=="}]}, "没有收到"),
+        (200, {"data": []}, "没有收到"),
+    ],
+)
+async def test_failed_image_request_never_retries_or_downloads_provider_url(
+    tmp_path, status, body, error, caplog
+):
+    cfg = configured(tmp_path, retry_transient=2)
+    calls = []
+
+    async def api(req):
+        calls.append(req.url.path)
+        return httpx.Response(status, json=body)
+
+    async with Runtime(cfg.openai, transport=httpx.MockTransport(api)) as model:
+        drawing = Drawing(prompt=PROMPT, size="1024x1024", references=[])
+        with pytest.raises(ModelError, match=error) as caught:
+            await model.draw(drawing, (), safety_id="test", log_id="#9")
+    assert calls == ["/v1/images/generations"]
+    assert "画图失败" in caplog.text
+    assert "secret" not in caplog.text + str(caught.value) and PROMPT not in caplog.text
+
+
+async def test_image_has_an_independent_timeout_and_no_network_for_invalid_input(tmp_path):
+    cfg = configured(tmp_path, image_timeout_seconds=0.04)
+    calls = []
+
+    async def api(req):
+        calls.append(req)
+        await asyncio.Event().wait()
+
+    async with Runtime(cfg.openai, transport=httpx.MockTransport(api)) as model:
+        edit = Drawing(prompt=PROMPT, size="1024x1536", references=[1])
+        for source in [JPG, "file:///etc/passwd", "data:image/jpeg;base64,YWJj"]:
+            with pytest.raises(ModelError, match="参考图"):
+                await model.draw(edit, (source,), safety_id="test", log_id="-")
+        with pytest.raises(ModelError, match="没收到结果"):
+            await model.draw(
+                Drawing(prompt=PROMPT, size="1024x1536", references=[]),
+                (),
+                safety_id="test",
+                log_id="-",
+            )
+    assert len(calls) == 1 and calls[0].extensions["timeout"]["read"] == 0.04
+
+
+async def test_drawing_concurrency_status_and_stop_cancel_the_inflight_request(tmp_path):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    notified = asyncio.Event()
+    purchases, sent = [], []
+
+    async def api(req):
+        if req.url.path.endswith("/responses"):
+            return httpx.Response(200, json=proposal())
+        if req.url.path.endswith("/generations"):
+            purchases.append(req)
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        assert req.url.path.endswith("/messages")
+        sent.append(json.loads(req.content)["content"])
+        notified.set()
+        return httpx.Response(200, json={"id": "reply"})
+
+    async with running(configured(tmp_path), api) as (engine, _):
+        engine.submit(Message(OWNER, "start", "给我来张海报吧"))
+        await started.wait()
+        status = engine._status(OWNER)
+        assert "绘制图片" in status and "test-image" in status and PROMPT not in status
+        engine.submit(Message(GROUP, "second", "画一张"))
+        await notified.wait()
+        assert "画板正忙" in sent[0] and len(purchases) == 1
+        engine.submit(Message(OWNER, "stop", "/a stop"))
+        await engine.drain()
+        assert cancelled.is_set() and len(sent) == 2 and "已停止" in sent[1]
+        assert not engine.harness.image_slots.locked()
+        assert not engine.store.history(OWNER.key, engine.store.active(OWNER.key))
+
+
+@pytest.mark.parametrize("during", ["decision", "render"])
+async def test_revoking_image_permission_prevents_the_next_external_step(tmp_path, during):
+    cfg = configured(tmp_path)
+    requests = []
+
+    async def api(req):
+        requests.append(req.url.path)
+        if req.url.path == "/v1/responses":
+            if during == "decision":
+                cfg.openai.image_groups.clear()
+            return httpx.Response(200, json=proposal())
+        if req.url.path == "/v1/images/generations":
+            cfg.openai.image_groups.clear()
+            return httpx.Response(200, json=picture_result())
+        return httpx.Response(200, json={"id": "n/a"})
+
+    async with running(cfg, api) as (engine, _):
+        engine.submit(Message(GROUP, "m", "画张星空"))
+        await engine.drain()
+        assert not engine.store.history(GROUP.key, engine.store.active(GROUP.key))
+    assert "/v2/groups/room/files" not in requests
+    assert requests.count("/v1/images/generations") == (during == "render")
+
+
+async def test_late_followup_classifier_cannot_interrupt_a_paid_drawing(tmp_path, monkeypatch):
+    cfg = configured(tmp_path, router_model="router")
+    thinking, routing, drawing, finish = (asyncio.Event() for _ in range(4))
+    messages, purchases = [], []
+
+    async def api(req):
+        if req.url.path.endswith("/responses"):
+            if not thinking.is_set():
+                thinking.set()
+                await routing.wait()
+                return httpx.Response(200, json=proposal())
+            return httpx.Response(200, json=response("好呀"))
+        if req.url.path.endswith("/generations"):
+            purchases.append(req)
+            drawing.set()
+            await finish.wait()
+            return httpx.Response(200, json=picture_result())
+        if req.url.path.endswith("/files"):
+            return httpx.Response(200, json={"file_info": "upload"})
+        messages.append(json.loads(req.content))
+        return httpx.Response(200, json={"id": "receipt"})
+
+    async def delayed_route(*_):
+        routing.set()
+        await drawing.wait()
+        return "interrupt"
+
+    async with running(cfg, api) as (engine, _):
+        monkeypatch.setattr(engine.model, "route", delayed_route)
+        engine.submit(Message(OWNER, "first", "画张海报"))
+        await thinking.wait()
+        engine.submit(Message(OWNER, "second", "那首歌也聊聊？"))
+        await engine.routing[OWNER].task
+        job = engine.jobs[engine.store.active(OWNER.key)]
+        assert job.drawing and job.queue[0].id == "second"
+        finish.set()
+        await engine.drain()
+        assert not engine.failed_turns
+    assert len(purchases) == 1
+    assert [(msg["msg_id"], msg["msg_type"]) for msg in messages] == [("first", 7), ("second", 2)]
+
+
+async def test_progress_reserves_a_sequence_for_the_image_and_help_is_scoped(tmp_path):
+    cfg = configured(tmp_path)
+    cfg.chat.progress_seconds = 1
+    cfg.chat.max_bubbles = 2
+    ready = asyncio.Event()
+    messages = []
+
+    async def api(req):
+        if req.url.path.endswith("/responses"):
+            return httpx.Response(200, json=proposal())
+        if req.url.path.endswith("/generations"):
+            await ready.wait()
+            return httpx.Response(200, json=picture_result())
+        if req.url.path.endswith("/files"):
+            return httpx.Response(200, json={"file_info": "upload"})
+        data = json.loads(req.content)
+        messages.append(data)
+        if data["msg_id"] == "draw":
+            ready.set()
+        return httpx.Response(200, json={"id": "receipt"})
+
+    async with running(cfg, api) as (engine, _):
+        for peer in (OWNER, Peer("42", "guest")):
+            engine.submit(Message(peer, "help", "/a help"))
+            await engine.drain()
+        engine.submit(Message(GROUP, "draw", "画只小猫"))
+        await engine.drain()
+        assert not engine.failed_turns
+    owner, guest, progress, image = messages
+    assert "画图" in owner["content"] and "画图" not in guest["content"]
+    assert "正在绘制图片" in progress["content"] and progress["msg_seq"] == 1
+    assert image["msg_type"] == 7 and image["msg_seq"] == 2
+
+
+@pytest.mark.parametrize("failure", ["upload", "missing-receipt", "unconfirmed"])
+async def test_qq_failure_does_not_save_a_phantom_image_or_trigger_another_purchase(
+    tmp_path, failure
+):
+    requests, sent = [], []
+
+    async def api(req):
+        requests.append(req.url.path)
+        if req.url.path.endswith("/responses"):
+            return httpx.Response(200, json=proposal())
+        if req.url.path.endswith("/generations"):
+            return httpx.Response(200, json=picture_result())
+        if req.url.path.endswith("/files"):
+            if failure == "upload":
+                return httpx.Response(403, json={"message": "private"})
+            return httpx.Response(200, json={"file_info": "f"})
+        sent.append(json.loads(req.content))
+        if failure == "unconfirmed":
+            raise httpx.ReadTimeout("uncertain")
+        return httpx.Response(200, json={} if failure == "missing-receipt" else {"id": "error"})
+
+    async with running(configured(tmp_path), api) as (engine, _):
+        engine.submit(Message(OWNER, "m", "画张图"))
+        await engine.drain()
+        assert engine.failed_turns == 1
+        assert not engine.store.history(OWNER.key, engine.store.active(OWNER.key))
+    assert requests.count("/v1/images/generations") == 1 and len(sent) == 1
+    if failure == "upload":
+        assert "没能把图片上传" in sent[0]["content"] and sent[0]["msg_seq"] == 1
+    else:
+        assert sent[0]["msg_type"] == 7
