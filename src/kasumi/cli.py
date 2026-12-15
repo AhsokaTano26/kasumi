@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import get_args
 
 from kasumi import notice
-from kasumi.config import ConfigError, LogLevel, Settings, initialize, load
+from kasumi.config import ConfigError, LogLevel, Settings, initialize, load, prepare_home
 from kasumi.core import stickers
 from kasumi.core.background import deadline
 from kasumi.core.conversation import Peer
@@ -22,6 +22,11 @@ from kasumi.core.sessions import Store
 from kasumi.service import LAUNCH_ENV, Health, Restart, active_id, backup, serve
 
 RESTART = 75
+
+
+def display_path(path: Path) -> str:
+    cwd = Path.cwd()
+    return f"./{path.relative_to(cwd)}" if path.is_relative_to(cwd) else str(path)
 
 
 def qq_features(settings: Settings) -> str:
@@ -190,6 +195,7 @@ def enqueue_wake(settings: Settings, user: str, after: str, prompt: str) -> str:
             raise ConfigError("未开启后台任务或该用户未获授权。")
         if len(prompt) > settings.chat.input_chars:
             raise ConfigError("任务文字过长。")
+        prepare_home(settings.home)
         with closing(
             Store(settings.database, settings.chat.history_turns, settings.chat.history_chars)
         ) as store:
@@ -300,6 +306,8 @@ def main() -> int:
             print(f"已登记任务组 {gid}，由对应的 Kasumi 进程领取。")
             return 0
         if args.action == "stickers":
+            if args.operation not in {"list", "check"}:
+                prepare_home(settings.home)
             stickers.manage(settings.home / "stickers", args)
             return 0
         if args.action == "init":
@@ -319,6 +327,9 @@ def main() -> int:
                 f" · 输出上限 {opts.max_output_tokens} token · 推理强度 {effort}"
                 f" · 日志等级 {level}"
             )
+            print(
+                f"数据目录 {display_path(settings.home)} · 数据库 {display_path(settings.database)}"
+            )
             if opts.web_search:
                 local = "开" if opts.web_search_terminal else "关"
                 print(
@@ -329,6 +340,8 @@ def main() -> int:
                 print(qq_features(settings))
             print("仅离线校验，未连接 QQ 或 OpenAI。")
             return 0
+        if args.action != "status":
+            prepare_home(settings.home)
         if args.action in background:
             if os.name != "posix":
                 raise ConfigError("后台版本管理需要 macOS 或 Linux。")

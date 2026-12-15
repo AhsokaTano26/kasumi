@@ -59,14 +59,14 @@ def verify(tmp: Path):
     shutil.copytree(
         ROOT / "src", source / "src", ignore=shutil.ignore_patterns("__pycache__", ".env*")
     )
-    home = tmp / "home"
+    home = source / ".kasumi"
     links = home / "background"
     gateway = source / "src/kasumi/channels/gateway.py"
     original = gateway.read_text()
     config = source / "override.toml"
     config.write_text('[access]\nowners=["alice"]\n[history]\nrecord_all=true\n')
     (source / ".env").write_text(
-        f"KASUMI_HOME={home}\nQQ_BOT_ID=123\nQQ_BOT_SECRET=offline-only\nOPENAI_API_KEY=offline-only\n"
+        "QQ_BOT_ID=123\nQQ_BOT_SECRET=offline-only\nOPENAI_API_KEY=offline-only\n"
     )
     env = {
         k: v
@@ -203,6 +203,8 @@ def verify(tmp: Path):
         update("one")
         invoke("up")
         assert started() == ["one"]
+        assert (home / "state/kasumi.sqlite3").is_file()
+        assert home.stat().st_mode & 0o077 == 0
         one = (links / "current").resolve(strict=True)
         success = "⭐ 星光落回琴弦，香橙重新上线啦！我们从刚才那一拍接着唱吧♪"
         request("unchanged", success, "one")

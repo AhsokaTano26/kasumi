@@ -8,7 +8,7 @@ macOS 和 Linux 通过文件锁阻止同一状态目录内相同 AppID 的第二
 
 ## 后台启动与回滚
 
-在 macOS 或 Linux 上，从准备好 `.env` 的源码目录执行。先停止独立的 `run` 或相同 AppID 的其他部署。若本机检测到独立网关，命令会在构建前停止，不会接管它。旧版 `up` 的后台实例可以直接执行下面的命令更新一次，以启用面板和 QQ 自动升级。
+在 macOS 或 Linux 上，从准备好 `.env` 的源码目录执行。先停止独立的 `run` 或相同 AppID 的其他部署。若旧数据在 `~/.kasumi/`，请先[沿用旧目录或迁移数据](configuration.md#从旧版迁移)。启动、查看状态、回滚和停服都应在同一工作目录执行。
 
 ```bash
 uv run --locked kasumi --check
@@ -19,7 +19,7 @@ uv run --locked kasumi up
 
 ```bash
 uv run --locked kasumi status
-tail -F ~/.kasumi/background/kasumi.log
+tail -F .kasumi/background/kasumi.log
 ```
 
 - 需要让服务在终端关闭后继续运行时，用 `uv run --locked kasumi up --detach` 或 `up -d`。该命令会等到启动检查结束并返回。两种模式都不会注册开机启动项或在崩溃后循环拉起。需要随登录启动可使用下文的 macOS 用户服务。
@@ -27,7 +27,7 @@ tail -F ~/.kasumi/background/kasumi.log
 - `QQ 确认` 表示最近一次收到的 WebSocket 心跳确认，`状态更新` 表示最近写入本地健康记录的时间。消息统计来自网关解码和 QQ 发送回执。模型用量合计只包含已获取的用量，进程峰值是当前 QQ 工作进程的历史最高常驻内存。计数随工作进程重启清零。面板不读取聊天正文或输出账号标识。
 - 终端执行 `up` 按工作区当前源码和 `uv.lock` 构建独立环境，包含本地未提交的源码改动。该命令本身不拉取 Git 更新。更换过 `KASUMI_HOME` 时请使用 `status` 显示的日志路径。指定 TOML 时在子命令前加 `--config 路径`，后续管理命令沿用同一工作目录和配置。
 - `uv run --locked kasumi up --timeout 180` 调整等待旧版空闲和等待新版就绪的时限，单位为秒，默认 120。构建、离线配置检查、日志权限、空闲检查或备份失败时保留旧进程。
-- [发布流程](../src/kasumi/release.py)和[后台进程控制](../src/kasumi/daemon.py)使用 `$KASUMI_HOME/background/`，默认在 `~/.kasumi/background/`。同一时间只能执行一次发布。启动前用 SQLite 在线备份现有数据库到 `backups/`，等待旧进程收尾和服务锁释放，再原子替换 `current` 链接。切换期间 QQ 会短暂断线，无法保证平台补发其间的消息。
+- [发布流程](../src/kasumi/release.py)和[后台进程控制](../src/kasumi/daemon.py)默认使用 `./.kasumi/background/`，指定 `KASUMI_HOME` 时使用该目录下的 `background/`。同一时间只能执行一次发布。启动前用 SQLite 在线备份现有数据库到数据目录下的 `backups/`，等待旧进程收尾和服务锁释放，再原子替换 `current` 链接。切换期间 QQ 会短暂断线，无法保证平台补发其间的消息。
 - 启动成功需要本次工作进程持有运行锁，且同一个 QQ 实例连续就绪 6 秒并更新健康记录。提前退出、超时、稳定期断线或健康记录停止更新时，先清理失败的候选进程，再恢复原链接。升级前在线的旧版会重新启动并验证，原本已停服的实例保持停止。自动恢复成功仍返回非零，表示本次升级没有成功。首次启动没有可回滚版本，失败时取消链接并保留日志。
 - `uv run --locked kasumi rollback` 切回 `previous` 并检查连接。`uv run --locked kasumi down` 等待后台进程收尾退出，保留版本和状态。控制命令通过本地锁和本次启动标识识别进程。请勿手动删除运行中的锁文件。
 - 发布只切换程序。配置、密钥和数据库都沿用当前值。若新旧版本都无法登录，请先核查这些配置和日志。旧环境保存在 `background/releases/`，旧版本和数据库快照不会自动删除。请按需检查磁盘空间，保留当前、上一版本和需要的备份。
@@ -92,7 +92,7 @@ tail -F ~/.kasumi/background/kasumi.log
 
 收到 SIGTERM 后停止接收消息并等待收尾，默认 `[service].shutdown_seconds = 60`，Compose 预留 90 秒。超过宽限期后前台任务会停止，独立任务归还队列。
 
-`uv run kasumi backup ./backups/kasumi-20261214.sqlite3` 使用 SQLite 在线备份，检查完整性，拒绝覆盖已有文件。备份可能包含聊天、私聊笔记、管理记录和未结束任务，请妥善保护。手写的人格、记忆、表情库和私有配置需另行备份。恢复时请先停服，并核对快照中的未完成任务和待审申请。
+`uv run kasumi backup ./.kasumi/backups/kasumi-20261214.sqlite3` 使用 SQLite 在线备份，检查完整性，拒绝覆盖已有文件。备份可能包含聊天、私聊笔记、管理记录和未结束任务，请妥善保护。手写的人格、记忆、表情库和私有配置需另行备份。恢复时请先停服，并核对快照中的未完成任务和待审申请。
 
 ## Docker Compose
 

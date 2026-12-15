@@ -37,6 +37,28 @@ def test_init_and_offline_check_do_not_open_a_gateway_or_print_credentials(tmp_p
     assert not (tmp_path / "state" / "state" / "kasumi.sqlite3").exists()
 
 
+def test_cli_default_data_stays_local_even_without_init(tmp_path):
+    env = {"HOME": str(tmp_path), "KASUMI_HOME": "", "OPENAI_API_KEY": "offline-only"}
+    project = tmp_path / "my bot"
+    project.mkdir()
+    home = project / ".kasumi"
+    db = home / "state/kasumi.sqlite3"
+    check = cli(project, "--check", "chat", env=env)
+    assert check.returncode == 0 and "./.kasumi/state/kasumi.sqlite3" in check.stdout
+    assert str(tmp_path) not in check.stdout
+    assert not home.exists()
+    chat = cli(project, "chat", "/a model", env=env)
+    assert chat.returncode == 0 and db.is_file()
+    if os.name == "posix":
+        assert home.stat().st_mode & 0o077 == 0 and db.stat().st_mode & 0o077 == 0
+    assert not (tmp_path / ".kasumi").exists()
+    assert (home / ".gitignore").read_text().strip() == "*"
+    original = db.read_bytes()
+    assert cli(project, "init", env=env).returncode == 0
+    assert (home / "kasumi.toml").is_file() and (home / "memory").is_dir()
+    assert db.read_bytes() == original
+
+
 def test_qq_and_terminal_have_separate_credential_requirements(tmp_path):
     no_qq = cli(tmp_path, env={"OPENAI_API_KEY": "local-key"})
     assert no_qq.returncode == 2 and "QQ_BOT_ID" in no_qq.stderr

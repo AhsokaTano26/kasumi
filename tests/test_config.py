@@ -7,9 +7,46 @@ from kasumi import config
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
-    # load(env={}) still consults the working directory and the user's default home.
+    # load(env={}) still consults the working directory's .env and TOML files.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
+
+
+def test_default_home_follows_each_launch_directory_not_user_or_config(tmp_path, monkeypatch):
+    legacy = tmp_path / ".kasumi"
+    legacy.mkdir()
+    (legacy / "kasumi.toml").write_text('[openai]\nmodel="legacy"\n')
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.chdir(first)
+    cfg = config.load(env={})
+    assert cfg.home == config.Settings().home == first / ".kasumi"
+    assert cfg.database == first / ".kasumi/state/kasumi.sqlite3"
+    assert cfg.openai.model != "legacy" and not cfg.home.exists()
+    config.initialize(cfg.home)
+    (cfg.home / "kasumi.toml").write_text('[openai]\nmodel="local"\n')
+    assert config.load(env={}).openai.model == "local"
+    monkeypatch.chdir(second)
+    other = config.load(cfg.home / "kasumi.toml", env={})
+    assert other.openai.model == "local"
+    assert other.home == config.Settings().home == second / ".kasumi"
+    assert cfg.database == first / ".kasumi/state/kasumi.sqlite3"
+    assert not other.home.exists()
+
+
+def test_custom_home_and_state_dir_override_defaults_independently(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    (project / ".env").write_text("KASUMI_HOME=./private\nKASUMI_STATE_DIR=./db\n")
+    cfg = config.load(env={})
+    assert cfg.home == project / "private"
+    assert cfg.database == project / "db/kasumi.sqlite3"
+    custom = config.load(env={"KASUMI_HOME": "~/.kasumi", "KASUMI_STATE_DIR": ""})
+    assert custom.home == tmp_path / ".kasumi"
+    assert custom.database == tmp_path / ".kasumi/state/kasumi.sqlite3"
+    assert not (project / ".kasumi").exists()
 
 
 def test_only_local_env_is_read_and_process_values_win(tmp_path):

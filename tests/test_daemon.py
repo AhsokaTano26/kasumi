@@ -88,6 +88,15 @@ def deployment(tmp_path, monkeypatch):
             host.stop()
 
 
+def test_worker_and_rollback_keep_the_controllers_home(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    settings = load(env={})
+    host = daemon.Daemon(settings, None, 5)
+    env = host.env(tmp_path / "version")
+    assert env["KASUMI_HOME"] == str(tmp_path / ".kasumi")
+    assert load(env=env).database == settings.database
+
+
 def test_cli_refuses_to_take_over_manual_gateway_before_build_or_backup(tmp_path):
     from kasumi.config import QQ, Settings
 

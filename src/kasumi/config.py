@@ -348,8 +348,13 @@ class Service(Options):
         return value.strip().upper() if isinstance(value, str) else value
 
 
+def default_home() -> Path:
+    """Keep each CLI working directory independent, including after a chdir."""
+    return Path.cwd() / ".kasumi"
+
+
 class Settings(Options):
-    home: Path = Path.home() / ".kasumi"
+    home: Path = Field(default_factory=default_home)
     state_dir: Path | None = None
     qq: QQ = QQ()
     openai: OpenAI = OpenAI()
@@ -386,9 +391,21 @@ class Settings(Options):
         return [name for name, value in values.items() if not value.strip()]
 
 
+def prepare_home(home: Path) -> None:
+    # mkdir(parents=True, mode=...) only applies the mode to the final directory.
+    home.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if home == default_home() and not home.is_symlink():
+        # A wheel may be run inside a repository without Kasumi's own .gitignore.
+        try:
+            with (home / ".gitignore").open("x", encoding="utf-8") as output:
+                output.write("*\n")
+        except FileExistsError:
+            pass
+
+
 def initialize(home: Path) -> None:
+    prepare_home(home)
     for directory in [
-        home,
         home / "memory",
         home / "memory" / "shared",
         home / "memory" / "owner",
@@ -409,7 +426,11 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
     values = {
         k: v.strip() for k, v in {**local, **(os.environ if env is None else env)}.items() if v
     }
-    home = Path(values.get("KASUMI_HOME") or "~/.kasumi").expanduser()
+    home = (
+        Path(value).expanduser().absolute()
+        if (value := values.get("KASUMI_HOME"))
+        else default_home()
+    )
     if path is None and values.get("KASUMI_CONFIG"):
         path = Path(values["KASUMI_CONFIG"])
     if path is None:
@@ -422,7 +443,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raise ConfigError(f"无法读取配置文件 {path}（{type(exc).__name__}）") from None
     raw["home"] = home
     if state := values.get("KASUMI_STATE_DIR"):
-        raw["state_dir"] = Path(state).expanduser()
+        raw["state_dir"] = Path(state).expanduser().absolute()
     for section, fields in {
         "service": {"log_level": "KASUMI_LOG_LEVEL"},
         "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},

@@ -4,7 +4,11 @@
 
 ## 配置文件与数据目录
 
-`uv run kasumi init` 只补齐缺少的模板。默认目录为 `~/.kasumi`，可用 `KASUMI_HOME` 修改。配置查找顺序为 `--config 路径`、`KASUMI_CONFIG`、启动目录的 `kasumi.toml`、私有目录的 `kasumi.toml`，全部缺省时使用内置默认值。进程变量优先于启动目录的 `.env`，二者覆盖对应的 TOML 选项。修改配置后重启，修改人格、记忆和表情后下一轮生效。
+在终端执行 `kasumi` 时，默认数据目录是当前工作目录下的 `.kasumi/`。首次运行 `up`、`run` 或 `chat` 会按需创建，`init` 只补齐缺少的模板。换到另一个目录启动会使用独立的数据。请在同一个目录管理同一只机器人，避免重复登录。运行 `uv run --locked kasumi --check` 可以离线查看实际数据目录和数据库路径。
+
+`KASUMI_HOME` 可指定整个数据目录，`KASUMI_STATE_DIR` 只指定数据库、QQ 状态和网关锁所在的目录。相对路径均从启动目录算起。配置查找顺序为 `--config 路径`、`KASUMI_CONFIG`、启动目录的 `kasumi.toml`、数据目录的 `kasumi.toml`，全部缺省时使用内置默认值。指定配置文件不会改变数据目录。进程变量优先于启动目录的 `.env`，二者覆盖对应的 TOML 选项。修改配置后重启，修改人格、记忆和表情后下一轮生效。
+
+下表中的路径均相对于数据目录。请将整个 `.kasumi/` 和 `.env` 保留在本机，避免公开、提交或随源码清理。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -17,6 +21,24 @@
 | `memory/shared/*.md` | **所有获准私聊和群都可检索**，只放可公开的资料 |
 | `stickers/smile.png` | 可公开发送的 PNG、JPEG、WebP 或 GIF 表情，每个不超过 4 MB。模型可用 `[sticker:smile]` 发送 |
 | `state/kasumi.sqlite3` | 本地会话、模型选择、去重记录、已启用的历史和画像。可用 `KASUMI_STATE_DIR` 指定目录 |
+| `backups/` | 原子升级前自动生成的 SQLite 快照 |
+| `background/kasumi.log` | `up` 启动的服务日志 |
+| `background/releases/` | `up` 构建的独立运行环境 |
+
+### 从旧版迁移
+
+旧版默认把数据存在 `~/.kasumi/`。为避免把其他机器人的聊天、画像和权限带入当前项目，新目录不会自动导入旧数据。想继续用旧目录时，在启动目录的 `.env` 中设置 `KASUMI_HOME=~/.kasumi`。已有独立的 `KASUMI_STATE_DIR` 时，请同时核对它指向的数据库。
+
+要把默认数据库迁入当前目录，先在原面板按 Ctrl+C 或用原配置停服。以下命令适用于旧版默认路径、当前目录尚无数据库且未自定义上述两个变量的情况。确认停服命令成功后再执行备份。备份会校验 SQLite 完整性并拒绝覆盖已有文件。
+
+```bash
+KASUMI_HOME="$HOME/.kasumi" uv run --locked kasumi health --stopped
+mkdir -p -m 700 .kasumi
+KASUMI_HOME="$HOME/.kasumi" uv run --locked kasumi backup .kasumi/state/kasumi.sqlite3
+uv run --locked kasumi --check
+```
+
+启动前按需复制原目录里的 `kasumi.toml`、`SOUL*.md`、`memory/`、`stickers/` 和 `backups/`，核对主人与群授权。保留原目录，等验证完成后再决定是否清理。旧版运行环境含绝对路径，使用 `kasumi up` 重新构建即可。请勿复制旧进程的锁、心跳或版本链接。
 
 ## 表情库
 

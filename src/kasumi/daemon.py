@@ -69,6 +69,8 @@ class Daemon:
         env = os.environ.copy()
         for key in ("PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT", LAUNCH_ENV, PANEL_ENV):
             env.pop(key, None)
+        # An older release can have a different default during rollback.
+        env["KASUMI_HOME"] = str(self.settings.home.absolute())
         env.update(
             VIRTUAL_ENV=str(version), PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1"
         )
@@ -328,6 +330,7 @@ def execute(settings: Settings, args) -> int:
                 version = manager.link(key)
                 print(title, version.name if version else "无")
             print("后台日志", host.log)
+            print("数据库", settings.database)
             if not (launch := host.running()):
                 print(
                     "后台服务未运行。"

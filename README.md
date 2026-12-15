@@ -59,7 +59,9 @@ chmod 600 .env
 uv run --locked kasumi init
 ```
 
-`init` 在 `~/.kasumi` 补齐配置和人格文件，保留已有内容。编辑项目目录的 `.env`，把下面三个值换成自己的凭证。其他选项见 [.env.example](.env.example)。
+`init` 在当前目录的 `.kasumi/` 补齐配置和人格文件，保留已有内容。聊天记录保存在 `.kasumi/state/kasumi.sqlite3`。以后请从同一目录启动和管理机器人。旧版用户请先看[如何沿用或迁移原数据](docs/configuration.md#从旧版迁移)。
+
+编辑当前目录的 `.env`，把下面三个值换成自己的凭证。其他选项见 [.env.example](.env.example)。
 
 ```dotenv
 QQ_BOT_ID=你的AppID
@@ -110,7 +112,7 @@ uv run --locked kasumi up
 
 等面板显示 **QQ WebSocket 在线**，私聊发送 `/a id` 核对身份，再问一句「今天想弹什么歌？」测试模型。
 
-**设置主人（可选）**　在 `~/.kasumi/kasumi.toml` 已有的 `[access]` 段中，把 `owners = []` 改成 `owners = ["你的用户OpenID"]`。请填入刚才查到的 OpenID，别填 QQ 号码。保存后重启，再发一次 `/a id` 确认身份。自定义了目录时，先确认[哪份配置生效](docs/configuration.md#配置文件与数据目录)。
+**设置主人（可选）**　编辑 `init` 创建的 `.kasumi/kasumi.toml`。如果启动目录已有 `kasumi.toml`，优先编辑那一份。在已有的 `[access]` 段中，把 `owners = []` 改成 `owners = ["你的用户OpenID"]`。请填入刚才查到的 OpenID，别填 QQ 号码。保存后重启，再发一次 `/a id` 确认身份。自定义了目录时，先确认[哪份配置生效](docs/configuration.md#配置文件与数据目录)。
 
 ### 只试 OpenAI
 
