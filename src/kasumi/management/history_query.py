@@ -51,7 +51,9 @@ class Query:
     match: regex.Pattern | None = None
 
     @classmethod
-    def parse(cls, arg: str, *, fts: bool, scope: tuple[str, str, int]) -> "Query":
+    def parse(
+        cls, arg: str, *, fts: bool, scope: tuple[str, str, int], requester: str = ""
+    ) -> "Query":
         op, _, rest = arg.partition(" ")
         result = cls("", [])
         if op in {"files", "recent", "regex"}:
@@ -62,6 +64,11 @@ class Query:
         for word in arg.split():
             name, sep, value = word.partition("=")
             if sep and name == "from":
+                if requester:
+                    if value not in {"me", "bot"}:
+                        raise ValueError("请用昵称、from=me 或 from=bot 查询。")
+                    if value == "me":
+                        value = requester
                 if not valid(value):
                     raise ValueError("发言人需要填写 OpenID 或 bot。")
                 result.where += "AND sender=? "
@@ -69,6 +76,8 @@ class Query:
             elif sep and name == "name":
                 if not 1 <= len(value) <= 40:
                     raise ValueError("昵称限 1 至 40 字。")
+                if requester:
+                    result.where += "AND label<>sender "
                 result.where += "AND instr(lower(label),lower(?))>0 "
                 result.args.append(value)
             elif sep and name in ("after", "before") and value.startswith("#"):

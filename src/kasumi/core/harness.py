@@ -187,7 +187,9 @@ class AgentHarness:
             peer,
             msg.text,
             transcribe=getattr(self.backend, "transcribe", None),
-            lookups=channel.lookups(peer) if channel else None,
+            lookups=channel.lookups(peer, current_id=msg.id, reference=msg.ref, log_id=msg.log_id)
+            if channel
+            else None,
             group_name=channel.profiles.group_name if channel else None,
             allow_drawing=drawing,
         )

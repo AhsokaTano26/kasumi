@@ -6,14 +6,62 @@ import sqlite3
 from contextlib import closing
 
 import httpx
+import pytest
+from test_engine import ALICE, GROUP
 from test_full_history import ambient
+from test_management import server
 from test_quoted_images import JPG, quote, row
 from test_runtime import response
 
 from kasumi import cli
 from kasumi.channels import qq
-from kasumi.config import QQ, Chat, HistoryOptions, OpenAI, Settings
+from kasumi.config import QQ, Chat, HistoryOptions, Management, OpenAI, Settings
+from kasumi.core.conversation import Message
 from kasumi.runtime import openai
+
+
+@pytest.mark.parametrize("peer", [GROUP, ALICE])
+async def test_model_can_request_older_history_after_reopening_without_a_user_command(
+    tmp_path, peer, caplog
+):
+    opts = HistoryOptions(record_all=True, model_search_groups=["g1"], model_search_private=True)
+    async with server(tmp_path, Management(), history=opts) as (_, _, _, _, admin):
+        admin.archive.capture(Message(peer, "old", "场地定在弦月厅", sent_at=1))
+        other = ALICE if peer.group else GROUP
+        admin.archive.capture(Message(other, "unrelated", "场地定在别处", sent_at=2))
+
+    requests = []
+
+    def endpoint(req):
+        payload = json.loads(req.content)
+        requests.append(payload)
+        if len(requests) == 1:
+            call = {
+                "type": "function_call",
+                "name": "qq_history",
+                "call_id": "read_history",
+                "arguments": '{"query":"场地定在"}',
+            }
+            return httpx.Response(200, json=response() | {"output": [call]})
+        return httpx.Response(200, json=response("弦月厅。"))
+
+    caplog.set_level(logging.INFO, logger="kasumi")
+    async with server(tmp_path, Management(), history=opts) as (send, _, app, _, _):
+        app.config.openai.model = "gpt-6.3-astra"
+        async with openai.Runtime(
+            OpenAI(api_key="fixture"), transport=httpx.MockTransport(endpoint)
+        ) as runtime:
+            app.harness.backend = runtime
+            result = await send("上次说的场地定在哪里来着？", peer)
+            assert "弦月厅" in result
+    first, continued = requests
+    assert first["tools"] == continued["tools"] and first["tools"][0]["name"] == "qq_history"
+    assert "弦月厅" not in str(first) and "别处" not in str(requests)
+    output = continued["input"][-1]
+    assert output["type"] == "function_call_output" and output["call_id"] == "read_history"
+    assert "弦月厅" in output["output"] and "来着" not in output["output"]
+    assert "历史检索" in caplog.text
+    assert all(s not in caplog.text for s in ("弦月厅", "场地定在", "别处"))
 
 
 async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, monkeypatch, caplog):

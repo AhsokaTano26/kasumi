@@ -36,6 +36,11 @@ def qq_features(settings: Settings) -> str:
     history = settings.history
     groups = settings.chat.group_context.keys()
     ambient = groups & set(settings.qq.full_groups)
+    search_groups = set(history.model_search_groups)
+    search_private = history.model_search_private
+    if settings.management.enabled:
+        search_groups.update(settings.management.history_tool_groups)
+        search_private |= settings.management.history_tool_private
     opts = settings.openai
     images = (
         f"看图 每轮 {settings.qq.max_images} 张 · 单张上限 {settings.qq.max_image_bytes:,} 字节"
@@ -53,6 +58,7 @@ def qq_features(settings: Settings) -> str:
         f" · 个人画像 {flag(history.profiles)}"
         f" · 跨聊天共享画像 {flag(history.profiles and history.share_profiles)}"
         f" · 模型读取画像 {flag(history.profiles and settings.memory.enabled)}"
+        f" · 模型历史检索 私聊{flag(search_private)} · 群授权 {len(search_groups)} 个"
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
         f" · 主人授权改码 {flag(settings.service.self_edit and bool(settings.access.owners))}"
         f" · 只读排查 {flag(settings.service.diagnostics and bool(settings.access.owners))}"

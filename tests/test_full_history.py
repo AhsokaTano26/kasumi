@@ -1,3 +1,4 @@
+import json
 import logging
 from dataclasses import replace
 
@@ -55,6 +56,77 @@ async def test_group_context_logs_distinguish_archiving_buffering_and_use(tmp_pa
         assert "只归档" not in app.model.prompts[-1].context
         assert "近期发言=1 引用=0" in caplog.text
         assert all(s not in caplog.text for s in ("带入的普通发言", "private-user", "未识别.bin"))
+
+
+async def test_model_search_is_scoped_read_only_and_revocable_without_management(tmp_path):
+    opts = HistoryOptions(record_all=True, model_search_private=True, model_search_groups=["g1"])
+    async with server(tmp_path, Management(), history=opts) as (send, _, app, _, admin):
+        archive = admin.archive
+        member = Peer("123", "private-user-id", "g1")
+        elsewhere = Peer("123", "alice", "g2")
+        for i, (peer, text) in enumerate(
+            (
+                (ALICE, "私聊的排练记录"),
+                (BOB, "别人的私聊"),
+                (elsewhere, "另一个群的排练记录"),
+                (member, "周五排练记录 https://example.org/secret"),
+                (GROUP, "我负责吉他"),
+                (GROUP, "/a remember 笔记秘密"),
+            ),
+            1,
+        ):
+            assert archive.capture(
+                Message(peer, f"m{i}", text, index=f"i{i}", ambient=peer == member)
+            )
+        assert not admin.opts.enabled and not admin.managed("g1")
+        assert not admin.lookups(elsewhere) and not admin.lookups(Peer("456", "alice", "g1"))
+        assert "未开启" in await send("/a history recent", GROUP)
+        with pytest.raises(ValueError):
+            archive.search(GROUP, "recent", admin=True)
+        app.submit(Message(GROUP, "q", "追问排练记录", ref="i4"))
+        await app.drain()
+        box = app.model.prompts[-1].tools
+        assert list(box.functions) == ["qq_history"]
+
+        async def search(query):
+            return await box.invoke("qq_history", json.dumps({"query": query}))
+
+        assert archive.capture(Message(member, "after", "请求之后才发的消息"))
+        for query in ("recent", "排练记录 context=1", "around 4", "show quoted", "show 4"):
+            result = await search(query)
+            assert "周五排练记录" in result
+            assert all(
+                s not in result
+                for s in (
+                    "私聊",
+                    "另一个群",
+                    "追问",
+                    "请求之后",
+                    "笔记秘密",
+                    "private-user-id",
+                    "https://",
+                    "secret",
+                )
+            )
+        assert "我负责吉他" in await search("recent from=me")
+        assert "周五排练记录" not in await search("recent from=me")
+        assert "参数无效" in await search("clear confirm")
+        assert "参数无效" in await search("recent from=private-user-id")
+        assert "没有找到" in await search("show 3")
+        assert "没有找到" in await search("around 1")
+        assert "没有找到" in await search("recent before=#3")
+        assert "周五排练记录" in await search("recent")
+        opts.model_search_groups.clear()
+        assert "参数无效" in await search("recent")
+        assert not admin.lookups(GROUP)
+        await send("上一句是什么", ALICE)
+        box = app.model.prompts[-1].tools
+        result = await search("recent")
+        assert "私聊的排练记录" in result
+        assert all(s not in result for s in ("别人的", "周五", "上一句", "另一个群", "alice"))
+        opts.model_search_private = False
+        assert "参数无效" in await search("recent")
+        assert not admin.lookups(ALICE)
 
 
 async def test_all_history_collects_unaddressed_without_enabling_replies_or_shared_context(

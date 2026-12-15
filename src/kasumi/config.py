@@ -215,11 +215,15 @@ class HistoryOptions(Options):
     record_all: bool = False
     profiles: bool = False
     share_profiles: bool = True
+    model_search_groups: list[OpenID] = []
+    model_search_private: bool = False
 
     @model_validator(mode="after")
-    def validate_profiles(self) -> Self:
+    def validate_archive(self) -> Self:
         if self.profiles and not self.record_all:
             raise ValueError("个人画像需要开启 history.record_all")
+        if (self.model_search_groups or self.model_search_private) and not self.record_all:
+            raise ValueError("模型检索长期归档需要开启 history.record_all")
         return self
 
 
@@ -474,6 +478,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raw["state_dir"] = Path(state).expanduser().absolute()
     for section, fields in {
         "access": {"owner_name": "KASUMI_OWNER_NAME"},
+        "history": {},
         "service": {"log_level": "KASUMI_LOG_LEVEL"},
         "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},
         "openai": {
@@ -498,6 +503,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
     for section, field, name in (
         ("service", "self_edit", "KASUMI_SELF_EDIT"),
         ("service", "diagnostics", "KASUMI_DIAGNOSTICS"),
+        ("history", "model_search_private", "KASUMI_HISTORY_SEARCH_PRIVATE"),
         ("openai", "prompt_cache", "KASUMI_PROMPT_CACHE"),
     ):
         if switch := values.get(name):
@@ -506,6 +512,8 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             raw[section][field] = switch.lower() in {"true", "1"}
     if groups := values.get("OPENAI_IMAGE_GROUPS"):
         raw["openai"]["image_groups"] = [group.strip() for group in groups.split(",")]
+    if groups := values.get("KASUMI_HISTORY_SEARCH_GROUPS"):
+        raw["history"]["model_search_groups"] = [group.strip() for group in groups.split(",")]
     try:
         return Settings.model_validate(raw)
     except ValidationError as exc:

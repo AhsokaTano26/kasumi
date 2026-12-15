@@ -25,6 +25,24 @@ def test_image_understanding_honors_an_explicit_global_deadline(tmp_path):
         config.load(env={})
 
 
+def test_model_history_can_be_enabled_without_enabling_management(tmp_path):
+    path = tmp_path / "kasumi.toml"
+    path.write_text('[history]\nmodel_search_groups=["room"]')
+    with pytest.raises(config.ConfigError, match="record_all"):
+        config.load(env={})
+    path.write_text('[history]\nrecord_all=true\nmodel_search_groups=["room"]')
+    cfg = config.load(env={})
+    assert cfg.history.model_search_groups == ["room"]
+    assert not cfg.history.model_search_private and not cfg.management.enabled
+    env = {"KASUMI_HISTORY_SEARCH_PRIVATE": "true", "KASUMI_HISTORY_SEARCH_GROUPS": "a, b"}
+    cfg = config.load(env=env)
+    assert cfg.history.model_search_private and cfg.history.model_search_groups == ["a", "b"]
+    assert not cfg.management.enabled and not cfg.management.groups
+    for key, invalid in (("PRIVATE", "wrong"), ("GROUPS", "a,*")):
+        with pytest.raises(config.ConfigError):
+            config.load(env=env | {"KASUMI_HISTORY_SEARCH_" + key: invalid})
+
+
 def test_default_home_follows_each_launch_directory_not_user_or_config(tmp_path, monkeypatch):
     legacy = tmp_path / ".kasumi"
     legacy.mkdir()

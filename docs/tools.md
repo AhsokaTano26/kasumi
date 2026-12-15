@@ -85,7 +85,9 @@ audio_ids = []
 
 归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 允许各自检索本人的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许成员在群中检索本群记录，结果所有群成员可见。未开启全量长期归档时，收录未 @ 的普通发言还需平台开通全量接收权限并配置 `[qq].full_groups`。归档不依赖 `group_context`。
 
-要让模型通过 `qq_history` 查询当前聊天，还需配置 `history_tool_groups`（已开放群内检索的群）或 `history_tool_private = true`（已开启私聊归档）。查询结果会发给模型。两项默认关闭，工具不能切换聊天、清除记录或重新下载附件。
+**模型检索**　使用长期归档时，可以直接在 [`[history]`](configuration.md#长期归档与个人画像) 里配置 `model_search_groups` 和 `model_search_private`。已有管理配置也可以继续用 `[management]` 的 `history_tool_groups`（已开放群内检索的群）或 `history_tool_private = true`（已开启私聊归档）。任一途径授权即可。要撤销访问，检查两处和对应环境变量。
+
+提问时不需要输入命令。Kasumi 可调用只读的 `qq_history` 查关键词、日期、昵称和引用，也可用 `from=me` 只看当前发言者。工具只能读取该机器人在当前群或这一个私聊里的本地记录。普通提问入库后，以该条记录为界向前查，避免把提问本身当成上一句。管理命令和命令回执不会出现在结果里。命中片段会发给模型。工具无法切换聊天、清除记录或下载附件。日志中的「历史检索」会显示场景和返回长度，省略查询词和结果正文。
 
 | 命令 | 功能 |
 | --- | --- |

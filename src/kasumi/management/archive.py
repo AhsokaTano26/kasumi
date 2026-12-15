@@ -90,6 +90,14 @@ class Archive:
         )
 
     def tool_enabled(self, peer: Peer) -> bool:
+        # Reading the current chat's long-term archive does not grant management,
+        # member commands, attachment downloads or cross-room access.
+        if self._collects(peer) and (
+            peer.group in self.history.model_search_groups
+            if peer.group
+            else self.history.model_search_private
+        ):
+            return True
         return (
             self.opts.enabled
             and self.enabled(peer, search=True)
@@ -359,7 +367,7 @@ class Archive:
             return read_asset(replace(msg, archive_number=num), source, prompt.strip())
         raise ValueError("附件不在当前聊天或临时链接已过期，请重新发送。")
 
-    def _show(self, select: str, scope: tuple, row: tuple, page: int = 1) -> str:
+    def _show(self, select: str, params: tuple, row: tuple, page: int = 1) -> str:
         if page > 1 or len(row[3]) > 1100:
             pages = (len(row[3]) + 1099) // 1100
             if page > pages:
@@ -378,9 +386,11 @@ class Archive:
         if files:
             result = result.removesuffix(" [附件 " + files[:180] + "]") + "\n附件 " + files
         if parent:
-            n = self._by_digest(scope, parent)
+            # Digest resolution uses the room scope; the final read also applies
+            # any per-turn visibility boundary in the rest of the SELECT.
+            n = self._by_digest(params[:3], parent)
             if n and n != row[0]:
-                source = self.db.execute(select + "AND n=?", (*scope, n)).fetchone()
+                source = self.db.execute(select + "AND n=?", (*params, n)).fetchone()
                 if source:
                     result += "\n引用 " + self.render([source])
         return result[:1900]
@@ -414,46 +424,71 @@ class Archive:
         admin: bool = False,
         read_only: bool = False,
         reference: str = "",
+        current_id: str = "",
     ) -> str:
-        if not self.enabled(peer, search=not admin):
+        if read_only:
+            if admin or not self.tool_enabled(peer):
+                raise ValueError("未开启当前聊天的模型检索。")
+        elif not self.enabled(peer, search=not admin):
             raise ValueError("未开启当前聊天的归档查询。")
         key, _, rest = arg.partition(" ")
         scope = (self.bot, room(peer), self.cutoff())
+        params = scope
         where = (
             "FROM qq_history WHERE bot=? AND room=? AND stamp>=? "
             "AND NOT EXISTS (SELECT 1 FROM qq_history_meta m WHERE m.n=qq_history.n "
             "AND m.kind IN ('command','notice')) "
         )
-        select = "SELECT n,stamp,label,body " + where
+        label = "label"
+        if read_only:
+            # Missing display names are stored as the sender's raw OpenID.
+            # The model can filter by the current speaker without seeing it.
+            label = (
+                "CASE WHEN label=sender THEN '群友' ELSE label END"
+                if peer.group
+                else ("CASE WHEN sender='bot' THEN 'Kasumi' ELSE '对方' END")
+            )
+            if mid := digest(current_id):
+                current = self.db.execute(
+                    "SELECT n FROM qq_history_refs JOIN qq_history USING(n) "
+                    "WHERE mid=? AND bot=? AND peer=? AND sender=? ORDER BY n DESC LIMIT 1",
+                    (mid, self.bot, peer.key, peer.user),
+                ).fetchone()
+                if current:
+                    where += "AND n<? "
+                    params = (*scope, current[0])
+        select = f"SELECT n,stamp,{label},body " + where
         if key == "clear":
             if read_only or arg != "clear confirm":
                 raise ValueError("清除归档需手动确认。")
             self.clear(peer, whole=admin)
             return "已清除该群归档。" if admin else "已清除本人在当前聊天中的归档。"
         if not arg or arg == "status":
-            count = self.db.execute("SELECT count(*) " + where, scope).fetchone()[0]
+            count = self.db.execute("SELECT count(*) " + where, params).fetchone()[0]
             retention = "长期保留" if self.history.record_all else f"保留 {self.opts.keep_days} 天"
             return f"当前归档 {count} 条 · {retention} · {'FTS5' if self.fts else '文本检索'}"
         if key in {"show", "around"}:
             target, _, option = rest.partition(" ")
             n = self._resolve(scope, target, reference)
-            row = self.db.execute(select + "AND n=?", (*scope, n)).fetchone()
+            row = self.db.execute(select + "AND n=?", (*params, n)).fetchone()
             if not row:
                 return "没有找到记录。"
             if key == "show":
                 return self._show(
-                    select, scope, row, positive(option.removeprefix("page=")) if option else 1
+                    select, params, row, positive(option.removeprefix("page=")) if option else 1
                 )
             count = radius(option.removeprefix("context=")) if option else 2
-            return self.render(self._window(select, scope, row, count))
-        query = Query.parse(arg, fts=self.fts, scope=scope)
+            return self.render(self._window(select, params, row, count))
+        query = Query.parse(
+            arg, fts=self.fts, scope=scope, requester=peer.user if read_only else ""
+        )
         if key == "files":
-            select = "SELECT n,stamp,label," + query.filename_sql + " " + where
-        rows = query.rows(self.db.execute(select + query.where, (*scope, *query.args)))
+            select = f"SELECT n,stamp,{label}," + query.filename_sql + " " + where
+        rows = query.rows(self.db.execute(select + query.where, (*params, *query.args)))
         if query.context:
             unique = {row[0]: row for row in rows}
             for hit in rows:
-                for row in self._window(select, scope, hit, query.context):
+                for row in self._window(select, params, hit, query.context):
                     unique.setdefault(row[0], row)
             rows = sorted(unique.values(), key=lambda r: (r[1], r[0]), reverse=not query.ascending)
         return self.render(rows)
