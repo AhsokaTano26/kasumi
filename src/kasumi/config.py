@@ -80,6 +80,7 @@ class OpenAI(Options):
     resume_attempts: int = Field(0, ge=0, le=2)
     retry_transient: int = Field(0, ge=0, le=2)
     web_search: bool = False
+    prompt_cache: bool = True
     web_search_groups: list[OpenID] = []
     web_search_terminal: bool = True
     image_model: ModelName | None = None
@@ -476,10 +477,14 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         for key, var in fields.items():
             if values.get(var):
                 options[key] = values[var]
-    if switch := values.get("KASUMI_SELF_EDIT"):
-        if switch.lower() not in {"true", "false", "1", "0"}:
-            raise ConfigError("KASUMI_SELF_EDIT 只接受 true、false、1 或 0")
-        raw["service"]["self_edit"] = switch.lower() in {"true", "1"}
+    for section, field, name in (
+        ("service", "self_edit", "KASUMI_SELF_EDIT"),
+        ("openai", "prompt_cache", "KASUMI_PROMPT_CACHE"),
+    ):
+        if switch := values.get(name):
+            if switch.lower() not in {"true", "false", "1", "0"}:
+                raise ConfigError(f"{name} 只接受 true、false、1 或 0")
+            raw[section][field] = switch.lower() in {"true", "1"}
     if groups := values.get("OPENAI_IMAGE_GROUPS"):
         raw["openai"]["image_groups"] = [group.strip() for group in groups.split(",")]
     try:

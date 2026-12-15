@@ -66,6 +66,12 @@ def test_dashboard_summarizes_current_instance_and_heartbeat():
     assert "确认" in frame(data={"status": "ready", "stats": {}})
 
 
+def test_dashboard_reports_numeric_cached_read_ratio_for_current_gateway():
+    stats = SAMPLE["stats"] | {"cache_input": 20_000, "cached": 12_345}
+    assert "缓存命中 61.7%  读取 12,345 / 20,000" in frame(data=SAMPLE | {"stats": stats})
+    assert "缓存命中 –" in frame()
+
+
 @pytest.mark.parametrize("size", [(130, 50), (80, 24), (64, 18), (45, 12), (26, 7), (15, 3)])
 def test_resizing_keeps_control_visible_without_scroll_or_wrapping(size):
     width, height = size

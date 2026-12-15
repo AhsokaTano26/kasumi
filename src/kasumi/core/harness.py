@@ -88,7 +88,7 @@ class AgentHarness:
         if turn.background:
             return "仅完成当前独立子任务。给出可供稍后领取的纯文本结果，不使用聊天控制标记。"
         msg = turn.message
-        guide = reply_guide(group=bool(msg.peer.group), style=turn.style, markdown=msg.markdown)
+        guide = ""
         if (
             self.cfg.service.self_edit
             and self.cfg.access.owners
@@ -184,10 +184,17 @@ class AgentHarness:
             group_name=channel.profiles.group_name if channel else None,
             allow_drawing=drawing,
         )
+        offset, history = self.store.window(peer.key, turn.sid)
+        stable = soul.stable
+        if not turn.background:
+            stable += "\n\n" + reply_guide(
+                group=bool(peer.group), style=turn.style, markdown=msg.markdown
+            )
+        dynamic = soul.instructions.removeprefix(soul.stable)
         request = Request(
             turn.model,
-            soul.instructions + "\n" + self._guide(turn, drawing=drawing),
-            self.store.history(peer.key, turn.sid),
+            stable + dynamic + "\n" + self._guide(turn, drawing=drawing),
+            history,
             msg.text if turn.text is None else turn.text,
             turn.images,
             pdf=turn.pdf,
@@ -198,6 +205,13 @@ class AgentHarness:
             progress=advance,
             on_text=stream if turn.on_text and not turn.background else None,
             log_id=msg.log_id,
+            cache_scope=(
+                hashlib.sha256(f"{peer.key}\0{turn.sid}".encode()).digest()
+                if not turn.background
+                else b""
+            ),
+            stable_chars=len(stable),
+            history_offset=offset,
         )
         log.info(
             "模型输入 %s %s 历史=%d 图片=%d PDF=%d 本地工具=%d 允许联网=%s "

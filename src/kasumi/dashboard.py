@@ -6,6 +6,8 @@ import time
 import unicodedata
 from typing import TextIO
 
+from kasumi.metrics import cache_label
+
 LOGO = (
     r" _  __    _    ____  _   _ __  __ ___      .       + ",
     r"| |/ /   / \  / ___|| | | |  \/  |_ _|         /\_/\ ",
@@ -120,7 +122,7 @@ def render(
             line(f"消息   收到 {number('received')}    发出 {number('sent')}", "本次运行"),
             line(f"模型   调用 {number('calls')}    失败 {number('failed')}", f"最近耗时 {last}"),
             line(f"Token  {tokens}", f"输入 {number('input')}   输出 {number('output')}"),
-            line(f"搜索   {number('searches')} 次"),
+            line(f"搜索   {number('searches')} 次", cache_label(stats)),
         )
     )
     if len(rows) + 2 <= height:

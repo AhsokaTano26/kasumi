@@ -210,10 +210,17 @@ class Store:
         return kept[::-1]
 
     def history(self, peer: str, sid: str) -> History:
+        return self.window(peer, sid)[1]
+
+    def window(self, peer: str, sid: str) -> tuple[int, History]:
+        """Absolute start offset and retained turns from the same SQLite snapshot."""
         row = self.db.execute(
-            "SELECT history FROM sessions WHERE peer=? AND id=?", (peer, sid)
+            "SELECT turns,history FROM sessions WHERE peer=? AND id=?", (peer, sid)
         ).fetchone()
-        return self._trim(json.loads(row[0])) if row else []
+        if not row:
+            return 0, []
+        kept = self._trim(json.loads(row[1]))
+        return max(0, row[0] - len(kept)), kept
 
     def notes(self, peer: str, sid: str) -> tuple[int, list[str]]:
         if not self.retains_history:

@@ -45,6 +45,9 @@ def token_counts(usage) -> dict[str, int]:
         "output_tokens": response_field(usage, out),
         "total_tokens": response_field(usage, "total_tokens"),
         "cached_tokens": response_field(response_field(usage, inp + "_details"), "cached_tokens"),
+        "cache_write_tokens": response_field(
+            response_field(usage, inp + "_details"), "cache_write_tokens"
+        ),
         "reasoning_tokens": response_field(
             response_field(usage, out + "_details"), "reasoning_tokens"
         ),
@@ -129,6 +132,8 @@ class ModelLog:
         failure = exc is not None and not isinstance(exc, asyncio.CancelledError)
         if stats := metrics.current.get():
             stats.model(self.elapsed, failure, self.search_calls, self.rounds)
+            if self.kind == "生成" and exc_type is None:
+                stats.cache(self.rounds)
         if isinstance(exc, asyncio.CancelledError):
             result = "取消"
         elif isinstance(exc, (TimeoutError, openai.APITimeoutError, httpx.TimeoutException)):
@@ -150,7 +155,7 @@ class ModelLog:
             logging.WARNING if failure else logging.INFO,
             "%s %s%s model=%s%s%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "
             "input_tokens=%s output_tokens=%s total_tokens=%s cached_tokens=%s reasoning_tokens=%s "
-            "web_search_calls=%s",
+            "web_search_calls=%s cache_write_tokens=%s",
             self.log_id,
             self.kind,
             result,
@@ -167,4 +172,5 @@ class ModelLog:
             total("cached_tokens"),
             total("reasoning_tokens"),
             self.search_calls if self.rounds and self.observed == len(self.rounds) else "-",
+            total("cache_write_tokens"),
         )

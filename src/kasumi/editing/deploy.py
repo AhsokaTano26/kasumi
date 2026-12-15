@@ -34,6 +34,7 @@ _TESTS = (
     "background",
     "harness",
     "harness_flow",
+    "prompt_cache",
     "drawing",
     "live",
     "qq_markdown",

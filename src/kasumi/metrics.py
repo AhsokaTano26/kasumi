@@ -22,6 +22,27 @@ class Counters:
     output: int = 0
     tokens: int = 0
     measured: int = 0
+    cache_records: int = 0
+    cache_input: int = 0
+    cached: int = 0
+    cache_written: int = 0
+    write_records: int = 0
+
+    def cache(self, rounds: list[dict[str, int]]):
+        """Count whole successful text generations, with the same denominator as the log."""
+        if not rounds or not all(
+            0 <= row.get("cached_tokens", -1) <= row.get("input_tokens", -1) for row in rounds
+        ):
+            return
+        total = sum(row["input_tokens"] for row in rounds)
+        if not total:
+            return
+        self.cache_records += 1
+        self.cache_input += total
+        self.cached += sum(row["cached_tokens"] for row in rounds)
+        if all("cache_write_tokens" in row for row in rounds):
+            self.cache_written += sum(row["cache_write_tokens"] for row in rounds)
+            self.write_records += 1
 
     def model(self, elapsed: float, failure: bool, searches: int, rounds: list[dict[str, int]]):
         self.calls += 1
@@ -51,6 +72,14 @@ class Counters:
 
 FIELDS = frozenset(Counters.__slots__) | {"peak_mib"}
 current: ContextVar[Counters | None] = ContextVar("gateway_metrics", default=None)
+
+
+def cache_label(stats: dict[str, int]) -> str:
+    total = stats.get("cache_input", 0)
+    read = stats.get("cached", -1)
+    if total and 0 <= read <= total:
+        return f"缓存命中 {read / total:.1%}  读取 {read:,} / {total:,}"
+    return "缓存命中 –"
 
 
 @contextmanager

@@ -28,6 +28,10 @@ class Request:
     )
     log_id: str = field(default="-", repr=False, compare=False)
     markdown_citations: bool = False
+    # In-process comparison scope only. Never forwarded as an API routing key.
+    cache_scope: bytes = field(default=b"", repr=False, compare=False)
+    stable_chars: int = 0
+    history_offset: int = 0
 
 
 class ModelError(Exception):

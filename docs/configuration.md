@@ -137,6 +137,14 @@ reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
 
 本机日志中的 `limit` 是单次请求的上限，`output_tokens` 是已使用的输出 token 总数，`reasoning_tokens` 是其中用于推理的部分。服务没有提供的计数显示为 `-`。这条诊断日志只含固定原因和计数，不包含问题、回答或原始错误正文。
 
+## 提示缓存
+
+官方 Responses 端点上的 `gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol` 及其日期版本默认开启前台聊天优化。`--check` 会显示默认模型是否适用。可以在 `[openai]` 中设 `prompt_cache = false` 或用 `KASUMI_PROMPT_CACHE=false` 恢复常规请求格式。兼容端点、其他模型、分类、独立后台任务和改码始终用常规格式，服务端仍可能自动缓存。
+
+Kasumi 将固定的人设和回复规则放在输入开头，按[官方提示缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching)给固定指令和已有历史设置最多四个显式断点。身份、时间、记忆、群聊摘录和本轮问题仍逐次更新。工具始终按权限提供。历史窗口较长时，主对话按两轮或四轮对齐，窗口最早的至多三轮单独标明时间顺序，放在主对话后供参考。保留的每轮问答只发一次，数据库顺序、历史上限和归档规则不变。
+
+同一会话的下一轮可用上次响应标识请求[缓存诊断](https://developers.openai.com/api/docs/guides/prompt-caching/diagnostics)。本地只在内存中保留最近 128 个会话的对照记录，包含短期标识和带随机密钥的内容摘要，超过 30 分钟不再使用。对照不续接服务端对话，不改变存储选项。若端点明确拒绝对照参数或缓存格式，当前进程停用相应优化。缓存写入和读取费率可能不同，请结合实际用量判断。
+
 ## 模型接口和流式回复
 
 - `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。
