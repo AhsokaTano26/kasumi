@@ -72,6 +72,8 @@ flowchart LR
 
 模型接口为 [Backend](../src/kasumi/runtime/__init__.py)。`Calls.run` 负责等待模型返回最终文本或发起下一轮工具调用，工具执行前校验整批 ID。两种 OpenAI 协议各自维护所需的续接内容。Harness 返回生成时的输入、回答与人格，交付、取消、写会话和队列状态由调用者管理。这样后台任务不会写入前台轮次，也不会消费待交接内容。见[本地回放和上游对照](madoka-current.md)。
 
+授权的 QQ 前台消息可以使用 `draw_image`。这个工具只返回一份经过校验的[绘图指令](../src/kasumi/core/drawing.py)，必须单独调用。Harness 在文字生成结束后复核权限、参考图序号和并发名额，再调用一次[图像接口](../src/kasumi/runtime/images.py)。结果直接交给 QQ 上传，不进入下一轮工具调用。详见[配置与示例](configuration.md#按需画图和改图)和[模拟回放测试](../tests/test_drawing.py)。
+
 ## 长期记录与画像
 
 1. `history.record_all` 独立于 `management.enabled`。未列在 `qq.full_groups` 中的普通群发言只进入长期记录，随后返回。聊天准入和忽略名单仍优先。默认未开启时沿用原有可选的限量归档。

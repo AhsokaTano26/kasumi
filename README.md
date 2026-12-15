@@ -35,6 +35,7 @@ Kasumi（香澄）能看懂你引用的图片，记住私聊里的约定，也�
 
 | 想做什么 | 试着发一条消息 |
 | --- | --- |
+| [画图和改图](docs/configuration.md#按需画图和改图)（需开启） | 「画一张黄昏的露天演出海报」，或引用图片说「把舞台灯光换成粉色」 |
 | 接着聊上次的话题 | `/a ls` 查看会话，按固定编号用 `/a #2` 切回去 |
 | 让长任务继续，顺便问个问题 | `/a fork 如果排练室只剩一小时，先练哪段？` |
 | 留一条跨会话的私聊笔记 | `/a remember 我每周三晚上有吉他课` |
@@ -149,11 +150,11 @@ uv run --locked kasumi chat
 | --- | --- |
 | 日常聊天 | [会话与分支](docs/usage.md) · [后台任务](docs/usage.md#独立后台任务) · [智能气泡](docs/usage.md#智能气泡) · [QQ Markdown](docs/usage.md#qq-原生-markdown) |
 | 群聊与记忆 | [群上下文与引用](docs/usage.md#群聊上下文和引用) · [私聊笔记](docs/configuration.md#长期记忆) · [归档与画像](docs/configuration.md#长期归档与个人画像) |
-| 模型与工具 | [配置模板](src/kasumi/templates/kasumi.toml) · [联网搜索](docs/configuration.md#按需联网) · [图片和附件](docs/configuration.md#图片和附件) · [工具与群管理](docs/tools.md) |
+| 模型与工具 | [配置模板](src/kasumi/templates/kasumi.toml) · [联网搜索](docs/configuration.md#按需联网) · [画图和改图](docs/configuration.md#按需画图和改图) · [图片和附件](docs/configuration.md#图片和附件) · [工具与群管理](docs/tools.md) |
 | 部署与排障 | [终端和后台运行](docs/operations.md) · [Docker Compose](docs/operations.md#docker-compose) · [macOS 服务](docs/operations.md#macos-用户服务) · [日志解读](docs/operations.md#日志与排障) |
 | 实现与对照 | [消息流程](docs/architecture.md) · [Agent Harness](docs/madoka-current.md) · [54 项功能对照](docs/implementation.md) · [QQ 官方接口范围](docs/qq-coverage.md) |
 
-**数据范围**　默认按聊天和发送者分开保存会话。模型会收到当前问题、相关上下文和适用的附件。群共享上下文、长期归档、个人画像、联网搜索和群管理默认关闭。开启画像后，同一人的部分偏好默认可跨聊天使用。启用前请阅读[数据与权限说明](docs/configuration.md#长期归档与个人画像)，并告知群成员。
+**数据范围**　默认按聊天和发送者分开保存会话。模型会收到当前问题、相关上下文和适用的附件。群共享上下文、长期归档、个人画像、联网搜索、画图和群管理默认关闭。开启画像后，同一人的部分偏好默认可跨聊天使用。启用前请阅读[数据与权限说明](docs/configuration.md#长期归档与个人画像)，并告知群成员。
 
 ## 开发与验证
 

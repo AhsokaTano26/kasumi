@@ -1,6 +1,6 @@
 # 配置与数据
 
-[返回首页](../README.md) · [配置模板](../src/kasumi/templates/kasumi.toml) · [环境变量示例](../.env.example) · [准入](#聊天准入) · [画像](#长期归档与个人画像) · [联网](#按需联网) · [附件](#图片和附件)
+[返回首页](../README.md) · [配置模板](../src/kasumi/templates/kasumi.toml) · [环境变量示例](../.env.example) · [准入](#聊天准入) · [画像](#长期归档与个人画像) · [联网](#按需联网) · [画图](#按需画图和改图) · [附件](#图片和附件)
 
 ## 配置文件与数据目录
 
@@ -136,6 +136,33 @@ web_search_terminal = false
 总开关默认关闭。打开后主人私聊可以搜索，`web_search_groups` 中各群获准聊天的成员也能使用。群列表默认为空。终端开关默认开启，受总开关约束。以上示例只允许主人私聊和指定群搜索，保留原有的群准入和 @ 要求。请填写群 OpenID，新增群需另外列入。共享个人画像不会改变联网范围。
 
 可直接问「帮我查一下今天的官方公告，附上来源」。模型按需决定是否检索，闲聊和改写无需强制搜索。搜索可能产生额外费用，避免发送需要保密的查询。QQ Markdown 支持显示行内来源链接，纯文本保留来源网址。`web_search_calls` 是本轮模型返回的网页工具调用条数，不等同于计费次数。日志不输出搜索词、结果或来源地址。
+
+## 按需画图和改图
+
+主人私聊可以说「画一只在屋顶看星星的橘猫」。在授权群里直接 @ Kasumi，附图或引用图片说「把这张照片改成水彩画，保留屋顶和猫」。有多张图时可以指定「只改第二张」。聊天模型根据本轮请求选择是否画图、画幅和参考图。普通看图、讨论画法或只要提示词时可以直接回文字，无需专门的画图命令。
+
+默认关闭。在项目目录的 `.env` 里指定图像模型即可开启主人私聊画图。若允许群成员使用，再填入相应的群 OpenID，用英文逗号分隔。可在目标群直接 @ 机器人发送 `/a id` 查询群 OpenID。
+
+```dotenv
+OPENAI_IMAGE_MODEL=gpt-image-2.5-flare
+OPENAI_IMAGE_GROUPS=GROUP_OPENID_1,GROUP_OPENID_2
+```
+
+使用现有的 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。聊天模型需要支持函数调用，服务端需要支持 [OpenAI Image API](https://developers.openai.com/api/docs/guides/image-generation) 的生成和编辑接口。示例使用 [GPT-Image-2.5 Flare](https://developers.openai.com/api/docs/models/gpt-image-2.5-flare)，请确认项目有对应权限。**图像请求会额外计费。** 列入名单的群里，所有获准聊天的成员直接 @ 时都能使用。群名单独立于联网搜索和群上下文，普通私聊、未直接 @ 的群消息、终端及后台任务均不提供画图工具。
+
+也可在已有的 `[openai]` 段中配置下列选项。非空环境变量优先。运行 `uv run --locked kasumi --check` 核对模型和授权群数，重启后生效。要关闭画图，请移除环境变量和 TOML 中的图像模型设置。
+
+```toml
+image_model = "gpt-image-2.5-flare"
+image_groups = ["GROUP_OPENID_1", "GROUP_OPENID_2"]
+image_quality = "medium" # low、medium、high 或 auto
+image_timeout_seconds = 180
+image_concurrency = 1
+```
+
+- 每轮最多生成一张，默认同时画一张，忙时会提示稍后再试。文字模型与图像模型分别计时。可用 `/a status` 查进度、`/a stop` 停止等待。服务端已接收的请求仍可能计费，超时或发送失败不会自动重画。
+- 参考图沿用[图片读取设置](#图片和附件)。本轮选中的图片会随绘图描述再提交给图像模型。请求还携带机器人与发送者标识组成的哈希值。读取不全时会停用本轮画图工具，可以重新发送原图。请只分享获准处理的图片。
+- Kasumi 通过 QQ 原生图片消息回复。成功后会话保存 `[图片]` 占位，图片字节和模型拟定的绘图描述不写入会话库。原始消息仍按会话与归档设置保存。想继续改图时请引用成图或重新附图。
 
 ## 图片和附件
 

@@ -58,7 +58,7 @@ tail -F ~/.kasumi/background/kasumi.log
 ```text
 收到消息 #12 GROUP_MESSAGE_CREATE 群聊 直接 @
 引用解析 #12 节点=1 原文=5000 整理后=5020 截断=False
-模型输入 #12 前台 历史=2 图片=1 PDF=0 本地工具=0 允许联网=False 本轮文本=5041 其中引用=5020 背景=180
+模型输入 #12 前台 历史=2 图片=1 PDF=0 本地工具=0 允许联网=False 本轮文本=5041 其中引用=5020 背景=180 允许画图=False
 #12 生成完成 model=mini 模型耗时=1480ms 轮次=1 用量返回=1/1 input_tokens=5310 output_tokens=38 total_tokens=5348 cached_tokens=0 reasoning_tokens=10 web_search_calls=0
 发送成功 #12 群聊 Markdown seq=1
 收到消息 #13 GROUP_MESSAGE_CREATE · 已过滤 未直接 @ 且群未列入 full_groups
@@ -66,6 +66,8 @@ tail -F ~/.kasumi/background/kasumi.log
 不回复 #15 普通发言已加入本群上下文
 群上下文 #16 近期发言=3 引用=0
 ```
+
+排查[画图](configuration.md#按需画图和改图)时，请按同一消息编号查日志。`允许画图=True` 表示本轮提供了工具。模型选用后会出现 `画图请求` 和参考图数量，随后分别记录 `画图完成` 或 `改图完成` 的耗时与 Token 用量。`发送成功 … 图片` 表示 QQ 已确认发送。仅有文字模型的 `生成完成` 不能证明图片已经生成。
 
 消息编号只代表接收顺序，相邻编号可能来自不同群。`仅归档` 表示已记录该消息，未将其放入近期对话缓存。`已加入本群上下文` 表示后续回答可以参考。每次准备回答时，`群上下文` 显示本轮选取的近期发言和回溯引用条数，`模型输入` 中的 `历史` 是个人会话记录数。
 
