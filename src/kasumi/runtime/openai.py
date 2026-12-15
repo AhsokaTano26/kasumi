@@ -375,7 +375,7 @@ class Runtime(AbstractAsyncContextManager):
         exchange = Exchange(self.config, prompt)
         try:
             with exchange.metrics:
-                async with exchange.metrics.budget(self.config.timeout_seconds):
+                async with exchange.metrics.budget(exchange.total):
                     result = await self._complete(prompt, self.config.max_output_tokens, exchange)
                 if isinstance(result, Drawing):
                     return result
@@ -411,7 +411,7 @@ class Runtime(AbstractAsyncContextManager):
         exchange = Exchange(self.config, prompt, route=True)
         try:
             with exchange.metrics:
-                async with exchange.metrics.budget(self.config.router_timeout_seconds):
+                async with exchange.metrics.budget(exchange.total):
                     action = (await self._complete(prompt, 128, exchange)).strip().lower()
             if action in ("interrupt", "fork_side", "fork_takeover", "steer"):
                 return action

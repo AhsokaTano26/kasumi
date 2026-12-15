@@ -76,7 +76,7 @@ def model_limits(settings: Settings) -> str:
         idle = opts.stream_idle_by_model.get(opts.model, opts.stream_idle_seconds)
         stream = f"开 · 默认模型空闲超时 {min(idle, opts.timeout_seconds):g}s"
     return (
-        f"模型请求 · 整轮超时 {opts.timeout_seconds:g}s · 流式 {stream}"
+        f"模型请求 · 整轮超时 {opts.timeout_seconds:g}s · 看图超时 {opts.vision_timeout:g}s · 流式 {stream}"
         f" · 临时重试 {opts.retry_transient} 次 · 进度提醒间隔 {settings.chat.progress_seconds}s"
         f" · 默认模型缓存优化 {cache} · 聊天短答 {concise}"
     )

@@ -12,6 +12,19 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
+def test_image_understanding_honors_an_explicit_global_deadline(tmp_path):
+    cfg = config.load(env={}).openai
+    assert cfg.timeout_seconds == 60 and cfg.vision_timeout == 120
+    path = tmp_path / "kasumi.toml"
+    path.write_text("[openai]\ntimeout_seconds=45")
+    assert config.load(env={}).openai.vision_timeout == 45
+    path.write_text("[openai]\ntimeout_seconds=60\nvision_timeout_seconds=100")
+    assert config.load(env={}).openai.vision_timeout == 100
+    path.write_text("[openai]\nvision_timeout_seconds=301")
+    with pytest.raises(config.ConfigError):
+        config.load(env={})
+
+
 def test_default_home_follows_each_launch_directory_not_user_or_config(tmp_path, monkeypatch):
     legacy = tmp_path / ".kasumi"
     legacy.mkdir()

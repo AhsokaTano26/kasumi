@@ -242,6 +242,43 @@ async def test_deadlines_are_identified_by_the_timer_that_fired(protocol, stream
     assert "重试=0" in line and "续读=0" in line and "private-" not in caplog.text
 
 
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+async def test_image_deadline_covers_both_http_and_generation_without_replay(protocol, caplog):
+    calls = []
+
+    async def provider(req):
+        calls.append(req.extensions["timeout"]["read"])
+        await req.extensions["trace"]("http11.receive_response_headers.started", {})
+        await asyncio.Event().wait()
+
+    cfg = OpenAI(
+        api_key="test",
+        protocol=protocol,
+        timeout_seconds=0.03,
+        vision_timeout_seconds=0.12,
+        retry_transient=2,
+    )
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        for prompt in (request(images=("private-image",)), request()):
+            with pytest.raises(ModelError, match="超时"):
+                await model.generate(prompt)
+    assert calls == [0.12, 0.03]
+    a, b = reports(caplog)
+    assert "整轮上限=0.12s" in a and "整轮上限=0.03s" in b
+    assert "网络阶段=等待响应头" in a and "重试=0" in a
+    assert "private-image" not in caplog.text
+
+
+async def test_image_can_complete_after_text_deadline():
+    async def provider(req):
+        await asyncio.sleep(0.07)
+        return httpx.Response(200, json=response())
+
+    cfg = OpenAI(api_key="test", timeout_seconds=0.03, vision_timeout_seconds=0.5)
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        assert await model.generate(request(images=("image",))) == "你好"
+
+
 async def test_success_after_retry_reports_safe_reason_and_one_logical_round(caplog):
     caplog.set_level(logging.INFO, logger="kasumi")
     replies = iter(

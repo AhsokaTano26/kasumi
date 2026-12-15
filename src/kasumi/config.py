@@ -74,6 +74,7 @@ class OpenAI(Options):
         ModelName, Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     ] = {}
     timeout_seconds: float = Field(60, gt=0, le=300)
+    vision_timeout_seconds: float | None = Field(None, gt=0, le=300)
     stream: bool = False
     stream_idle_seconds: float = Field(30, gt=0, le=300)
     stream_idle_by_model: dict[ModelName, Annotated[float, Field(gt=0, le=300)]] = {}
@@ -131,6 +132,13 @@ class OpenAI(Options):
         if self.resume_attempts and not (self.stream and self.protocol == "responses"):
             raise ValueError("resume_attempts 需要开启 responses 流式读取")
         return self
+
+    @property
+    def vision_timeout(self) -> float:
+        """Keep an operator's explicit global deadline unless they opt into a different one."""
+        if self.vision_timeout_seconds is not None:
+            return self.vision_timeout_seconds
+        return self.timeout_seconds if "timeout_seconds" in self.model_fields_set else 120
 
     @property
     def available_models(self) -> list[str]:

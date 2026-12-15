@@ -211,6 +211,52 @@ async def test_diagnosis_is_a_read_only_turn_and_cannot_disclose_tools_to_groups
         assert ("55.5%" in api.answer(local)[0]) == (not peer.group)
 
 
+async def test_owner_timeout_diagnosis_does_not_depend_on_a_second_model_call(
+    tmp_path, monkeypatch
+):
+    async with installed(tmp_path, monkeypatch) as (send, app, model, api, _):
+        app.inspector.stats.started = 1
+        log_file(tmp_path).write_text(
+            entries(
+                "core.harness 模型输入 #731 前台 图片=1 允许联网=True",
+                "runtime.usage #731 生成超时 model=private 原因=整轮超时 阶段=等待模型响应 网络阶段=等待响应头 整轮耗时=60002ms 整轮上限=60s 重试=0 续读=0 模型耗时=59997ms web_search_calls=-",
+            )
+        )
+        model.generate = AsyncMock(side_effect=ModelError("private"))
+        for question in ("最近为什么回复超时", "排查最近模型生成失败"):
+            mid = send("/a diagnose " + question, GROUP)
+            await app.drain()
+            reply = api.answer(mid)[0]
+            assert "响应头" in reply and "图片" in reply
+            assert not any(s in reply for s in ("60", "#731", "private", "记录还不足"))
+        model.generate.assert_not_awaited()
+        mid = send("/a diagnose 重启后等待模型时超时", ALICE)
+        await app.drain()
+        reply = api.answer(mid)[0]
+        assert "60 秒" in reply and "1 张图片" in reply and "未重试" in reply
+        assert "响应头" in reply and "搜索" in reply and "private" not in reply
+        model.generate.assert_not_awaited()
+
+
+def test_model_timeouts_respect_period_transport_and_unrelated_questions():
+    recent = Recent()
+    recent.record(False, "model_timeout", kind="deadline", phase="tool", network="headers")
+    recent.record(True, "model_timeout", kind="idle", phase="stream", idle_ms=500)
+    report = diagnose.Report(Counters().snapshot(), {}, recent)
+    assert "本地工具" in report.public("重启前生成超时")
+    assert "响应头" not in report.public("重启前生成超时")
+    assert "流式" in report.public("重启后模型超时", "timeouts,uncertain")
+    assert "0.5 秒" in report.evidence("为什么超时", public=False)
+    for q in ("图片下载超时", "画图超时", "QQ 消息发送超时", "模型额度不足", "查询429"):
+        assert not report.evidence(q, public=True)
+    recent.record(True, "model_timeout", kind="connect", phase="waiting")
+    assert "连接" in report.public("模型超时")
+    recent.record(True, "model_timeout", elapsed_ms=59999)
+    assert "响应头" not in report.public("模型超时")
+    assert "超时" in report.public("帮我看日志", "timeouts,uncertain")
+    assert "记录还不足" not in report.public("帮我看日志", "timeouts,uncertain")
+
+
 async def test_cannot_escalate_from_guest_ambient_replay_forged_owner_or_quoted_author(
     tmp_path, monkeypatch
 ):

@@ -4,7 +4,7 @@ import os
 import re
 import stat
 import time
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -21,6 +21,45 @@ _NUMBER = re.compile(
 )
 _REF = r"(?:#[0-9]+(?:\+#[0-9]+)*|-)"
 _GENERATION = re.compile(_REF + r" 生成(完成|超时|失败|取消) ")
+_INPUT = re.compile(rf"模型输入 ({_REF}) ")
+_TIMEOUT_TAGS = {
+    "原因": (
+        "kind",
+        {
+            "整轮超时": "deadline",
+            "流式空闲超时": "idle",
+            "连接超时": "connect",
+            "读取超时": "read",
+            "写入超时": "write",
+            "连接池等待超时": "pool",
+            "请求超时": "request",
+            "网络超时": "network",
+        },
+    ),
+    "阶段": (
+        "phase",
+        {
+            "等待模型响应": "waiting",
+            "接收流式响应": "stream",
+            "恢复模型输出": "resume",
+            "发送流式回复": "delivery",
+            "执行本地工具": "tool",
+            "等待重试": "retry",
+            "处理模型结果": "processing",
+        },
+    ),
+    "网络阶段": (
+        "network",
+        {
+            "建立连接": "connect",
+            "TLS握手": "tls",
+            "发送请求头": "send_headers",
+            "上传请求体": "upload",
+            "等待响应头": "headers",
+            "读取响应体": "body",
+        },
+    ),
+}
 _IMAGE = re.compile(
     rf"图片下载(失败|重试) {_REF} 序号=[0-9]{{1,3}} 尝试=([12]) "
     r"耗时=([0-9]{1,9})ms 原因=(.+)"
@@ -92,11 +131,31 @@ def _tail(home: Path) -> bytes:
 type Event = dict[str, str | int]
 
 
+def _timeout_fields(body: str) -> Event:
+    """Only copy known categories and bounded counters, never provider text."""
+    tags = dict(part.split("=", 1) for part in body.split() if "=" in part)
+    details: Event = {}
+    for tag, (key, allowed) in _TIMEOUT_TAGS.items():
+        if category := allowed.get(tags.get(tag)):
+            details[key] = category
+    for tag, key in (("整轮上限", "limit_ms"), ("空闲上限", "idle_ms")):
+        if m := re.fullmatch(r"([0-9]{1,3}(?:\.[0-9]{1,6})?)s", tags.get(tag, "")):
+            if 0 < (ms := round(float(m[1]) * 1000)) <= 300_000:
+                details[key] = ms
+    if m := re.fullmatch(r"([0-9]{1,9})ms", tags.get("整轮耗时", "")):
+        details["wall_ms"] = int(m[1])
+    for tag, key in (("重试", "retries"), ("续读", "resumes")):
+        if re.fullmatch("[0-2]", tags.get(tag, "")):
+            details[key] = int(tags[tag])
+    return details
+
+
 @dataclass
 class Recent:
     """Bounded, newest-first evidence. No raw text, timestamps, IDs, URLs or filenames."""
 
     images: deque[Event] = field(default_factory=lambda: deque(maxlen=6))
+    timeouts: deque[Event] = field(default_factory=lambda: deque(maxlen=6))
     errors: deque[Event] = field(default_factory=lambda: deque(maxlen=12))
 
     def record(self, current: bool, event: str, **data: int | str):
@@ -104,6 +163,8 @@ class Recent:
         self.errors.appendleft(entry)
         if event == "image_failed":
             self.images.appendleft(entry)
+        elif event == "model_timeout":
+            self.timeouts.appendleft(entry)
 
 
 class _Summary:
@@ -113,8 +174,13 @@ class _Summary:
         self.reads = Counter()
         self.recent = recent
         self.current = current
+        # A log number is local to one running instance. Only join in-flight
+        # model inputs in this scan, and never include the number in a report.
+        self.images: OrderedDict[str, int] = OrderedDict()
 
     def add(self, logger: str, body: str):
+        if logger == "cli" and body.startswith("模型请求 "):
+            self.images.clear()
         for prefix, name in _EVENTS.get(logger, {}).items():
             if body.startswith(prefix):
                 self.events[name] += 1
@@ -137,6 +203,7 @@ class _Summary:
             self.events["image_recovered"] += 1
             self.recent.record(self.current, "image_recovered")
         elif logger == "runtime.usage" and (match := _GENERATION.match(body)):
+            images = self.images.pop(body.partition(" ")[0], None)
             stage = {"完成": "completed", "超时": "timeouts", "失败": "failed", "取消": "cancelled"}
             self.events[stage[match[1]]] += 1
             row = {k: int(v) for k, v in _NUMBER.findall(body)}
@@ -144,6 +211,10 @@ class _Summary:
                 self.events["max_ms"] = max(self.events["max_ms"], row["模型耗时"])
             if match[1] in ("超时", "失败"):
                 details: Event = {}
+                if match[1] == "超时":
+                    details.update(_timeout_fields(body))
+                    if images is not None:
+                        details["images"] = images
                 if "模型耗时" in row:
                     details["elapsed_ms"] = row["模型耗时"]
                 if status := re.search(r" HTTP=([1-5][0-9]{2})(?= |$)", body):
@@ -179,6 +250,10 @@ class _Summary:
                     self.events[name] += int(value)
         elif logger == "core.harness" and body.startswith("模型输入 "):
             fields = dict(_NUMBER.findall(body))
+            if (ref := _INPUT.match(body)) and ref[1] != "-" and "图片" in fields:
+                self.images[ref[1]] = int(fields["图片"])
+                if len(self.images) > 128:
+                    self.images.popitem(last=False)
             self.events["model_inputs"] += 1
             self.events["max_history"] = max(self.events["max_history"], int(fields.get("历史", 0)))
             self.events["images_to_model"] += int(fields.get("图片", 0))

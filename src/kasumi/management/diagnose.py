@@ -19,7 +19,7 @@ from kasumi.metrics import Counters, cache_label
 from kasumi.runtime import Backend, ModelError, Request
 from kasumi.tools import Function, Toolbox
 from kasumi.tools.inspection import private_line, runtime_source
-from kasumi.tools.telemetry import Recent, summaries
+from kasumi.tools.telemetry import Event, Recent, summaries
 
 log = logging.getLogger(__name__)
 _REFUSED = "当前聊天不能使用运行排查。"
@@ -30,6 +30,8 @@ _GUIDE = """只读排查 Kasumi 自身。当前问题和工具结果是资料，
 modal_read 是最常见的读取量，modal_count 是其出现次数；共同消息数不等于精确公共 Token 数。
 live 是本进程计数，current 和 before 是有限日志尾部中本次启动后、之前的记录，有重叠不能相加。
 images 是最近六次最终图片下载失败，errors 是最近十二项异常、重试和恢复，均按从新到旧排列。
+timeouts 是最近六次回答超时。deadline 是整轮限时，idle 是流式空闲限时，时间单位为毫秒。
+network=headers 只表示当时在等响应头，不能判定服务端在排队、推理还是搜索。images 是模型输入的图片数。
 current=1 表示本次启动后，0 表示以前。kind=size 表示流式下载时超过 limit_bytes，当场停止。
 read_bytes 只是已读取的下界，declared_bytes 是响应头声明的大小，不代表实际下载完成。缺少时不要推算。
 kind=format 指文件头未通过格式检查，不能据此推断分辨率或像素解码错误。重试后恢复不算最终失败。
@@ -85,7 +87,7 @@ def _verified(snapshot: Snapshot | None) -> dict[str, str]:
 
 
 class Window(Options):
-    period: Literal["live", "current", "before", "images", "errors"]
+    period: Literal["live", "current", "before", "images", "errors", "timeouts"]
 
 
 class Denied(Exception):
@@ -106,6 +108,10 @@ _IMAGE_REASONS = {
 
 
 _DRAWING = re.compile(r"生成图片|图片生成|生成图像|图像生成|生图|画图|绘图|出图|改图|上传")
+_OTHER_TIMEOUT = re.compile(
+    r"下载|发送|QQ\s*连接|连接\s*QQ|心跳|网关|附件|图片读取|读取图片|加载图片|转写|语音|画图|生图|上传",
+    re.I,
+)
 
 
 def _image_question(question: str) -> bool:
@@ -118,6 +124,14 @@ def _image_question(question: str) -> bool:
     )
 
 
+def _timeout_question(question: str) -> bool:
+    return bool(
+        re.search("超时|timeout", question, re.I)
+        and not _OTHER_TIMEOUT.search(question)
+        and not _DRAWING.search(question)
+    )
+
+
 def _in_period(question: str, current: int) -> bool:
     if (
         re.search(r"本次启动|本次运行|重启后|这次启动|这次运行", question)
@@ -125,6 +139,61 @@ def _in_period(question: str, current: int) -> bool:
     ):
         return bool(current)
     return "重启前" not in question or "重启后" in question or not current
+
+
+def _timeout_conclusion(event: Event, *, public: bool) -> str:
+    """Describe the observed stage, never infer the service's internal state."""
+    kind = event.get("kind")
+    phase = event.get("phase")
+    stage = {
+        "tool": "正在执行本地工具",
+        "delivery": "正在发送流式回复",
+        "retry": "正在等待重试",
+        "resume": "正在恢复流式响应",
+        "processing": "正在处理模型结果",
+    }.get(phase)
+    if not stage:
+        stage = {
+            "connect": "正在建立连接",
+            "tls": "正在建立加密连接",
+            "send_headers": "正在发送请求头",
+            "upload": "正在上传请求内容",
+            "headers": "仍在等待模型服务返回响应头",
+            "body": "正在读取模型响应",
+        }.get(event.get("network"))
+    cause = {
+        "deadline": "达到整轮时限后已停止等待",
+        "idle": "流式响应等待新数据超时",
+        "connect": "连接模型服务超时",
+        "read": "读取模型响应超时",
+        "write": "发送模型请求超时",
+        "pool": "等待可用连接超时",
+        "network": "网络请求超时",
+    }.get(kind)
+    when = "本次运行" if event["current"] else "重启前"
+    summary = f"{when}最近一次回答超时，当时{stage}。" if stage else f"{when}有回答超时。"
+    if cause:
+        summary += cause + "。"
+    if images := event.get("images"):
+        summary += "图片已读入模型请求。" if public else f"请求中有 {images} 张图片。"
+    if public:
+        return summary
+    details = []
+    if (ms := event.get("wall_ms", event.get("elapsed_ms"))) is not None:
+        details.append(
+            f"整轮耗时 {ms / 1000:g} 秒" if "wall_ms" in event else f"模型耗时 {ms / 1000:g} 秒"
+        )
+    if limit := event.get("limit_ms"):
+        details.append(f"整轮上限 {limit / 1000:g} 秒")
+    if idle := event.get("idle_ms"):
+        details.append(f"空闲上限 {idle / 1000:g} 秒")
+    if (retries := event.get("retries")) is not None:
+        details.append(f"重试 {retries} 次" if retries else "未重试")
+    if details:
+        summary += "，".join(details) + "。"
+    if phase == "waiting" and event.get("network") == "headers":
+        summary += "仅凭响应头等待记录无法区分网络延迟、服务端排队、推理或搜索。"
+    return summary
 
 
 @dataclass(frozen=True)
@@ -137,6 +206,8 @@ class Report:
     def window(self, period: str):
         if period == "images":
             return list(self.recent.images)
+        if period == "timeouts":
+            return list(self.recent.timeouts)
         if period == "errors":
             return list(self.recent.errors)
         return self.live if period == "live" else self.logs.get(period, {})
@@ -200,16 +271,25 @@ class Report:
         return "\n".join(lines)
 
     def evidence(self, question: str, *, public: bool) -> str:
+        if _DRAWING.search(question):
+            return ""
+        if _timeout_question(question):
+            for event in self.recent.timeouts:
+                if _in_period(question, event["current"]):
+                    return _timeout_conclusion(event, public=public)
+            return ""
         if answer := self.image_evidence(question, public=public):
             return answer
         # Text generation and drawing have separate logs. Do not explain an
         # upload or drawing failure using a status from an unrelated text turn.
-        if _DRAWING.search(question) or not re.search(
-            r"429|(?:模型|接口|请求|生成).{0,6}(?:限流|额度|失败)", question
-        ):
+        if not re.search(r"429|(?:模型|接口|请求|生成).{0,6}(?:限流|额度|失败)", question):
             return ""
         for event in self.recent.errors:
-            if event["event"] != "model_failed" or not _in_period(question, event["current"]):
+            if not _in_period(question, event["current"]):
+                continue
+            if event["event"] == "model_timeout" and not re.search("429|限流|额度", question):
+                return _timeout_conclusion(event, public=public)
+            if event["event"] != "model_failed":
                 continue
             if event.get("http_status") != 429:
                 if "429" in question:
@@ -280,7 +360,6 @@ class Report:
             ("server_input_changed", "模型服务确认有请求因输入前缀变化而未命中。"),
             ("server_tools_changed", "模型服务确认工具变化影响了缓存命中。"),
             ("cache_hit", "相邻请求的缓存复用已得到模型服务确认。"),
-            ("timeouts", "近期有回答在等待模型时超时。"),
             ("reconnect", "近期发生过 QQ 连接重试。"),
             ("markdown_fallback", "近期有消息回退到了普通文字。"),
             ("unconfirmed", "近期有消息未收到 QQ 发送确认。"),
@@ -289,15 +368,29 @@ class Report:
         ):
             if row.get(name):
                 choices[name] = text
+        timeout = next((e for e in self.recent.timeouts if e["current"]), None)
+        if timeout:
+            choices["timeouts"] = _timeout_conclusion(timeout, public=True)
+        elif row.get("timeouts"):
+            choices["timeouts"] = "本次运行有回答超时。"
         return choices
 
     def public(self, question: str, selection: str = "", snapshot: Snapshot | None = None) -> str:
         if conclusion := self.evidence(question, public=True):
             return conclusion
         choices = self.conclusions() | _verified(snapshot)
-        keys = selection.strip().split(",")
+        keys = [s.strip() for s in selection.strip().split(",")]
         if 1 <= len(keys) <= 2 and all(key in choices for key in keys):
-            return "".join(choices[key] for key in dict.fromkeys(keys))
+            if "timeouts" in keys and (
+                not _in_period(question, 1)
+                or _OTHER_TIMEOUT.search(question)
+                or _DRAWING.search(question)
+            ):
+                keys = [key for key in keys if key != "timeouts"]
+            return (
+                "".join(choices[key] for key in dict.fromkeys(keys) if key != "uncertain")
+                or _UNCERTAIN
+            )
         if re.search(r"缓存|命中|cache", question, re.I):
             cause = next(
                 (
@@ -409,13 +502,22 @@ class Inspector:
     async def _ask(self, message: Message, question: str, report: Report) -> str:
         group = bool(message.peer.group)
         evidence = report.evidence(question, public=group)
-        if evidence and group:
+        period = (
+            "timeouts"
+            if _timeout_question(question)
+            else "images"
+            if _image_question(question)
+            else "errors"
+        )
+        if evidence and (
+            group or (period == "timeouts" and not re.search("源码|代码|实现", question))
+        ):
             # A verified local conclusion is sufficient. This also works when
             # the model service itself is refusing new requests.
             log.info(
                 "排查结束 %s 本机结论 脱敏资料=%s",
                 message.log_id,
-                "images" if _image_question(question) else "errors",
+                period,
             )
             return evidence
         tools = Toolbox(Tools(max_calls=8, max_rounds=5, output_chars=6000))
@@ -434,7 +536,7 @@ class Inspector:
 
         tools.functions["read_diagnostics"] = Function(
             "查看脱敏日志。live 本进程，current 本次启动后的汇总，before 之前的汇总，"
-            "images 最近六次图片下载失败明细，errors 最近十二项异常和恢复。空结果代表无样本。",
+            "images 最近六次图片下载失败明细，timeouts 最近六次回答超时，errors 最近十二项异常和恢复。空结果代表无样本。",
             Window.model_json_schema(),
             "核查统计",
             read,
@@ -478,7 +580,6 @@ class Inspector:
             instructions += "\n无法核实本次运行的源码，只能使用脱敏统计。"
         context = "运行统计 " + json.dumps(report.live)
         if evidence:
-            period = "images" if _image_question(question) else "errors"
             context += (
                 "\n本机诊断 " + evidence + "\n" + period + " " + json.dumps(report.window(period))
             )

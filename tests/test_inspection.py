@@ -86,6 +86,41 @@ def test_only_six_terminal_downloads_and_twelve_recent_events_are_kept(tmp_path)
     assert [e["elapsed_ms"] for e in recent.images] == [14, 13, 12, 11, 10, 9]
 
 
+def test_timeout_details_keep_only_typed_fields_and_match_images_by_turn(tmp_path):
+    log_file(tmp_path).write_text(
+        entries(
+            "core.harness 模型输入 #5 前台 图片=2 允许联网=True",
+            "core.harness 模型输入 #6 前台 图片=1 允许联网=True",
+            "runtime.usage #5 生成完成 model=private",
+            "runtime.usage #6 生成超时 model=private 原因=整轮超时 阶段=等待模型响应 网络阶段=等待响应头 整轮耗时=60002ms 整轮上限=60s 重试=0 续读=0 模型耗时=59996ms 轮次=1 web_search_calls=-",
+            "runtime.usage #5 生成超时 model=private 原因=private 阶段=private 网络阶段=private 整轮上限=999s 重试=90000 https://private.example",
+            "runtime.usage #7 生成超时 原因=流式空闲超时 空闲上限=0.5s 阶段=接收流式响应 网络阶段=读取响应体 整轮上限=90s",
+            *["channels.qq QQ 附件读取失败"] * 14,
+        )
+    )
+    recent = telemetry.Recent()
+    row = telemetry.summaries(tmp_path, 1, recent)["current"]
+    assert row["timeouts"] == 3
+    idle, unknown, deadline = recent.timeouts
+    assert idle["kind"] == "idle" and idle["idle_ms"] == 500 and idle["limit_ms"] == 90000
+    assert idle["network"] == "body" and idle["phase"] == "stream"
+    assert unknown == {"event": "model_timeout", "current": 1}
+    assert deadline == dict(
+        current=1,
+        event="model_timeout",
+        kind="deadline",
+        elapsed_ms=59996,
+        wall_ms=60002,
+        phase="waiting",
+        network="headers",
+        limit_ms=60000,
+        images=1,
+        retries=0,
+        resumes=0,
+    )
+    assert all(v not in str(recent) for v in ("private", "#6", "https", "12:34"))
+
+
 def test_telemetry_reads_totals_and_constant_categories_without_ids_free_text_or_duplicate_rounds(
     tmp_path,
 ):

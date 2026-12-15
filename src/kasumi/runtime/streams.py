@@ -69,7 +69,9 @@ class Exchange:
         self.retries = 0 if route else cfg.retry_transient
         self.resumes = 0 if route else cfg.resume_attempts
         self.idle = cfg.stream_idle_by_model.get(request.model, cfg.stream_idle_seconds)
-        self.total = cfg.timeout_seconds
+        self.total = cfg.vision_timeout if request.images else cfg.timeout_seconds
+        if route:
+            self.total = cfg.router_timeout_seconds
         self.tool_idle = cfg.stream_tool_idle_seconds
         self.attempt = 0
         self.progress = request.progress
@@ -97,6 +99,9 @@ class Exchange:
 
     async def _run(self, resource, options):
         self.started = False
+        # Override the shared SDK client's read timeout for this request only.
+        # The outer deadline still covers all rounds, including local tools.
+        options["timeout"] = self.total
         for attempt in range(self.retries + 1):
             if self.large_images:
                 # A previous SDK exchange may retain a full serialized request in
@@ -182,7 +187,10 @@ class Exchange:
                             self.metrics.network = ""
                             self.metrics.resumes += 1
                             stream = await resource.retrieve(
-                                cursor.id, stream=True, starting_after=cursor.sequence
+                                cursor.id,
+                                stream=True,
+                                starting_after=cursor.sequence,
+                                timeout=self.total,
                             )
                         else:
                             stream = await resource.create(
