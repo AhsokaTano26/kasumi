@@ -76,6 +76,12 @@ def test_qq_and_terminal_have_separate_credential_requirements(tmp_path):
     assert session.returncode == 0 and "/a new" in session.stdout and "空闲" in session.stdout
 
 
+def test_offline_check_displays_custom_dns_without_contacting_it(tmp_path):
+    env = {"OPENAI_API_KEY": "test-only", "KASUMI_DNS_SERVER": "192.0.2.1"}
+    result = cli(tmp_path, "--check", "chat", env=env)
+    assert result.returncode == 0 and "Kasumi DNS · 192.0.2.1" in result.stdout
+
+
 def test_offline_check_reports_long_term_recording_and_context_separately(tmp_path):
     (tmp_path / "kasumi.toml").write_text(
         "[history]\nrecord_all=true\nprofiles=true\n[memory]\nenabled=false\n"

@@ -4,6 +4,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
@@ -371,8 +372,22 @@ class Management(Options):
 class Service(Options):
     shutdown_seconds: float = Field(60, ge=0, le=600)
     log_level: LogLevel = "INFO"
+    dns_server: str | None = None
     self_edit: bool = False
     diagnostics: bool = False
+
+    @field_validator("dns_server")
+    @classmethod
+    def validate_dns_server(cls, value: str | None):
+        if value is None:
+            return None
+        try:
+            address = ip_address(value)
+        except ValueError:
+            raise ValueError("DNS 服务器必须是 IP 地址") from None
+        if address.is_unspecified or address.is_multicast or "%" in value:
+            raise ValueError("DNS 服务器必须是单播 IP 地址")
+        return str(address)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -479,7 +494,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
     for section, fields in {
         "access": {"owner_name": "KASUMI_OWNER_NAME"},
         "history": {},
-        "service": {"log_level": "KASUMI_LOG_LEVEL"},
+        "service": {"log_level": "KASUMI_LOG_LEVEL", "dns_server": "KASUMI_DNS_SERVER"},
         "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},
         "openai": {
             "api_key": "OPENAI_API_KEY",

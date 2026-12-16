@@ -137,12 +137,14 @@ async def run(
     from kasumi.channels.terminal import Terminal
     from kasumi.management import Console
     from kasumi.runtime.openai import Runtime
+    from kasumi.runtime.resolver import worker_dns
 
     opts = settings.chat
     # Do not let an accidental second gateway initialise or migrate the live store.
     health = None if terminal else Health(settings)
     with (
         health.exclusive() if health else nullcontext(),
+        worker_dns(settings.service.dns_server),
         closing(Store(settings.database, opts.history_turns, opts.history_chars)) as store,
     ):
         async with Runtime(settings.openai) as model:
@@ -368,6 +370,8 @@ def main() -> int:
                 print(
                     f"按需联网 · 主人私聊 · 群授权 {len(set(opts.web_search_groups))} 个 · 终端 {local}"
                 )
+            if settings.service.dns_server:
+                print(f"Kasumi DNS · {settings.service.dns_server} · 不回退系统解析")
             print(model_limits(settings))
             if not terminal:
                 print(qq_features(settings))

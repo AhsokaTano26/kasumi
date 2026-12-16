@@ -12,6 +12,22 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
+def test_dns_defaults_to_system_and_accepts_dotenv_before_upgrade(tmp_path):
+    assert config.load(env={}).service.dns_server is None
+    (tmp_path / "kasumi.toml").write_text('[service]\ndns_server="2001:db8::1"')
+    assert config.load(env={}).service.dns_server == "2001:db8::1"
+    (tmp_path / ".env").write_text("KASUMI_DNS_SERVER=192.0.2.1\n")
+    assert config.load(env={}).service.dns_server == "192.0.2.1"
+    assert config.load(env={"KASUMI_DNS_SERVER": "192.0.2.2"}).service.dns_server == "192.0.2.2"
+
+
+@pytest.mark.parametrize("server", ["bad-secret.test", "0.0.0.0", "::", "224.0.0.1", "1.1.1.1:53"])
+def test_dns_rejects_invalid_destinations_without_echoing_input(server):
+    with pytest.raises(config.ConfigError, match="service.dns_server") as caught:
+        config.load(env={"KASUMI_DNS_SERVER": server})
+    assert server not in str(caught.value)
+
+
 def test_image_understanding_honors_an_explicit_global_deadline(tmp_path):
     cfg = config.load(env={}).openai
     assert cfg.timeout_seconds == 60 and cfg.vision_timeout == 120

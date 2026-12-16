@@ -87,6 +87,7 @@ poll_seconds = 5
 
 [service]
 log_level = "INFO" # DEBUG / INFO / WARNING / ERROR / CRITICAL，输出到标准错误
+# dns_server = "192.168.1.1" # 仅机器人运行时使用。指定后解析失败不回退系统 DNS
 shutdown_seconds = 60 # 停止接收新事件后等待已接收任务的最长时间
 # diagnostics = false # 主人私聊或群内直接 @ 可用 /a diagnose。群里只发结论
 # self_edit = false # 仅限从可信源码仓库启动的 up。获主人授权后会向模型发送需求和源码片段，检查通过即升级
