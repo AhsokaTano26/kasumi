@@ -89,6 +89,7 @@ class OpenAI(Options):
     web_search_terminal: bool = True
     image_model: ModelName | None = None
     image_groups: list[OpenID] = []
+    image_owner_groups: list[OpenID] = []
     image_quality: Literal["low", "medium", "high", "auto"] = "medium"
     image_timeout_seconds: float = Field(180, gt=0, le=300)
     image_concurrency: int = Field(1, ge=1, le=8)
@@ -525,8 +526,12 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             if switch.lower() not in {"true", "false", "1", "0"}:
                 raise ConfigError(f"{name} 只接受 true、false、1 或 0")
             raw[section][field] = switch.lower() in {"true", "1"}
-    if groups := values.get("OPENAI_IMAGE_GROUPS"):
-        raw["openai"]["image_groups"] = [group.strip() for group in groups.split(",")]
+    for field, name in (
+        ("image_groups", "OPENAI_IMAGE_GROUPS"),
+        ("image_owner_groups", "OPENAI_IMAGE_OWNER_GROUPS"),
+    ):
+        if groups := values.get(name):
+            raw["openai"][field] = [group.strip() for group in groups.split(",")]
     if groups := values.get("KASUMI_HISTORY_SEARCH_GROUPS"):
         raw["history"]["model_search_groups"] = [group.strip() for group in groups.split(",")]
     try:

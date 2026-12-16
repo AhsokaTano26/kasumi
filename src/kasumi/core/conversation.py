@@ -61,6 +61,10 @@ class Peer:
         if not self.allowed(config.access):
             return False
         if self.group:
+            # Only the actual sender's QQ OpenID grants this paid capability.
+            # Shared profiles and quoted senders never confer owner privileges.
+            if self.group in config.openai.image_owner_groups:
+                return self.user in config.access.owners
             return self.group in config.openai.image_groups
         return self.owner(config.access)
 

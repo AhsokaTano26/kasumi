@@ -201,20 +201,23 @@ web_search_terminal = false
 
 主人私聊可以说「画一只在屋顶看星星的橘猫」。在授权群里直接 @ Kasumi，附图或引用图片说「把这张照片改成水彩画，保留屋顶和猫」。有多张图时可以指定「只改第二张」。聊天模型根据本轮请求选择是否画图、画幅和参考图。普通看图、讨论画法或只要提示词时可以直接回文字，无需专门的画图命令。
 
-默认关闭。在项目目录的 `.env` 里指定图像模型即可开启主人私聊画图。若允许群成员使用，再填入相应的群 OpenID，用英文逗号分隔。可在目标群直接 @ 机器人发送 `/a id` 查询群 OpenID。
+默认关闭。在项目目录的 `.env` 里指定图像模型即可开启主人私聊画图。若只允许主人在指定群直接 @ 画图或改图，保留 `image_groups = []`，移除 `OPENAI_IMAGE_GROUPS`，把群 OpenID 填入 `OPENAI_IMAGE_OWNER_GROUPS`。可在目标群直接 @ 机器人发送 `/a id` 查询群 OpenID。
 
 ```dotenv
 OPENAI_IMAGE_MODEL=gpt-image-2.5-flare
-OPENAI_IMAGE_GROUPS=GROUP_OPENID_1,GROUP_OPENID_2
+OPENAI_IMAGE_OWNER_GROUPS=GROUP_OPENID_1,GROUP_OPENID_2
 ```
 
-使用现有的 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。聊天模型需要支持函数调用，服务端需要支持 [OpenAI Image API](https://developers.openai.com/api/docs/guides/image-generation) 的生成和编辑接口。示例使用 [GPT-Image-2.5 Flare](https://developers.openai.com/api/docs/models/gpt-image-2.5-flare)，请确认项目有对应权限。**图像请求会额外计费。** 列入名单的群里，所有获准聊天的成员直接 @ 时都能使用。群名单独立于联网搜索和群上下文，普通私聊、未直接 @ 的群消息、终端及后台任务均不提供画图工具。
+使用现有的 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。聊天模型需要支持函数调用，服务端需要支持 [OpenAI Image API](https://developers.openai.com/api/docs/guides/image-generation) 的生成和编辑接口。示例使用 [GPT-Image-2.5 Flare](https://developers.openai.com/api/docs/models/gpt-image-2.5-flare)，请确认项目有对应权限。**图像请求会额外计费。**
+
+仅主人群按当前发言者的 QQ OpenID 与 `access.owners` 匹配。昵称、共享画像和引用他人消息都不能授权。需要向全群开放时，使用 `image_groups` 或 `OPENAI_IMAGE_GROUPS`。两份名单重合时优先限制为仅主人。群名单独立于看图、联网搜索和群上下文。普通私聊、未直接 @ 的群消息、终端及后台任务均不提供画图工具。
 
 也可在已有的 `[openai]` 段中配置下列选项。非空环境变量优先。运行 `uv run --locked kasumi --check` 核对模型和授权群数，重启后生效。要关闭画图，请移除环境变量和 TOML 中的图像模型设置。
 
 ```toml
 image_model = "gpt-image-2.5-flare"
-image_groups = ["GROUP_OPENID_1", "GROUP_OPENID_2"]
+image_groups = []
+image_owner_groups = ["GROUP_OPENID_1", "GROUP_OPENID_2"]
 image_quality = "medium" # low、medium、high 或 auto
 image_timeout_seconds = 180
 image_concurrency = 1

@@ -47,8 +47,10 @@ def qq_features(settings: Settings) -> str:
         if settings.qq.images
         else "看图 关"
     )
+    owner_groups = set(opts.image_owner_groups)
     drawing = (
-        f"按需画图 {opts.image_model} · 主人私聊 · 群授权 {len(set(opts.image_groups))} 个"
+        f"按需画图 {opts.image_model} · 主人私聊 · 仅主人群 {len(owner_groups)} 个"
+        f" · 全员群授权 {len(set(opts.image_groups) - owner_groups)} 个"
         f" · 质量 {opts.image_quality} · 并发 {opts.image_concurrency} · 超时 {opts.image_timeout_seconds:g}s"
         if opts.image_model
         else "按需画图 关"

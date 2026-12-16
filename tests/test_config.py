@@ -186,6 +186,16 @@ def test_images_have_their_own_opt_in_and_env_override(tmp_path):
     for value in ["*", "g1,", "../me", "https://not-a-group"]:
         with pytest.raises(config.ConfigError):
             config.load(env={"OPENAI_IMAGE_GROUPS": value})
+        with pytest.raises(config.ConfigError):
+            config.load(env={"OPENAI_IMAGE_OWNER_GROUPS": value})
+
+
+def test_owner_image_groups_can_be_configured_without_granting_member_access(tmp_path):
+    (tmp_path / "kasumi.toml").write_text('[openai]\nimage_owner_groups=["room"]\n')
+    assert config.load(env={}).openai.image_owner_groups == ["room"]
+    opts = config.load(env={"OPENAI_IMAGE_OWNER_GROUPS": "a, b"}).openai
+    assert opts.image_owner_groups == ["a", "b"]
+    assert opts.image_groups == [] and opts.web_search_groups == []
 
 
 def test_reject_a_mistyped_api_url_before_startup():

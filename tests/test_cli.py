@@ -122,10 +122,11 @@ def test_check_reports_drawing_scope_without_group_ids(tmp_path):
         "OPENAI_API_KEY": "secret",
         "OPENAI_IMAGE_MODEL": "image-example",
         "OPENAI_IMAGE_GROUPS": "private1,private2,private1",
+        "OPENAI_IMAGE_OWNER_GROUPS": "private2,private3,private3",
     }
     result = cli(tmp_path, "--check", env=env)
     assert result.returncode == 0 and "按需画图 image-example" in result.stdout
-    assert "群授权 2 个" in result.stdout and "180s" in result.stdout
+    assert "仅主人群 2 个 · 全员群授权 1 个" in result.stdout and "180s" in result.stdout
     assert "private" not in result.stdout and "secret" not in result.stdout
     assert "按需画图" not in cli(tmp_path, "--check", "chat", env=env).stdout
 
