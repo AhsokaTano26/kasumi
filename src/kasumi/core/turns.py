@@ -124,9 +124,13 @@ class Pending:
 def merge(first: Message, last: Message) -> Message:
     # Keep the real question's reply ID, quote and attachments in either order.
     if first.bare_mention:
-        return replace(last, history_before=first.history_before or last.history_before)
+        return replace(
+            last,
+            history_before=first.history_before or last.history_before,
+            union_key=last.union_key or first.union_key,
+        )
     if last.bare_mention:
-        return first
+        return replace(first, union_key=first.union_key or last.union_key)
     return replace(
         last,
         history_before=first.history_before or last.history_before,
@@ -142,6 +146,7 @@ def merge(first: Message, last: Message) -> Message:
         handoff=last.handoff or first.handoff,
         sender=last.sender or first.sender,
         username=last.username or first.username,
+        union_key=last.union_key or first.union_key,
         role=last.role or first.role,
         scene=last.scene or first.scene,
     )

@@ -10,6 +10,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a ls · /a 序号或ID · /a #固定编号  列出、切换会话
 /a last  重新显示上次回答
 /a status [页码]  查看阶段、耗时和排队数
+/a quota  查看个人额度，私聊可查余量和恢复时间
 /a jobs [页码]  查看运行中和最近结束的任务
 /a bg 任务一 || 任务二  主人私聊后台运行
 /a after 10m 任务  延时后台运行
@@ -47,6 +48,7 @@ _COMMANDS = {
     "ls",
     "last",
     "status",
+    "quota",
     "new",
     "stop",
     "jobs",
@@ -63,7 +65,14 @@ _COMMANDS = {
     "bubbles",
     "clear",
 }
-_ALIASES = {"bg": "jobs", "cancel": "stop", "side": "fork", "帮助": "help"}
+_ALIASES = {
+    "bg": "jobs",
+    "cancel": "stop",
+    "side": "fork",
+    "帮助": "help",
+    "limit": "quota",
+    "额度": "quota",
+}
 
 
 class Command(NamedTuple):

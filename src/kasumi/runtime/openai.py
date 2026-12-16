@@ -410,7 +410,7 @@ class Runtime(AbstractAsyncContextManager):
                 if comparison and not outputs:
                     exchange.metrics.tools_changed = comparison.tools_changed
                     self.cache.finish(comparison, response, request.log_id)
-                text = _output(response, limit, markdown=request.markdown_citations)
+                text = _output(response, exchange.limit, markdown=request.markdown_citations)
                 calls = [
                     (item.call_id, item.name, item.arguments)
                     for item in response.output
@@ -447,7 +447,7 @@ class Runtime(AbstractAsyncContextManager):
                 return Step("")
             choice = result.choices[0]
             if choice.finish_reason in ("length", "content_filter"):
-                raise stopped(choice.finish_reason, limit, result.usage)
+                raise stopped(choice.finish_reason, exchange.limit, result.usage)
             message = choice.message
             if not message.tool_calls:
                 return Step(message.content or message.refusal or "")
@@ -490,7 +490,7 @@ class Runtime(AbstractAsyncContextManager):
                 raise stopped("context_length_exceeded", self.config.max_output_tokens) from None
             raise ModelError("模型拒绝了请求，请检查模型、接口模式和输入内容。") from None
         except openai.LengthFinishReasonError as error:
-            raise stopped("length", self.config.max_output_tokens, error.completion.usage) from None
+            raise stopped("length", exchange.limit, error.completion.usage) from None
         except openai.ContentFilterFinishReasonError:
             raise stopped("content_filter", self.config.max_output_tokens) from None
         except (openai.OpenAIError, httpx.HTTPError):

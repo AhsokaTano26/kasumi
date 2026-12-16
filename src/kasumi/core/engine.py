@@ -33,6 +33,7 @@ from kasumi.core.harness import AgentHarness, AgentTurn
 from kasumi.core.image_errors import ImageFailure, image_notice
 from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
+from kasumi.core.quota import QuotaExceeded, Quotas, exempt
 from kasumi.core.sessions import Store
 from kasumi.core.turns import (
     Job,
@@ -67,6 +68,7 @@ class Engine:
     ):
         self.config, self.store, self.model, self.channel = config, store, model, channel
         self.admin = admin
+        self.quotas = Quotas(config, store.db)
         self.groups = GroupContext(config.chat)
         if admin:
             admin.archive.on_clear = self.groups.clear
@@ -214,7 +216,7 @@ class Engine:
         if self.admin and self.admin.skip_greeting(message, command is not None):
             return filtered("好友自动问候")
         stop_only = command in (("stop", ""), ("stop", "current")) and not message.has_media
-        if not stop_only and not self._within_rate(peer):
+        if not stop_only and not exempt(peer, self.config) and not self._within_rate(peer):
             return filtered("达到每分钟频率上限")
         if self.admin:
             legacy = self.admin.observe(message, command is not None)
@@ -306,6 +308,7 @@ class Engine:
         count = len(combined.images) + sum(f.kind in MOTION for f in combined.files)
         return (
             len(combined.text) <= self.config.chat.input_chars
+            and not (first.union_key and last.union_key and first.union_key != last.union_key)
             and (
                 not first.quote or not last.quote or len(combined.quote.encode()) <= QQ_EVENT_BYTES
             )
@@ -519,6 +522,8 @@ class Engine:
                     reply += "\n身份：普通用户"
             case "status" | "jobs":
                 reply = status_page(self._status(peer, history=name == "jobs"), name, arg)
+            case "quota":
+                reply = self.quotas.status(message)
             case "bg" | "job" | "after":
                 reply, started = self.workers.command(
                     message, self.store.active(key), self._model(peer), name, arg
@@ -679,7 +684,12 @@ class Engine:
             ):
                 scope = "群聊" if job.peer.group else "私聊"
                 active_info = f"{scope} · 同一发送者 · {job.trace() or job.stage} · 已用 {job.elapsed} 秒\n{route_text(active)}"
-                action = await self.model.route(active_info, route_text(new))
+                with self.quotas.scope(new):
+                    action = await self.model.route(active_info, route_text(new))
+        except QuotaExceeded:
+            # Queue the message so the normal admission path checks again
+            # after the in-flight answer settles its reservation.
+            action = "queue"
         except Exception as error:
             log.warning("跟进分类失败，已排队 %s", type(error).__name__)
             action = "queue"
@@ -837,10 +847,17 @@ class Engine:
         report = asyncio.create_task(self._report_progress(job, message))
         try:
             try:
-                reply = await self._generate(job, message, live)
+                with self.quotas.scope(message):
+                    reply = await self._generate(job, message, live)
             finally:
                 report.cancel()
                 await asyncio.gather(report, return_exceptions=True)
+        except QuotaExceeded as error:
+            log.info("个人额度不足 %s", message.log_id)
+            if self.jobs.get(job.sid) is job and not (job.silent or message.ambient):
+                job.delivering = True
+                await self._send_text(replace(message, seq=1 + job.used), str(error))
+            return "额度不足"
         except ModelError as error:
             self.failed_turns += 1
             if job.live:

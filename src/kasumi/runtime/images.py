@@ -92,7 +92,7 @@ async def render(
                         result = await client.images.edit(image=files, **options)
                     else:
                         result = await client.images.generate(**options)
-                metrics.observe(result)
+                    metrics.observe(result)
                 if not result.data or len(result.data) != 1:
                     raise ValueError
                 return await asyncio.to_thread(_attachment, result.data[0].b64_json)

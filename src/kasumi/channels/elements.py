@@ -374,7 +374,8 @@ def decode(
         embedded=embedded,
         assets=assets,
         username=_string(author.get("username"), 40),
-        union_key=_union_key(app_id, author.get("union_openid")) if record_all else None,
+        # Account quotas can span QQ's different OpenIDs even with the archive off.
+        union_key=_union_key(app_id, author.get("union_openid")),
         scene=source
         if isinstance(source, str) and re.fullmatch(r"[a-zA-Z_]{1,32}", source)
         else "",

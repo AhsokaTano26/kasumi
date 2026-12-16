@@ -71,6 +71,16 @@ class Store:
             CREATE TABLE IF NOT EXISTS bubble_preferences(
                 peer TEXT PRIMARY KEY, style TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS quota_usage(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, account BLOB NOT NULL,
+                ts INTEGER NOT NULL, amount INTEGER NOT NULL, pending INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS quota_by_account ON quota_usage(account,ts);
+            CREATE INDEX IF NOT EXISTS quota_by_time ON quota_usage(ts);
+            CREATE TABLE IF NOT EXISTS quota_links(
+                account BLOB PRIMARY KEY, association BLOB NOT NULL, ts INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS quota_by_link ON quota_links(association);
         """)
         self.memory = Notebook(self.db)
         self.background = Queue(self.db)
@@ -89,6 +99,8 @@ class Store:
             if now >= self.next_cleanup:
                 self.db.execute("DELETE FROM received WHERE ts < ?", (now - 86400,))
                 self.db.execute("DELETE FROM handoffs WHERE expires <= ?", (now,))
+                self.db.execute("DELETE FROM quota_usage WHERE ts <= ?", (now - 7 * 86400,))
+                self.db.execute("DELETE FROM quota_links WHERE ts <= ?", (now - 7 * 86400,))
                 self.next_cleanup = now + 3600
             result = self.db.execute(
                 "INSERT OR IGNORE INTO received VALUES (?,?,?)", (peer, message_id, now)

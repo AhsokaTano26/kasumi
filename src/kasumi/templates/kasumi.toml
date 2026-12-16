@@ -65,6 +65,12 @@ ignored_users = []  # 优先于其他名单
 private = true
 groups = true
 
+[quota]
+# 同一 QQ 账号的所有群和私聊共享。按模型用量估算美元成本，主人免限额。
+enabled = true
+five_hour_usd = 0.50 # 最近 5 小时
+weekly_usd = 2.50    # 最近 7 天，逐笔恢复
+
 [memory]
 enabled = true
 recall_chars = 2000   # 相关笔记字符预算

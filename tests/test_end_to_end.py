@@ -11,7 +11,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from kasumi.channels import gateway, qq
-from kasumi.config import QQ, Chat, OpenAI, Settings
+from kasumi.config import QQ, Access, Chat, OpenAI, Quota, Settings
 from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
@@ -119,8 +119,9 @@ def platform():
             thread.join(timeout=2)
 
 
+@pytest.mark.parametrize("sender", ["owner", "large-budget", "default-budget"])
 async def test_long_forward_over_one_mib_survives_websocket_and_sdk(
-    tmp_path, platform, monkeypatch
+    tmp_path, platform, monkeypatch, sender
 ):
     from test_quoted_images import quote
 
@@ -131,6 +132,8 @@ async def test_long_forward_over_one_mib_survives_websocket_and_sdk(
     cfg = Settings(
         home=tmp_path,
         chat=Chat(debounce_ms=0),
+        access=Access(owners=["alice"] if sender == "owner" else []),
+        quota=Quota(five_hour_usd=10, weekly_usd=10) if sender == "large-budget" else Quota(),
         openai=OpenAI(api_key="local", base_url=base + "/v1", model="mini"),
         qq=QQ(app_id="44", secret="local"),
     )
@@ -165,9 +168,14 @@ async def test_long_forward_over_one_mib_survives_websocket_and_sdk(
                 assert app.failed_turns == 0
             finally:
                 await app.close()
-    [body] = [data for path, _, data in calls if path == "/v1/responses"]
-    assert body["input"][-1]["content"].endswith(original)
-    assert sum(path.endswith("/messages") for path, _, _ in calls) == 1
+    model_calls = [data for path, _, data in calls if path == "/v1/responses"]
+    [reply] = [data for path, _, data in calls if path.endswith("/messages")]
+    if sender == "default-budget":
+        assert not model_calls
+        assert "超过" in reply["content"] and "缩短" in reply["content"]
+    else:
+        [body] = model_calls
+        assert body["input"][-1]["content"].endswith(original)
 
 
 @pytest.mark.parametrize("live", [False, True])
@@ -341,7 +349,7 @@ def test_terminal_reports_real_model_failure_and_preserves_local_context(
 async def test_resume_replays_no_work_and_keeps_reviews_memory_and_job_results_separate(
     platform, monkeypatch, tmp_path
 ):
-    from kasumi.config import Access, Management
+    from kasumi.config import Management
     from kasumi.management import Console
 
     base, calls = platform

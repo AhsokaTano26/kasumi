@@ -10,6 +10,8 @@ import httpx
 import openai
 
 from kasumi import metrics
+from kasumi.core import quota
+from kasumi.runtime import pricing
 from kasumi.runtime.diagnostics import failure_detail
 
 log = logging.getLogger(__name__)
@@ -40,14 +42,16 @@ def token_counts(usage) -> dict[str, int]:
     inp, out = "input_tokens", "output_tokens"
     if response_field(usage, "completion_tokens") is not None:
         inp, out = "prompt_tokens", "completion_tokens"
+    details = response_field(usage, inp + "_details")
+    writes = response_field(details, "cache_write_tokens_details")
     fields = {
         "input_tokens": response_field(usage, inp),
         "output_tokens": response_field(usage, out),
         "total_tokens": response_field(usage, "total_tokens"),
-        "cached_tokens": response_field(response_field(usage, inp + "_details"), "cached_tokens"),
-        "cache_write_tokens": response_field(
-            response_field(usage, inp + "_details"), "cache_write_tokens"
-        ),
+        "cached_tokens": response_field(details, "cached_tokens"),
+        "cache_write_tokens": response_field(details, "cache_write_tokens"),
+        "ttl_30m_tokens": response_field(writes, "ttl_30m_tokens"),
+        "ttl_12h_tokens": response_field(writes, "ttl_12h_tokens"),
         "reasoning_tokens": response_field(
             response_field(usage, out + "_details"), "reasoning_tokens"
         ),
@@ -65,6 +69,7 @@ class ModelLog:
         self.search_calls = 0
         self.tools_changed: bool | None = None
         self.observed = 0
+        self.completed = False
         self.retries = self.resumes = 0
         self.phase = "准备请求"
         self.network = ""
@@ -92,7 +97,20 @@ class ModelLog:
         return timer
 
     @contextmanager
-    def measure(self):
+    def measure(self, options: dict | None = None):
+        account = quota.current.get()
+        if account:
+            quote = pricing.estimate(self.kind, self.model, options or {})
+            reservation, held = account.reserve(quote)
+            if options and quote.output and held < quote.maximum:
+                key = (
+                    "max_output_tokens"
+                    if "max_output_tokens" in options
+                    else "max_completion_tokens"
+                )
+                options[key] = (held - quote.base) // quote.output
+        self.completed = False
+        searches = self.search_calls
         self.phase = "等待模型响应"
         self.rounds.append({})
         token = _active.set(self)
@@ -102,12 +120,32 @@ class ModelLog:
         finally:
             self.elapsed += time.monotonic() - start
             _active.reset(token)
+            if account:
+                counts = self.rounds[-1]
+                calls = self.search_calls - searches
+                amount = pricing.cost(self.model, counts, calls)
+                # No response (connect error, rejected format, cancellation) releases
+                # the hold. A completed response without usage must not be free.
+                fallback = self.completed and not (
+                    counts.get("input_tokens") and "output_tokens" in counts
+                )
+                if fallback:
+                    amount = max(amount, quote.minimum)
+                account.settle(reservation, amount)
+                log.info(
+                    "个人额度结算 %s %s 估算美元=%.6f 用量来源=%s",
+                    self.log_id,
+                    self.kind,
+                    amount / pricing.USD,
+                    "预估" if fallback else "接口" if counts or calls else "释放预留",
+                )
 
     def observe(self, response):
         self.phase = "处理模型结果"
         self.network = ""
         if response is not None:
             self.observed += 1
+            self.completed = response_field(response, "status") in (None, "completed")
         self.rounds[-1] = token_counts(response_field(response, "usage"))
         output = response_field(response, "output")
         if isinstance(output, list):
@@ -130,13 +168,19 @@ class ModelLog:
         )
 
     def __exit__(self, exc_type, exc, tb):
-        failure = exc is not None and not isinstance(exc, asyncio.CancelledError)
+        if isinstance(exc, quota.QuotaExceeded) and not self.rounds:
+            return
+        failure = exc is not None and not isinstance(
+            exc, (asyncio.CancelledError, quota.QuotaExceeded)
+        )
         if stats := metrics.current.get():
             stats.model(self.elapsed, failure, self.search_calls, self.rounds)
             if self.kind == "生成" and exc_type is None:
                 stats.cache(self.rounds)
         if isinstance(exc, asyncio.CancelledError):
             result = "取消"
+        elif isinstance(exc, quota.QuotaExceeded):
+            result = "额度不足"
         elif isinstance(exc, (TimeoutError, openai.APITimeoutError, httpx.TimeoutException)):
             result = "超时"
         else:

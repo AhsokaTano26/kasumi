@@ -171,6 +171,19 @@ class Access(Options):
         )
 
 
+BudgetUSD = Annotated[
+    float, Field(ge=0.000001, le=1_000_000, multiple_of=0.000001, allow_inf_nan=False)
+]
+
+
+class Quota(Options):
+    """Estimated standard API cost per QQ account, shared by all conversations."""
+
+    enabled: bool = True
+    five_hour_usd: BudgetUSD = 0.50
+    weekly_usd: BudgetUSD = 2.50
+
+
 class Chat(Options):
     concise_replies: bool = True
     notify_takeover: bool = False
@@ -408,6 +421,7 @@ class Settings(Options):
     openai: OpenAI = OpenAI()
     chat: Chat = Chat()
     access: Access = Access()
+    quota: Quota = Quota()
     memory: Memory = Memory()
     history: HistoryOptions = HistoryOptions()
     background: Background = Background()

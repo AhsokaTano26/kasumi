@@ -62,6 +62,7 @@ class Cursor:
 class Exchange:
     def __init__(self, cfg: OpenAI, request: Request, *, route: bool = False):
         self.route = route
+        self.limit = cfg.max_output_tokens
         self.large_images = sum(map(len, request.images)) >= 4_000_000
         kind = "分类" if route else "排查" if request.diagnostic else "生成"
         self.metrics = ModelLog(kind, request.model, request.log_id)
@@ -88,7 +89,10 @@ class Exchange:
             self.stage = value
 
     async def run(self, resource, **options):
-        with self.metrics.measure():
+        with self.metrics.measure(options):
+            self.limit = options.get("max_output_tokens") or options.get(
+                "max_completion_tokens", self.limit
+            )
             try:
                 result = await self._run(resource, options)
             except openai.LengthFinishReasonError as error:

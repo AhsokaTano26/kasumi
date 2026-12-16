@@ -73,6 +73,12 @@ def model_limits(settings: Settings) -> str:
     from kasumi.runtime.cache import supported
 
     opts = settings.openai
+    quota = settings.quota
+    budget = (
+        f"跨群和私聊共享 · 5 小时 ${quota.five_hour_usd:g} · 7 天 ${quota.weekly_usd:g} · 主人不限"
+        if quota.enabled
+        else "关"
+    )
     cache = "开" if supported(opts, opts.model) else "关" if not opts.prompt_cache else "常规输入"
     concise = "关"
     if settings.chat.concise_replies:
@@ -87,6 +93,7 @@ def model_limits(settings: Settings) -> str:
         f"模型请求 · 整轮超时 {opts.timeout_seconds:g}s · 看图超时 {opts.vision_timeout:g}s · 流式 {stream}"
         f" · 临时重试 {opts.retry_transient} 次 · 进度提醒间隔 {settings.chat.progress_seconds}s"
         f" · 默认模型缓存优化 {cache} · 聊天短答 {concise}"
+        f" · 个人额度 {budget}"
     )
 
 
