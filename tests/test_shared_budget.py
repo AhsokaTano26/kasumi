@@ -265,6 +265,10 @@ async def test_pooled_engine_uses_mocked_sdk_across_users_groups_and_pm(cfg, clo
         group_notice = await ask(guest, "/a quota")
         assert await ask(group_owner, "/a quota") == group_notice
         assert "$" not in group_notice and "主人" not in group_notice
+        assert "5 小时剩余 100%" in group_notice and "共享额度" in group_notice
+        used = await ask(Peer("123", "actor0", "different-group"), "/a quota")
+        assert "5 小时剩余 0%" in used and "7 天剩余 40%" in used
+        assert "共享额度" in used and "$" not in used
         assert "2027-01-11" not in await ask(replace(guest, group=None), "/a quota")
         assert await ask(OWNER) == "收到" and await ask(group_owner) == "收到"
         status = await ask(OWNER, "/a quota")

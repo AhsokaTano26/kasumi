@@ -185,15 +185,27 @@ class Engine:
         # Privileged actions only see the original envelope and the sender's own text.
         if not command or command.name not in {"code", "restart", "diagnose"}:
             message = self.groups.expand(message)
-        if message.ambient:
+        if message.ambient and command:
+            # A standalone balance query is the only command that can omit @.
+            # Continue through the usual replay, rate and archive checks below.
+            if (
+                command != ("quota", "")
+                or peer.group not in self.config.qq.full_groups
+                or message.body_kind != "text"
+                or message.has_media
+                or message.attachment_present
+                or message.quote
+                or message.ref
+                or message.embedded
+            ):
+                return filtered("群命令未直接 @")
+        elif message.ambient:
             context = peer.group in self.config.chat.group_context
             archive = (
                 self.admin
                 and peer.group in self.config.qq.full_groups
                 and self.admin.archive.enabled(peer)
             )
-            if command:
-                return filtered("群命令未直接 @")
             if not (context or archive):
                 if self.admin and self.config.history.record_all:
                     log.info("仅归档 %s 未配置本群 group_context", message.log_id)
@@ -523,6 +535,8 @@ class Engine:
             case "status" | "jobs":
                 reply = status_page(self._status(peer, history=name == "jobs"), name, arg)
             case "quota":
+                if message.ambient:
+                    log.info("群内免 @ 查询额度 %s", message.log_id)
                 reply = self.quotas.status(message)
             case "bg" | "job" | "after":
                 reply, started = self.workers.command(

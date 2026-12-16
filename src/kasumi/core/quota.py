@@ -60,10 +60,11 @@ class Window:
                 return delay
         raise QuotaExceeded(f"这次请求预计超过 {self.label} 的全部额度，请缩短内容或减少附件。")
 
-    def describe(self) -> str:
+    def describe(self, *, show_amount: bool = True) -> str:
         remaining = max(self.remaining, 0)
         label = f"{self.label}剩余 {remaining * 100 // self.cap}%"
-        label += f"（${remaining / USD:.4f} / ${self.cap / USD:g}）"
+        if show_amount:
+            label += f"（${remaining / USD:.4f} / ${self.cap / USD:g}）"
         if any(pending for _, _, pending in self.entries):
             label += "，含正在处理的请求"
         elif self.entries:
@@ -82,7 +83,7 @@ def _check(windows: tuple[Window, Window], amount: int) -> int:
             raise QuotaExceeded("还有请求正在占用你的额度，等它结束后再试吧。")
         labels = "和 ".join(w.label for w in blocked)
         raise QuotaExceeded(
-            f"你的 {labels}额度暂时不够啦，约 {_wait(wait)}后再试吧。私聊发 /a quota 可查余量。"
+            f"你的 {labels}额度暂时不够啦，约 {_wait(wait)}后再试吧。发 /a quota 可查余量。"
         )
     return min(w.remaining for w in windows)
 
@@ -204,33 +205,30 @@ class Quotas:
             current.reset(token)
 
     def status(self, message: Message) -> str:
+        if not self.cfg.quota.enabled:
+            return "当前未启用额度限制。"
         account = self.account(message)
         now = int(time.time())
         windows = account.windows(now) if account else None
-        shared = self.cfg.quota.shared if self.cfg.quota.enabled else None
+        shared = self.cfg.quota.shared
         pool = None
         if shared:
             bot = self.cfg.qq.app_id if message.peer.bot == "terminal" else message.peer.bot
             pool = budget.balance(self.db, budget.app_key(bot), shared, now, HOLD)
-        if message.peer.group:
-            # Group bystanders must not learn who is exempt or how much was
-            # spent in another chat. Even the exempt response uses the same text.
-            if pool and (text := pool.denial(1)):
-                return text
-            try:
-                if windows:
-                    _check(windows, 1)
-            except QuotaExceeded as error:
-                return str(error)
-            return "当前额度可用。私聊发 /a quota 可查个人余量和恢复时间。"
-        if not windows:
+        if not windows and not message.peer.group:
             reply = "你的账号没有 5 小时和 7 天额度限制。"
             if pool:
                 reply += "你的调用单独计算。\n" + pool.describe()
             return reply
-        reply = "个人额度 · 所有群和私聊共享，逐笔恢复\n" + "\n".join(
-            window.describe() for window in windows
-        )
+        # Exempt callers consume none of either allowance. In groups use the
+        # same public summary as an unused account, without names or prices.
+        reply = "个人额度 · 所有群和私聊共享，逐笔恢复\n"
+        if windows:
+            reply += "\n".join(
+                window.describe(show_amount=not message.peer.group) for window in windows
+            )
+        else:
+            reply += "5 小时剩余 100%\n7 天剩余 100%"
         if pool:
-            reply += "\n" + (pool.denial(1) or "每次调用还需有足够的共享额度。")
+            reply += "\n" + (pool.denial(1) or "共享额度有余，每次调用前会先估算费用。")
         return reply

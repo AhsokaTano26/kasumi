@@ -255,7 +255,11 @@ async def test_engine_cross_group_qq_commands_privacy_owner_and_no_history_on_de
         group_status = await ask(OTHER, "/a quota")
         assert await ask(group_owner, "/a limit") == group_status
         assert "主人" not in group_status and "$" not in group_status
+        assert "5 小时剩余 100%" in group_status and "7 天剩余 100%" in group_status
         assert await ask(GROUP, "private-text") == "收到"
+        public = await ask(OTHER, "/a quota")
+        assert "5 小时剩余 0%" in public and "7 天剩余 80%" in public
+        assert "后开始恢复" in public and "$" not in public
         assert "5 小时" in await ask(OTHER, "试试", images=("ok",), sender=OWNER.user, role="owner")
         assert not channel.downloaded
         assert "剩余 0%" in await ask(ALICE, "/a 额度")

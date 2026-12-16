@@ -29,6 +29,98 @@ def ambient(text, mid="m1", user="alice", **extra):
     )
 
 
+async def test_full_group_quota_without_mention_is_local_and_deduplicated(tmp_path):
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
+        _,
+        calls,
+        app,
+        gw,
+        _,
+    ):
+        app.config.qq.full_groups = ["g1"]
+        app.config.qq.quote_replies = True
+        frame = ambient("/a quota", user="bob", message_scene={"ext": ["msg_idx=idx1"]})
+        gw._dispatch(frame)
+        gw._dispatch(frame)
+        await app.drain()
+        assert len(calls) == 1
+        method, path, body = calls[0]
+        assert method == "POST" and path == "/v2/groups/g1/messages"
+        assert body["msg_id"] == "m1" and body["message_reference"] == {"message_id": "idx1"}
+        assert "5 小时剩余 100%" in body["content"] and "7 天剩余 100%" in body["content"]
+        assert "$" not in body["content"] and "主人" not in body["content"]
+        assert history(app) == [
+            ("bob", "[命令 /a quota]", "command"),
+            ("bot", "[命令回执 /a quota]", "notice"),
+        ]
+        app.config.chat.group_context = {"g1": 12}
+        for i, text in enumerate(("/k 额度", "/a limit", "/a quota"), 2):
+            gw._dispatch(ambient(text, f"q{i}"))
+            await app.drain()
+            assert calls[-1][2]["content"] == body["content"]
+        assert len(calls) == 4 and not app.model.prompts
+        assert not app.groups.rooms.get(("123", "g1"))
+        assert app.store.db.execute("SELECT count(*) FROM quota_usage").fetchone() == (0,)
+
+
+async def test_group_quota_without_archive_obeys_rate_and_access_limits(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="kasumi")
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=False)) as (
+        _,
+        calls,
+        app,
+        gw,
+        _,
+    ):
+        app.config.qq.full_groups = ["g1"]
+        app.config.chat.max_per_minute = 1
+        app.config.access.allowed_groups = ["other"]
+        gw._dispatch(ambient("/a quota", "excluded", "private-user"))
+        app.config.access.allowed_groups = ["g1"]
+        gw._dispatch(ambient("/a quota", "allowed", "private-user"))
+        gw._dispatch(ambient("/a quota", "limited", "private-user"))
+        await app.drain()
+        assert [call[2]["msg_id"] for call in calls] == ["allowed"]
+        assert not app.model.prompts
+        assert "群内免 @ 查询额度" in caplog.text and "频率上限" in caplog.text
+        assert "private-user" not in caplog.text and "剩余 100%" not in caplog.text
+
+
+async def test_group_quota_keeps_other_commands_and_unapproved_events_silent(tmp_path):
+    async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
+        _,
+        calls,
+        app,
+        gw,
+        _,
+    ):
+        app.config.chat.group_context = {"g1": 12}
+        gw._dispatch(ambient("/a quota", "archive-only"))
+        app.config.qq.full_groups = ["g1"]
+        app.config.access.ignored_users = ["ignored"]
+        gw._dispatch(ambient("/a quota", "ignored", user="ignored"))
+        gw._dispatch(ambient("/a quota", "media", attachments=[{"filename": "data.bin"}]))
+        gw._dispatch(
+            ambient("/a quota", "reply", message_type=103, msg_elements=[{"content": "quote"}])
+        )
+        gw._dispatch(
+            ambient("", "forward", message_type=102, msg_elements=[{"content": "/a quota"}])
+        )
+        for i, text in enumerate(
+            ("/a status", "/a new", "/a quota bob", "/a diagnose", "请发 /a quota")
+        ):
+            gw._dispatch(ambient(text, f"other{i}"))
+        await app.drain()
+        assert not calls and not app.model.prompts
+        app.config.qq.full_groups.clear()
+        gw._dispatch(
+            ambient("/a quota", "direct", mentions=[{"is_you": True, "member_openid": "bot"}])
+        )
+        await app.drain()
+        assert len(calls) == 1 and calls[0][2]["msg_id"] == "direct"
+        assert "5 小时剩余" in calls[0][2]["content"] and not app.model.prompts
+
+
 async def test_group_context_logs_distinguish_archiving_buffering_and_use(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="kasumi")
     async with server(tmp_path, Management(), history=HistoryOptions(record_all=True)) as (
