@@ -23,11 +23,16 @@ async def _addresses(resolver, name: str, family: int) -> list[str]:
     if name.rstrip(".").lower() == "localhost":
         return ["127.0.0.1" if kind == "A" else "::1" for kind in kinds]
 
+    async def lookup(kind):
+        try:
+            return await resolver.resolve(name, kind, search=False, lifetime=1.5)
+        except (dns.exception.Timeout, dns.resolver.NoNameservers, OSError):
+            # Stay on the same server even if the UDP path is unavailable.
+            log.debug("Kasumi DNS · %s 查询暂时失败，向同一服务器改用 TCP", kind)
+            return await resolver.resolve(name, kind, search=False, tcp=True, lifetime=1.5)
+
     # An unavailable AAAA lookup must not discard a working IPv4 answer (or vice versa).
-    answers = await asyncio.gather(
-        *(resolver.resolve(name, kind, search=False) for kind in kinds),
-        return_exceptions=True,
-    )
+    answers = await asyncio.gather(*(lookup(kind) for kind in kinds), return_exceptions=True)
     addresses = []
     temporary = False
     for answer in answers:
@@ -42,6 +47,7 @@ async def _addresses(resolver, name: str, family: int) -> list[str]:
     if addresses:
         return addresses
     if temporary:
+        log.warning("Kasumi DNS 解析暂时失败，未回退系统解析")
         raise socket.gaierror(socket.EAI_AGAIN, "DNS lookup failed")
     raise socket.gaierror(socket.EAI_NONAME, "No address for host")
 
@@ -58,7 +64,6 @@ def worker_dns(server: str | None):
     resolver = dns.asyncresolver.Resolver(configure=False)
     resolver.nameservers = [server]
     resolver.timeout = 1.0
-    resolver.lifetime = 3.0
     resolver.cache = dns.resolver.LRUCache(max_size=256)
     loop = asyncio.get_running_loop()
     original = loop.getaddrinfo

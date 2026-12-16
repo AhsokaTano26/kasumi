@@ -33,7 +33,7 @@ async def only_numeric(monkeypatch):
 def queries(monkeypatch):
     sent = []
 
-    async def udp(q, where, **kwargs):
+    async def reply(q, where, **kwargs):
         question = q.question[0]
         kind = dns.rdatatype.to_text(question.rdtype)
         name = str(question.name)
@@ -48,7 +48,8 @@ def queries(monkeypatch):
             response.answer.append(dns.rrset.from_text(name, 60, "IN", kind, address))
         return dns.message.from_wire(response.to_wire())
 
-    monkeypatch.setattr(dns.asyncquery, "udp", udp)
+    monkeypatch.setattr(dns.asyncquery, "udp", reply)
+    monkeypatch.setattr(dns.asyncquery, "tcp", reply)
     return sent
 
 
@@ -100,6 +101,23 @@ async def test_one_failed_family_does_not_lose_other_answer(queries, only_numeri
     with worker_dns("192.0.2.53"):
         rows = await asyncio.get_running_loop().getaddrinfo("v4.test", 443)
         assert {row[4][0] for row in rows} == {"192.0.2.9"}
+
+
+async def test_udp_failure_retries_tcp_on_same_dns_only(queries, only_numeric, monkeypatch):
+    udp = []
+
+    async def failed(q, where, **kwargs):
+        udp.append(where)
+        raise OSError("UDP unavailable")
+
+    monkeypatch.setattr(dns.asyncquery, "udp", failed)
+    with worker_dns("192.0.2.53"):
+        result = await asyncio.get_running_loop().getaddrinfo(
+            "api.test", 443, family=socket.AF_INET
+        )
+        assert {r[4][0] for r in result} == {"192.0.2.9"}
+    assert udp == ["192.0.2.53"]
+    assert queries == [("192.0.2.53", "api.test.", "A")]
 
 
 async def test_websocket_uses_only_explicit_udp_resolver(monkeypatch, only_numeric):
