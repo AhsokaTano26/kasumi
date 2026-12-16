@@ -81,6 +81,11 @@ class Store:
                 account BLOB PRIMARY KEY, association BLOB NOT NULL, ts INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS quota_by_link ON quota_links(association);
+            CREATE TABLE IF NOT EXISTS quota_pool(
+                reservation INTEGER PRIMARY KEY, app BLOB NOT NULL, ts INTEGER NOT NULL,
+                amount INTEGER NOT NULL, pending INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS quota_pool_period ON quota_pool(app,ts);
         """)
         self.memory = Notebook(self.db)
         self.background = Queue(self.db)
@@ -101,6 +106,8 @@ class Store:
                 self.db.execute("DELETE FROM handoffs WHERE expires <= ?", (now,))
                 self.db.execute("DELETE FROM quota_usage WHERE ts <= ?", (now - 7 * 86400,))
                 self.db.execute("DELETE FROM quota_links WHERE ts <= ?", (now - 7 * 86400,))
+                # No sender or chat identifiers in this independent billing ledger.
+                self.db.execute("DELETE FROM quota_pool WHERE ts <= ?", (now - 32 * 86400,))
                 self.next_cleanup = now + 3600
             result = self.db.execute(
                 "INSERT OR IGNORE INTO received VALUES (?,?,?)", (peer, message_id, now)

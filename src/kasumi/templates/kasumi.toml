@@ -71,6 +71,13 @@ enabled = true
 five_hour_usd = 0.50 # 最近 5 小时
 weekly_usd = 2.50    # 最近 7 天，逐笔恢复
 
+# 可选，给同一实例的所有普通用户再设一份共享预算。按北京时间每天释放，余额期内结转。
+# [quota.shared]
+# first_day = 2026-12-17 # 首个计费周期从这天开始
+# reset_day = 11         # 每月 11 日零点重置，短月取最后一天
+# budget_usd = 20.00
+# reserve_usd = 2.00     # 为模型用量预估误差保留，不发放
+
 [memory]
 enabled = true
 recall_chars = 2000   # 相关笔记字符预算

@@ -853,7 +853,7 @@ class Engine:
                 report.cancel()
                 await asyncio.gather(report, return_exceptions=True)
         except QuotaExceeded as error:
-            log.info("个人额度不足 %s", message.log_id)
+            log.info("%s额度不足 %s", error.scope, message.log_id)
             if self.jobs.get(job.sid) is job and not (job.silent or message.ambient):
                 job.delivering = True
                 await self._send_text(replace(message, seq=1 + job.used), str(error))

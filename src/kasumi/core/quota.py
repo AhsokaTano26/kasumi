@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from kasumi.config import Quota, Settings
+from kasumi.core import budget
 from kasumi.core.conversation import Message, Peer
 from kasumi.runtime.pricing import USD, Estimate
 
@@ -21,6 +22,12 @@ current: ContextVar["Account | None"] = ContextVar("quota_account", default=None
 
 class QuotaExceeded(Exception):
     """A public local notice, not a provider failure or model response."""
+
+    scope = "个人"
+
+
+class SharedBudgetExceeded(QuotaExceeded):
+    scope = "共享"
 
 
 def _wait(seconds: int) -> str:
@@ -85,6 +92,7 @@ class Account:
     db: sqlite3.Connection
     key: bytes
     limits: Quota
+    app: bytes
 
     def windows(self, now: int) -> tuple[Window, Window]:
         # Only a non-conflicting QQ-issued association can join different OpenIDs.
@@ -111,17 +119,32 @@ class Account:
             window("7 天", WEEK, self.limits.weekly_usd),
         )
 
+    def available(self, now: int, required: int) -> int:
+        personal = _check(self.windows(now), required)
+        if not self.limits.shared:
+            return personal
+        pool = budget.balance(self.db, self.app, self.limits.shared, now, HOLD)
+        if text := pool.denial(required):
+            raise SharedBudgetExceeded(text)
+        return min(personal, pool.available)
+
     def reserve(self, quote: Estimate) -> tuple[int, int]:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             now = int(time.time())
-            available = _check(self.windows(now), quote.minimum)
+            available = self.available(now, quote.minimum)
             held = min(available, quote.maximum)
             cursor = self.db.execute(
                 "INSERT INTO quota_usage(account,ts,amount,pending) VALUES (?,?,?,1)",
                 (self.key, now, held),
             )
-            return cursor.lastrowid, held
+            number = cursor.lastrowid
+            if self.limits.shared:
+                self.db.execute(
+                    "INSERT INTO quota_pool(reservation,app,ts,amount,pending) VALUES (?,?,?,?,1)",
+                    (number, self.app, now, held),
+                )
+            return number, held
 
     def settle(self, reservation: int, amount: int) -> None:
         with self.db:
@@ -130,8 +153,16 @@ class Account:
                     "UPDATE quota_usage SET amount=?,ts=?,pending=0 WHERE id=? AND pending=1",
                     (amount, int(time.time()), reservation),
                 )
+                # Keep the original billing period even if the answer crosses midnight.
+                self.db.execute(
+                    "UPDATE quota_pool SET amount=?,pending=0 WHERE reservation=? AND pending=1",
+                    (amount, reservation),
+                )
             else:
                 self.db.execute("DELETE FROM quota_usage WHERE id=? AND pending=1", (reservation,))
+                self.db.execute(
+                    "DELETE FROM quota_pool WHERE reservation=? AND pending=1", (reservation,)
+                )
 
 
 def exempt(peer: Peer, cfg: Settings) -> bool:
@@ -159,13 +190,13 @@ class Quotas:
                        THEN excluded.association ELSE X'' END,ts=excluded.ts""",
                     (key, association, now, now - WEEK),
                 )
-        return Account(self.db, key, self.cfg.quota)
+        return Account(self.db, key, self.cfg.quota, budget.app_key(peer.bot))
 
     @contextmanager
     def scope(self, message: Message):
         account = self.account(message)
         if account:
-            _check(account.windows(int(time.time())), 1)
+            account.available(int(time.time()), 1)
         token = current.set(account)
         try:
             yield
@@ -174,10 +205,18 @@ class Quotas:
 
     def status(self, message: Message) -> str:
         account = self.account(message)
-        windows = account.windows(int(time.time())) if account else None
+        now = int(time.time())
+        windows = account.windows(now) if account else None
+        shared = self.cfg.quota.shared if self.cfg.quota.enabled else None
+        pool = None
+        if shared:
+            bot = self.cfg.qq.app_id if message.peer.bot == "terminal" else message.peer.bot
+            pool = budget.balance(self.db, budget.app_key(bot), shared, now, HOLD)
         if message.peer.group:
             # Group bystanders must not learn who is exempt or how much was
             # spent in another chat. Even the exempt response uses the same text.
+            if pool and (text := pool.denial(1)):
+                return text
             try:
                 if windows:
                     _check(windows, 1)
@@ -185,7 +224,13 @@ class Quotas:
                 return str(error)
             return "当前额度可用。私聊发 /a quota 可查个人余量和恢复时间。"
         if not windows:
-            return "你的账号没有 5 小时和 7 天额度限制。"
-        return "个人额度 · 所有群和私聊共享，逐笔恢复\n" + "\n".join(
+            reply = "你的账号没有 5 小时和 7 天额度限制。"
+            if pool:
+                reply += "你的调用单独计算。\n" + pool.describe()
+            return reply
+        reply = "个人额度 · 所有群和私聊共享，逐笔恢复\n" + "\n".join(
             window.describe() for window in windows
         )
+        if pool:
+            reply += "\n" + (pool.denial(1) or "每次调用还需有足够的共享额度。")
+        return reply

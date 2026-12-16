@@ -6,6 +6,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 from contextlib import closing, nullcontext
 from functools import partial
@@ -70,6 +71,7 @@ def qq_features(settings: Settings) -> str:
 
 
 def model_limits(settings: Settings) -> str:
+    from kasumi.core.budget import Period
     from kasumi.runtime.cache import supported
 
     opts = settings.openai
@@ -79,6 +81,8 @@ def model_limits(settings: Settings) -> str:
         if quota.enabled
         else "关"
     )
+    if quota.enabled and quota.shared:
+        budget += " · " + Period.at(quota.shared, int(time.time())).summary()
     cache = "开" if supported(opts, opts.model) else "关" if not opts.prompt_cache else "常规输入"
     concise = "关"
     if settings.chat.concise_replies:

@@ -77,7 +77,7 @@ OPENAI_API_KEY=你的OpenAI密钥
 > [!IMPORTANT]
 > 默认允许所有能联系机器人的用户私聊或在群里 @ 她，模型调用可能产生费用。公开使用前请设置[用户和群白名单](docs/configuration.md#聊天准入)。请勿提交 `.env` 或公开聊天数据库。
 
-默认每人最近 5 小时可用 0.50 美元，最近 7 天可用 2.50 美元，按模型成本估算。所有群和私聊共用一份额度，主人豁免。可在 `kasumi.toml` 的 `[quota]` 段[调整限额](docs/configuration.md#个人额度)。人数增加时总费用也会增加。
+默认每人最近 5 小时可用 0.50 美元，最近 7 天可用 2.50 美元，按模型成本估算。所有群和私聊共用一份个人额度，主人豁免。可在 `kasumi.toml` 的 `[quota]` 段[调整个人限额](docs/configuration.md#个人额度)，也可为所有普通用户设置[按天开放的共享预算](docs/configuration.md#普通用户共享预算)。
 
 ```bash
 uv run --locked kasumi --check

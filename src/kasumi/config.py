@@ -4,6 +4,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
+from datetime import date
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -176,12 +177,28 @@ BudgetUSD = Annotated[
 ]
 
 
+class SharedBudget(Options):
+    """Only ordinary users spend from this pool. Dates use Beijing time."""
+
+    first_day: date
+    reset_day: int = Field(ge=1, le=31)
+    budget_usd: BudgetUSD
+    reserve_usd: float = Field(0.0, ge=0, le=1_000_000, multiple_of=0.000001, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def usable(self) -> Self:
+        if self.reserve_usd >= self.budget_usd:
+            raise ValueError("安全预留必须小于共享预算")
+        return self
+
+
 class Quota(Options):
     """Estimated standard API cost per QQ account, shared by all conversations."""
 
     enabled: bool = True
     five_hour_usd: BudgetUSD = 0.50
     weekly_usd: BudgetUSD = 2.50
+    shared: SharedBudget | None = None
 
 
 class Chat(Options):
@@ -503,6 +520,19 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raw = tomllib.loads(path.expanduser().read_text(encoding="utf-8")) if path else {}
     except (OSError, ValueError) as exc:
         raise ConfigError(f"无法读取配置文件 {path}（{type(exc).__name__}）") from None
+    # A pre-quota release must still be able to parse kasumi.toml on rollback.
+    if value := values.get("KASUMI_QUOTA_FILE"):
+        try:
+            override = tomllib.loads(Path(value).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"无法读取 KASUMI_QUOTA_FILE（{type(exc).__name__}）") from None
+        if (
+            set(override) != {"quota"}
+            or not isinstance(override["quota"], dict)
+            or not override["quota"]
+        ):
+            raise ConfigError("KASUMI_QUOTA_FILE 必须且只能包含非空的 [quota] 配置")
+        raw["quota"] = override["quota"]
     raw["home"] = home
     if state := values.get("KASUMI_STATE_DIR"):
         raw["state_dir"] = Path(state).expanduser().absolute()
