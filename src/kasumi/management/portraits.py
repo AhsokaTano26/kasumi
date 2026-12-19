@@ -5,7 +5,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 
 from kasumi.config import Access, HistoryOptions
@@ -139,6 +139,7 @@ class SpeakerHints:
 class Portraits:
     def __init__(self, db: sqlite3.Connection, opts: HistoryOptions, access: Access, bot: str):
         self.db, self.opts, self.access, self.bot = db, opts, access, bot
+        self.on_remove: Callable[[Peer, int | None], None] | None = None
         db.execute("""
             CREATE TABLE IF NOT EXISTS qq_portraits(
                 peer TEXT PRIMARY KEY, bot TEXT NOT NULL, grp TEXT NOT NULL, body TEXT NOT NULL,
@@ -280,6 +281,8 @@ class Portraits:
         if arg == "clear confirm":
             with self.db:
                 self.clear(peer)
+                if self.on_remove:
+                    self.on_remove(peer, None)
             return "已清除本人在当前聊天的画像，历史消息仍在。新发言会重新记录。"
         person = self._get(peer)
         if match := re.fullmatch(r"forget #?([0-9]{1,18})", arg):
@@ -289,6 +292,8 @@ class Portraits:
             person.facts = {k: v for k, v in person.facts.items() if v[1] != n}
             with self.db:
                 self._save(peer, person)
+                if self.on_remove:
+                    self.on_remove(peer, n)
             return f"已移除画像中来自 #{n} 的自述，历史消息仍在。"
         if arg:
             return "用 /a profile 查看本人画像，/a profile forget #编号 移除一条来源，/a profile clear confirm 仅清除画像。"

@@ -52,6 +52,21 @@ def mentions(items: Iterable[dict]) -> dict[str, str]:
     return names
 
 
+def addressed_users(text: str, items: Iterable[dict]) -> tuple[str, ...]:
+    """Intersect top-level QQ entities with their tokens. Display text has no authority."""
+    users = {
+        item.get("member_openid") or item.get("id")
+        for item in items
+        if not (item.get("bot") or item.get("is_you") or item.get("scope") == "all")
+        and isinstance(item.get("member_openid") or item.get("id"), str)
+    }
+    if not users:
+        return ()
+    return tuple(
+        dict.fromkeys(m[1] for m in TOKEN.finditer(text) if m[1] != "all" and m[1] in users)
+    )
+
+
 def render(text: str, names: dict[str, str], *, nested: bool = False) -> str:
     def replace(match: re.Match[str]) -> str:
         member, face = match.groups()

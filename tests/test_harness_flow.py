@@ -56,7 +56,11 @@ async def test_model_can_request_older_history_after_reopening_without_a_user_co
             assert "弦月厅" in result
     first, continued = requests
     assert first["tools"] == continued["tools"] and first["tools"][0]["name"] == "qq_history"
-    assert "弦月厅" not in str(first) and "别处" not in str(requests)
+    # The app recalls a relevant older message before the first generation.
+    # The model can still call the exact search for further evidence.
+    assert "弦月厅" in str(first["input"][-2]) and "别处" not in str(requests)
+    assert "弦月厅" not in str(first["input"][:-2]) + str(first["input"][-1])
+    assert "历史召回" in caplog.text
     output = continued["input"][-1]
     assert output["type"] == "function_call_output" and output["call_id"] == "read_history"
     assert "弦月厅" in output["output"] and "来着" not in output["output"]

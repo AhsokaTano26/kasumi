@@ -82,7 +82,7 @@ weekly_usd = 2.50    # 最近 7 天，逐笔恢复
 
 [memory]
 enabled = true
-recall_chars = 2000   # 相关笔记字符预算
+recall_chars = 2000   # 笔记和已授权的历史摘录分别计数。历史摘录最多 2000 字，设为 0 关闭自动召回
 summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
 
 [history]

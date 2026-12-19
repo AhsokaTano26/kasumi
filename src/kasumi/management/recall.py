@@ -1,0 +1,394 @@
+"""Retrieve a small, time-diverse set of evidence from one authorized QQ conversation."""
+
+import asyncio
+import logging
+import re
+import sqlite3
+import time
+import unicodedata
+from array import array
+from collections import defaultdict
+from collections.abc import Sequence
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+from kasumi.config import Settings
+from kasumi.core.commands import parse
+from kasumi.core.conversation import Message, Peer
+from kasumi.core.groups import plain
+from kasumi.management.archive import Archive, room
+from kasumi.management.recall_query import MENTION, Query, UnknownAuthor, plan
+from kasumi.management.records import valid
+
+log = logging.getLogger(__name__)
+_MAX_ROWS = 14
+
+
+@dataclass(frozen=True, repr=False)
+class Hit:
+    n: int
+    stamp: int
+    label: str
+    text: str
+    matches: int
+    quality: int
+    parent: int = 0
+
+    @property
+    def rank(self):
+        return self.matches, self.quality, self.n
+
+    def render(self):
+        relation = f" 回复 #{self.parent}" if self.parent else ""
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.stamp))
+        return f"#{self.n} {stamp} {self.label}{relation} · {self.text}"
+
+
+@dataclass(frozen=True, repr=False)
+class Result:
+    text: str = ""
+    count: int = 0
+    days: int = 0
+    span: int = 0
+
+
+def _spread[T](items: Sequence[T], count: int) -> list[T]:
+    if len(items) <= count:
+        return list(items)
+    if count == 1:
+        return items[:1]
+    return [items[round(i * (len(items) - 1) / (count - 1))] for i in range(count)]
+
+
+def _rank_day(rows: list[Hit], slots: int) -> list[Hit]:
+    ranked = sorted(rows, key=lambda hit: hit.rank, reverse=True)
+    if len(rows) <= slots or slots <= 2:
+        return ranked
+    # On a single busy day a relevance tie would otherwise give all the slots
+    # to the last few lines. Reserve half for different stages of the discussion.
+    timeline = sorted(rows, key=lambda hit: (hit.stamp, hit.n))
+    anchors = _spread(timeline, (slots + 1) // 2)
+    return list(dict.fromkeys((ranked[0], *anchors, *ranked)))
+
+
+def _select(
+    days: dict[str, list[Hit]],
+    limit: int,
+    budget: int,
+    *,
+    group: bool,
+    source: str,
+    replies: list[Hit],
+) -> Result:
+    """Reserve the strongest match, then alternate dates before taking more from one day."""
+    if not days:
+        return Result()
+    dates = _spread(sorted(days), min(8, limit))
+    per_day = (limit + len(dates) - 1) // len(dates)
+    ranked = {date: _rank_day(days[date], per_day) for date in dates}
+    best = max((hit for rows in days.values() for hit in rows), key=lambda hit: hit.rank)
+    selected = []
+    seen = set()
+    title = "[本群历史片段" if group else "[当前私聊历史片段"
+    if source == "from=me":
+        title += " · 当前发言者"
+    elif source == "from=quoted":
+        title += " · 引用原作者"
+    elif source == "from=mentioned" or source == "alias" or source.startswith("name="):
+        title += " · 所指群友的发言，名片可能有变化"
+    remaining = budget - len(title) - 54
+
+    def add(hit: Hit):
+        nonlocal remaining
+        key = re.sub(r"[\W_]+", "", hit.text.casefold())
+        cost = len(hit.render()) + 1
+        if key and key not in seen and cost <= remaining and len(selected) < limit:
+            selected.append(hit)
+            remaining -= cost
+            seen.add(key)
+
+    add(best)
+    if selected:
+        for child in replies:
+            add(child)
+    for i in range(per_day):
+        for date in dates:
+            if len(ranked[date]) > i:
+                add(ranked[date][i])
+    if not selected:
+        return Result()
+    selected.sort(key=lambda h: (h.stamp, h.n))
+    dates_seen = {time.strftime("%Y-%m-%d", time.localtime(h.stamp)) for h in selected}
+    heading = f"{title} · 摘取 {len(selected)} 条，来自 {len(dates_seen)} 天，并非全部记录]"
+    return Result(
+        "\n".join([heading, *(h.render() for h in selected)]),
+        len(selected),
+        len(dates_seen),
+        (selected[-1].stamp - selected[0].stamp) // 86400,
+    )
+
+
+def _position(key: str) -> str:
+    return "instr(lower(h.body),?)" if key.isascii() else "instr(h.body,?)"
+
+
+def _candidates(
+    db: sqlite3.Connection, scope: str, args: list, keys: tuple[str, ...], floor: int
+) -> list[int]:
+    """Score IDs first so a busy day cannot force decoding the entire archive.
+
+    Keep compact integers until we have a spread of active days. Include the best
+    lexical hit even when it fell between samples. Check actual words again after
+    removing quoted text, attachments and duplicate messages.
+    """
+    weight = (
+        " + ".join(f"CASE WHEN {_position(k)} THEN {min(6, len(k))} ELSE 0 END" for k in keys)
+        or "0"
+    )
+    lookup = (
+        "SELECT h.n,h.stamp,"
+        + weight
+        + " AS relevance FROM qq_history h JOIN qq_history_meta m USING(n) WHERE "
+        + scope
+        + "AND m.kind IN ('ambient','message','reply') AND m.hidden=0"
+    )
+    if floor:
+        lookup += " AND relevance>=?"
+    days = defaultdict(lambda: array("q"))
+    strongest = {}
+    for n, stamp, score in db.execute(lookup, (*keys, *args, *([floor] if floor else []))):
+        day = stamp // 86400
+        days[day].append(n)
+        if day not in strongest or score > strongest[day][0]:
+            strongest[day] = (score, n)
+    if not days:
+        return []
+    dates = _spread(sorted(days), 24)
+    top = max(strongest, key=strongest.get)
+    if top not in dates:
+        dates.append(top)
+    per_day = 480 // len(dates)
+    ids = set()
+    for day in dates:
+        ids.update(_spread(days[day], per_day))
+        ids.add(strongest[day][1])
+    return sorted(ids)
+
+
+def _passage(db: sqlite3.Connection, n: int, raw: str, keys: tuple[str, ...]) -> str:
+    """Use the previously scoped row ID. Keep even a multi-MB match out of Python memory."""
+    body = raw.partition("\n[引用]\n")[0].partition(" [附件 ")[0].strip()
+    if (
+        not body
+        or parse(body)
+        or body.startswith(("[仅 @", "[空消息]", "[引用消息]", "[未解析的消息]"))
+    ):
+        return ""
+    if len(raw) < 1201 or not keys or len(body) < len(raw.strip()):
+        return body
+    quote, files, *positions = db.execute(
+        "SELECT instr(h.body,'\n[引用]\n'),instr(h.body,' [附件 '),"
+        + ",".join(map(_position, keys))
+        + " FROM qq_history h WHERE n=?",
+        (*keys, n),
+    ).fetchone()
+    end = min((x for x in (quote, files) if x), default=2**31)
+    # A longer phrase beats an incidental two-character match at the start.
+    best = max(
+        ((len(key), -pos) for key, pos in zip(keys, positions, strict=True) if 0 < pos < end),
+        default=(0, 0),
+    )
+    if -best[1] <= 1050:
+        return body
+    start = -best[1] - 45
+    snippet = db.execute(
+        "SELECT substr(body,?,?) FROM qq_history WHERE n=?", (start, min(180, end - start), n)
+    ).fetchone()[0]
+    return "…" + snippet
+
+
+def _hit(
+    db: sqlite3.Connection, q: Query, row, keys: tuple[str, ...], floor: int, *, parent: int = 0
+) -> Hit | None:
+    n, stamp, user, label, raw, kind, peer = row
+    reply = kind == "reply"
+    if reply:
+        if peer.rpartition(":")[2] in q.ignored:
+            return None
+    elif user in q.ignored or not valid(user) or peer != Peer(q.peer.bot, user, q.peer.group).key:
+        return None
+    body = _passage(db, n, raw, keys)
+    if not body or body in q.seen or (not q.manual and body == q.text):
+        return None
+    normalized = unicodedata.normalize("NFKC", body).casefold()
+    matches = [(normalized.find(k), k) for k in keys if k in normalized]
+    score = sum(min(6, len(k)) for _, k in matches)
+    if score < floor:
+        return None
+    pos = max(matches, key=lambda pair: (len(pair[1]), -pair[0]), default=(0, ""))[0]
+    offset = max(0, pos - 35)
+    excerpt = ("…" if offset else "") + plain(body[offset:], 105)
+    if len(body) - offset > 105:
+        excerpt += "…"
+    if len(set(re.sub(r"[\W_]+", "", MENTION.sub("", excerpt)))) < 2:
+        return None
+    if reply:
+        label = "Kasumi 旧回复"
+    elif user == q.peer.user:
+        label = "当前发言者"
+    else:
+        label = plain(label, 22) if label and label != user else "群友"
+    quality = min(45, len(set(excerpt))) + (8 if "我" in excerpt else 0) - (12 if reply else 0)
+    return Hit(n, stamp, label, excerpt, score, quality, parent)
+
+
+def _read(db: sqlite3.Connection, q: Query) -> Result:
+    try:
+        request = plan(db, q)
+    except UnknownAuthor:
+        return Result(
+            "[当前聊天无法唯一确定发言者，请只 @ 一位群友或引用原消息。]"
+            if q.peer.group
+            else "[没有找到对应的私聊记录。]"
+        )
+    if not request:
+        return Result()
+    sender, keys, floor = request.sender, request.keys, request.floor
+    scope = "h.bot=? AND h.room=? AND h.n<? AND h.stamp>=? AND h.stamp<? "
+    args = [q.peer.bot, room(q.peer), q.before, request.start, request.end]
+    if sender:
+        scope += "AND h.sender=? "
+        args.append(sender)
+        if sender != "bot":
+            scope += "AND h.peer=? "
+            args.append(Peer(q.peer.bot, sender, q.peer.group).key)
+    elif not keys:
+        scope += "AND m.kind<>'reply' "
+    ids = _candidates(db, scope, args, keys, floor)
+    if not ids:
+        return Result()
+    placeholders = ",".join("?" for _ in ids)
+    select = (
+        "SELECT h.n,h.stamp,h.sender,h.label,substr(h.body,1,1201),m.kind,h.peer "
+        "FROM qq_history h JOIN qq_history_meta m USING(n) "
+    )
+    where = "WHERE " + scope + "AND m.kind IN ('ambient','message','reply') AND m.hidden=0 "
+    rows = db.execute(select + where + f"AND h.n IN ({placeholders})", (*args, *ids))
+    days = defaultdict(list)
+    for row in rows:
+        if not (hit := _hit(db, q, row, keys, floor)):
+            continue
+        bucket = days[time.strftime("%Y-%m-%d", time.localtime(hit.stamp))]
+        if any(h.text == hit.text for h in bucket):
+            continue
+        bucket.append(hit)
+    # A direct answer may contain none of the terms in the question. Only expand
+    # a verified QQ reference within this same scope, never neighboring chatter.
+    replies = []
+    if not sender and days and keys and request.wide:
+        best = max((h for hits in days.values() for h in hits), key=lambda h: h.rank)
+        linked = db.execute(
+            select
+            + "JOIN qq_history_refs r USING(n) "
+            + where
+            + "AND h.n>? AND r.parent=(SELECT idx FROM qq_history_refs WHERE n=?) ORDER BY h.n LIMIT 3",
+            (*args, best.n, best.n),
+        )
+        for row in linked:
+            if child := _hit(db, q, row, (), 0, parent=best.n):
+                replies.append(child)
+    return _select(
+        days,
+        _MAX_ROWS if request.wide else 3,
+        q.budget,
+        group=bool(q.peer.group),
+        source=request.source,
+        replies=replies,
+    )
+
+
+def read(path: Path, q: Query) -> Result:
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
+    ) as db:
+        db.execute("PRAGMA query_only=ON")
+        until = time.monotonic() + 0.45
+        db.set_progress_handler(lambda: time.monotonic() >= until, 2000)
+        return _read(db, q)
+
+
+class Recall:
+    def __init__(self, cfg: Settings, archive: Archive):
+        self.cfg, self.archive = cfg, archive
+        self.path = Path(archive.db.execute("PRAGMA database_list").fetchone()[2])
+
+    def enabled(self, peer: Peer) -> bool:
+        return self.archive.history.record_all and self.archive.tool_enabled(peer)
+
+    async def search(self, query: Query, log_id: str) -> str:
+        if not self.enabled(query.peer) or not query.before:
+            if query.manual:
+                raise ValueError
+            return ""
+        start = time.monotonic()
+        revision = self.archive.revision
+        try:
+            result = await asyncio.to_thread(read, self.path, query)
+        except sqlite3.Error as exc:
+            log.warning("历史召回 %s 数据库读取失败 类型=%s", log_id, type(exc).__name__)
+            return "本次历史检索未完成。" if query.manual else ""
+        if (
+            not self.enabled(query.peer)
+            or revision != self.archive.revision
+            or frozenset(self.cfg.access.ignored_users) != query.ignored
+            or (not query.manual and not self.cfg.memory.enabled)
+        ):
+            return ""
+        if result.text or query.manual:
+            log.info(
+                "历史召回 %s %s %s 片段=%d 活跃日=%d 跨度=%d天 字符=%d 耗时=%dms",
+                log_id,
+                "工具" if query.manual else "自动",
+                "群聊" if query.peer.group else "私聊",
+                result.count,
+                result.days,
+                result.span,
+                len(result.text),
+                (time.monotonic() - start) * 1000,
+            )
+        return result.text or ("没有找到记录。" if query.manual else "")
+
+    async def context(self, msg: Message, history: list, background: str) -> str:
+        opts = self.cfg.memory
+        peer = msg.peer
+        if (
+            not opts.enabled
+            or opts.recall_chars < 160
+            or not msg.history_before
+            or not self.enabled(peer)
+            or msg.archive_number
+            or msg.bare_mention
+            or msg.record_only
+            or not msg.text.strip()
+            or msg.body_kind == "other"
+        ):
+            return ""
+        # Cross-turn hints come from this same session. Never use quoted text,
+        # media or model output to choose an author or construct a search.
+        seen = "\n".join(
+            [background[-12000:], *(part[:1000] for pair in history[-16:] for part in pair)]
+        )
+        text = msg.text.strip()[:400]
+        query = Query(
+            peer,
+            msg.history_before,
+            msg.mentioned_users,
+            msg.ref,
+            frozenset(self.cfg.access.ignored_users),
+            text,
+            min(2000, opts.recall_chars),
+            history[-1][0] if history else "",
+            seen,
+        )
+        return await self.search(query, msg.log_id)

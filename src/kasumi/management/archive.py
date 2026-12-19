@@ -37,7 +37,9 @@ class Archive:
         self.opts, self.db, self.bot = opts, db, bot
         self.history, self.access = history or HistoryOptions(), access or Access()
         self.on_clear: Callable[[Peer, bool], None] | None = None
+        self.revision = 0
         self.portraits = Portraits(db, self.history, self.access, bot)
+        self.portraits.on_remove = self._hide_from_recall
         self.media: OrderedDict[int, tuple[float, Message]] = OrderedDict()
         # Only alternative download addresses for already supplied image attachments.
         # These entries never grant history search, /a read, or access by filename.
@@ -55,7 +57,7 @@ class Archive:
             CREATE INDEX IF NOT EXISTS archive_author ON qq_history(bot,peer,n);
             CREATE TABLE IF NOT EXISTS qq_history_meta(
                 n INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE,
-                kind TEXT NOT NULL
+                kind TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS qq_history_refs(
                 n INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE,
@@ -63,7 +65,10 @@ class Archive:
             );
             CREATE INDEX IF NOT EXISTS archive_mid ON qq_history_refs(mid) WHERE mid IS NOT NULL;
             CREATE INDEX IF NOT EXISTS archive_idx ON qq_history_refs(idx) WHERE idx IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS archive_parent ON qq_history_refs(parent) WHERE parent IS NOT NULL;
         """)
+        if "hidden" not in {row[1] for row in db.execute("PRAGMA table_info(qq_history_meta)")}:
+            db.execute("ALTER TABLE qq_history_meta ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
         try:
             db.executescript("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS qq_fts USING fts5(body,tokenize="trigram");
@@ -322,7 +327,21 @@ class Archive:
             self._expire_media()
         return result.lastrowid
 
+    def _hide_from_recall(self, peer: Peer, number: int | None):
+        # Explicit history searches remain available. Do not automatically
+        # reintroduce a removed preference or a cleared speaker's old messages.
+        self.revision += 1
+        if number is not None:
+            self.db.execute("UPDATE qq_history_meta SET hidden=1 WHERE n=?", (number,))
+        else:
+            self.db.execute(
+                "UPDATE qq_history_meta SET hidden=1 WHERE n IN "
+                "(SELECT n FROM qq_history WHERE bot=? AND peer=? AND sender=?)",
+                (self.bot, peer.key, peer.user),
+            )
+
     def clear(self, peer: Peer, *, whole: bool = False):
+        self.revision += 1
         with self.db:
             self.portraits.clear(peer, whole=whole)
             if whole:

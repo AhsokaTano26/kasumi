@@ -134,6 +134,7 @@ def merge(first: Message, last: Message) -> Message:
     return replace(
         last,
         history_before=first.history_before or last.history_before,
+        mentioned_users=tuple(dict.fromkeys(first.mentioned_users + last.mentioned_users)),
         text="\n".join(filter(None, (first.text, last.text))),
         quote="\n".join(filter(None, (first.quote, last.quote))),
         ref=last.ref or first.ref,
