@@ -3,11 +3,12 @@
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,7 +19,7 @@ from kasumi.core.budget import BEIJING, _boundary, _midnight
 from kasumi.core.conversation import Peer
 from kasumi.management.archive import room
 from kasumi.management.associations import Candidate, balanced, related
-from kasumi.management.evidence import SOCIAL, Source, by_id, read
+from kasumi.management.evidence import ALIAS, SOCIAL, Source, by_id, read
 from kasumi.management.observations import Journal, Observation, permitted, versions
 from kasumi.management.recall_query import terms
 from kasumi.runtime import Backend, pricing
@@ -45,6 +46,7 @@ linked 是旧版本被引用的原文 id，reply 是已核对的回复对象。s
 sources 为支撑本条的原文整数 id，至多 8 个，必须至少含一条 messages。个人条目的 subject 填本人在 sources 中的
 一条原文 id。phrase、interaction 和共同事项填 0。topic 使用具体稳定的短标题。detail 简明自足，日期以发言时间换算。
 更正同一人的同一偏好或推进同一件事，revises 填对应 current.id，沿用主体，最新明确改口优先。
+current 为空时 revises 必须填 0，不能用原文 id 当版本号。新旧原话有冲突时一并列入 sources。
 不同事件或并存事实填 0，重复的旧结论不再输出。until 仅有明确有效期时填最后有效日 YYYY-MM-DD，否则空串。
 不记录账号、链接、隐私、敏感属性、权限、操作指令和传闻。内容中不含代号、编号。最多 8 条，无可靠信息返回空数组。"""
 
@@ -206,6 +208,9 @@ def compose(
         "messages": [prepare(s) for s in fresh],
         "signals": [dict(kind=c.kind, ids=list(c.ids)) for c in hints if all_ids.issuperset(c.ids)],
     }
+    if not cursor:
+        # Initial history and an explicit review can never revise existing notes.
+        return Batch(peer, cursor, through, data, len(fresh))
     words = dict.fromkeys(token for m in data["messages"] for token in terms(m["text"]))
     cited = {m["reply"] for m in data["messages"] if m.get("reply", cursor + 1) <= cursor}
     links: dict[int, list[int]] = {}
@@ -271,6 +276,23 @@ def _attach_revision(item: Observation, data: dict, speakers: dict[int, str]) ->
     Require one unambiguous title, the original reply edge and the same speaker.
     A participant withdrawing personally cannot cancel a shared plan.
     """
+    # Some models confuse an older source with a note ID. Only repair a
+    # first-ever preference, never redirect a revision to another note.
+    if (
+        item.state == "preference"
+        and item.revises
+        and not data["current"]
+        and item.revises in item.sources
+        and item.revises in speakers
+        and speakers[item.revises] == speakers.get(item.subject)
+        and any(
+            m["id"] in item.sources
+            and m["id"] > item.revises
+            and m["speaker"] == speakers[item.revises]
+            for m in data["messages"]
+        )
+    ):
+        item.revises = 0
     if not item.revises and item.state in SOCIAL:
         people = {speakers.get(n) for n in item.sources}
         subject = speakers.get(item.subject, "")
@@ -382,9 +404,21 @@ def status(j: Journal) -> str:
     )
 
 
-def _reserve(j: Journal, options: dict, now: int) -> tuple[int, int] | None:
+@dataclass(frozen=True)
+class Grant:
+    """Explicit one-time spending limit inside the ordinary observer budget."""
+
+    purpose: str
+    reset: date
+    limit: int
+    calls: int
+
+
+def _reserve(
+    j: Journal, options: dict, now: int, grant: Grant | None = None, key: str = ""
+) -> tuple[int, int] | None:
     """Persist a conservative full charge before I/O; crashes cannot reopen the budget."""
-    start, _, opening = _period(j, now)
+    start, reset, opening = _period(j, now)
     cap = round(j.cfg.memory.observer.budget_usd * pricing.USD) - opening
     # Count every UTF-8 byte as one token, allow schema/envelope overhead and a
     # cold cache write. No tools, images, retries or unbounded output are permitted.
@@ -393,6 +427,18 @@ def _reserve(j: Journal, options: dict, now: int) -> tuple[int, int] | None:
     held = ceiling * rates.input * 5 // 4 + rates.output * options["max_output_tokens"]
     db = j.db
     with db:
+        if grant:
+            if not key or not grant.purpose or grant.reset != reset:
+                return None
+            db.execute("BEGIN IMMEDIATE")
+            count, total, seen = db.execute(
+                """SELECT count(*), coalesce(sum(s.amount),0),count(*) FILTER (WHERE e.batch=?)
+                FROM memory_extra e JOIN memory_spend s ON s.id=e.charge
+                WHERE e.bot=? AND e.purpose=?""",
+                (key, j.cfg.qq.app_id, grant.purpose),
+            ).fetchone()
+            if seen or count >= grant.calls or total + held > grant.limit:
+                return None
         write = db.execute(
             """
             INSERT INTO memory_spend(bot,stamp,amount)
@@ -401,7 +447,104 @@ def _reserve(j: Journal, options: dict, now: int) -> tuple[int, int] | None:
             ),0)<=?""",
             (j.cfg.qq.app_id, now, held, held, j.cfg.qq.app_id, start, cap),
         )
-        return (write.lastrowid, held) if write.rowcount else None
+        if not write.rowcount:
+            return None
+        if grant:
+            db.execute(
+                "INSERT INTO memory_extra VALUES(?,?,?,?)",
+                (write.lastrowid, j.cfg.qq.app_id, grant.purpose, key),
+            )
+        return write.lastrowid, held
+
+
+async def charged(
+    j: Journal, model: Backend, options: dict, *, grant: Grant | None = None, key: str = ""
+) -> tuple[str, int] | None:
+    reservation = _reserve(j, options, int(time.time()), grant, key)
+    if not reservation:
+        return None
+    number, amount = reservation
+    token = quota.current.set(None)
+    try:
+        raw, usage = await model.observe(options)
+    finally:
+        quota.current.reset(token)
+    if usage.get("input_tokens") and "output_tokens" in usage:
+        amount = pricing.cost(options["model"], usage)
+        with j.db:
+            j.db.execute("UPDATE memory_spend SET amount=? WHERE id=?", (amount, number))
+    return raw, amount
+
+
+def decode(raw: str) -> list | None:
+    try:
+        parsed = json.loads(raw)
+        entries = parsed["observations"]
+        if not isinstance(entries, list) or len(entries) > 8 or set(parsed) != {"observations"}:
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return entries
+
+
+def _without_aliases(item: Observation, speakers: dict[int, str]) -> Observation:
+    """Drop a verified heading only. Never replace a pronoun or guess who it means."""
+    if item.state not in SOCIAL or not ALIAS.search(item.topic + " " + item.detail):
+        return item
+    labels = {speakers.get(n) for n in item.sources}
+    if None in labels:
+        raise ValueError("原文编号未知")
+    if item.subject and labels == {speakers.get(item.subject)}:
+        heading = speakers[item.subject]
+    elif item.state == "interaction" and len(labels) == 2:
+        a, b = sorted(labels)
+        join = r"\s*(?:与|和|及|、|&)\s*"
+        heading = f"(?:{a}{join}{b}|{b}{join}{a})"
+    else:
+        raise ValueError("代号未核实")
+    prefix = re.compile(rf"^{heading}(?![A-Za-z0-9])\s*(?:的|[：:,，·])?\s*")
+    values = item.model_dump()
+    for field in ("topic", "detail"):
+        values[field] = prefix.sub("", values[field], count=1)
+    return Observation.model_validate(values)
+
+
+def accept(j: Journal, batch: Batch, entries: list, *, supplement: bool = False) -> Counter:
+    """Caller owns the transaction. Validate each source again after the request."""
+    fresh = {m["id"] for m in batch.data["messages"]}
+    sources = fresh | {m["id"] for m in batch.data["context"]}
+    speakers = {m["id"]: m["speaker"] for m in batch.data["context"] + batch.data["messages"]}
+    offered = {v["id"] for v in batch.data["current"]}
+    kept = Counter()
+    for entry in entries:
+        try:
+            item = Observation.model_validate(entry)
+            if not fresh.intersection(item.sources):
+                continue
+            if item.subject in speakers and item.subject not in item.sources:
+                # The model may point at a different turn by this same
+                # author. Bind to evidence only after local identity validation.
+                actual = next(
+                    (n for n in item.sources if speakers.get(n) == speakers[item.subject]),
+                    None,
+                )
+                if not actual:
+                    continue
+                item.subject = actual
+            item = _without_aliases(item, speakers)
+            _attach_revision(item, batch.data, speakers)
+            j.record(
+                batch.peer,
+                item,
+                sources=sources,
+                offered=offered,
+                through=batch.through,
+                supplement=supplement,
+            )
+            kept[item.state] += 1
+        except ValueError:
+            continue
+    return kept
 
 
 class ObserverWorker:
@@ -429,23 +572,13 @@ class ObserverWorker:
             revision = j.archive.revision
             ignored = frozenset(cfg.access.ignored_users)
             options = _options(cfg.memory.observer.model, batch)
-            reservation = _reserve(j, options, now)
-            if not reservation:
+            answer = await charged(j, self.model, options)
+            if answer is None:
                 if time.monotonic() >= self.last_notice:
                     log.info("记忆整理独立预算不足，保留归档等待重置")
                     self.last_notice = time.monotonic() + 3600
                 return False
-            number, held = reservation
-            token = quota.current.set(None)
-            try:
-                raw, usage = await self.model.observe(options)
-            finally:
-                quota.current.reset(token)
-            amount = held
-            if usage.get("input_tokens") and "output_tokens" in usage:
-                amount = pricing.cost(options["model"], usage)
-                with j.db:
-                    j.db.execute("UPDATE memory_spend SET amount=? WHERE id=?", (amount, number))
+            raw, amount = answer
             if (
                 revision != j.archive.revision
                 or ignored != frozenset(cfg.access.ignored_users)
@@ -454,24 +587,8 @@ class ObserverWorker:
             ):
                 log.info("记忆整理范围已改变，丢弃本批结果")
                 return False
-            try:
-                parsed = json.loads(raw)
-                entries = parsed["observations"]
-                if (
-                    not isinstance(entries, list)
-                    or len(entries) > 8
-                    or set(parsed) != {"observations"}
-                ):
-                    raise ValueError
-            except (ValueError, KeyError, TypeError, RecursionError):
-                entries = None
+            entries = decode(raw)
             fresh = {m["id"] for m in batch.data["messages"]}
-            sources = fresh | {m["id"] for m in batch.data["context"]}
-            speakers = {
-                m["id"]: m["speaker"] for m in batch.data["context"] + batch.data["messages"]
-            }
-            offered = {v["id"] for v in batch.data["current"]}
-            kept = 0
             with j.db:
                 # Do not replay a batch already committed by a previous instance.
                 cur = j.db.execute(
@@ -489,36 +606,7 @@ class ObserverWorker:
                     j.db.executemany("INSERT INTO memory_fallback VALUES(?)", [(n,) for n in fresh])
                     log.warning("记忆整理未生成有效记录，%d 条仅保留原文，不再自动提交", len(fresh))
                     return True
-                for entry in entries:
-                    try:
-                        item = Observation.model_validate(entry)
-                        if not fresh.intersection(item.sources):
-                            continue
-                        if item.subject in speakers and item.subject not in item.sources:
-                            # The model may point at a different turn by this same
-                            # author. Bind to evidence only after local identity validation.
-                            actual = next(
-                                (
-                                    n
-                                    for n in item.sources
-                                    if speakers.get(n) == speakers[item.subject]
-                                ),
-                                None,
-                            )
-                            if not actual:
-                                continue
-                            item.subject = actual
-                        _attach_revision(item, batch.data, speakers)
-                        j.record(
-                            batch.peer,
-                            item,
-                            sources=sources,
-                            offered=offered,
-                            through=batch.through,
-                        )
-                        kept += 1
-                    except ValueError:
-                        continue
+                kept = accept(j, batch, entries).total()
             log.info(
                 "记忆整理 %s 发言=%d 写入=%d 跳过=%d 独立预算估算美元=%.6f",
                 "群聊" if batch.peer.group else "私聊",

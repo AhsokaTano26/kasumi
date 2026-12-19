@@ -17,9 +17,13 @@ PREFERENCE = re.compile(
     r"(?:不再|不太|不|只|改|更)?(?:喜欢|爱好|爱吃|爱喝|讨厌|偏好|习惯|倾向|喝|吃|选|用|玩|想要)|"
     r"(?:给我|我)(?:改喝|换成|改成)|(?:平时|一般|习惯|最爱|喜欢|更爱|讨厌|偏爱|不喜欢|叫我|称呼我)"
 )
+CHANGE = re.compile(
+    r"不再|不要再|别再|再也不|改[喝吃用叫成为]|换成|换掉|从今天|现在改|以后(?:只|不|请)|纠正"
+)
 ACTION = re.compile(
     r"我|每天|周末|经常|平时|又去|在学|最近|习惯|继续|练习|尝试|打卡|研究|坚持|这次"
 )
+EXPLAINS = re.compile(r"表示|意思|特指|我们说|代表|用来|代称|叫作|指的是|叫做|意思是")
 FILLER = COMMON | frozenset(
     "今天 昨天 明天 东西 一下 自己 好像 感觉 什么 大家 而且 然后 所以 你们 还是 怎么 朋友 其实 "
     "多少 可能 一直 这种 一个 不能 不会 不用 不是 现在 但是 有点 因为 发现 时候 应该 好像 可以 "
@@ -46,7 +50,8 @@ def _sayings(s: Source):
     if not 2 <= len(value) <= 42 or value in COMMON:
         return ()
     words = {value} if len(value) <= 18 else set()
-    words.update(value[i : i + 3] for i in range(len(value) - 2))
+    for size in (3, 4):
+        words.update(value[i : i + size] for i in range(len(value) - size + 1))
     return sorted(w for w in words if len(set(w)) >= 2 and not w.isdigit() and w not in COMMON)
 
 
@@ -81,7 +86,7 @@ def suggest(rows: list[Source], after: int, *, group: bool) -> list[Candidate]:
     words = {(s.user, w) for s in new for w in _topics(s)} if after else None
     phrases = {w for s in new for w in _sayings(s)} if group and after else None
     for s in rows:
-        if PREFERENCE.search(s.text) and not INDIRECT.search(s.text):
+        if (PREFERENCE.search(s.text) or CHANGE.search(s.text)) and not INDIRECT.search(s.text):
             add("preference", [s], 6 + int("我" in s.text) * 4)
         for w in _topics(s):
             if words is None or (s.user, w) in words:
@@ -98,6 +103,10 @@ def suggest(rows: list[Source], after: int, *, group: bool) -> list[Candidate]:
     for (_, term), items in interests.items():
         if len(items) < 2 or items[-1].n <= after:
             continue
+        # Keep corrections together, including a change on the very same day.
+        preferences = [s for s in items if PREFERENCE.search(s.text) or CHANGE.search(s.text)]
+        if len(preferences) >= 2 and CHANGE.search(preferences[-1].text):
+            add("preference", preferences[-3:], 14 + min(len(term), 6))
         choose = _sample(items)
         if len(choose) < 2 or len({normalized(x.text) for x in choose}) < 2:
             continue
@@ -111,8 +120,12 @@ def suggest(rows: list[Source], after: int, *, group: bool) -> list[Candidate]:
         if len(choose) < 2:
             continue
         exact = sum(normalized(s.text) == w for s in choose)
-        if exact or len(choose) >= 3 or len(w) > 3:
-            add("phrase", choose, 4 * exact + len(choose) + min(len(w), 6))
+        meaning = next((s for s in reversed(items) if EXPLAINS.search(s.text)), None)
+        if exact or len(choose) >= 3 or len(w) > 3 or meaning:
+            # Keep an explanation even if somebody echoed the phrase later the same day.
+            if meaning and meaning not in choose:
+                choose.append(meaning)
+            add("phrase", choose, 4 * exact + len(choose) + min(len(w), 6) + 3 * bool(meaning))
     for replies in exchanges.values():
         if len(replies) < 2 or replies[-1].n <= after:
             continue

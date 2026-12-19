@@ -1,6 +1,5 @@
 """Evidence, attribution, revisions and retrieval for long-running conversations."""
 
-
 import pytest
 from test_discussions import lookup
 from test_engine import GROUP

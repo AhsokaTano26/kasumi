@@ -129,8 +129,10 @@ def permitted(cfg: Settings, peer: Peer) -> bool:
 
 
 class Journal:
-    def __init__(self, cfg: Settings, archive: Archive):
-        self.cfg, self.archive, self.db = cfg, archive, archive.db
+    def __init__(self, cfg: Settings, archive: Archive | sqlite3.Connection):
+        self.cfg = cfg
+        self.archive = None if isinstance(archive, sqlite3.Connection) else archive
+        self.db = archive if isinstance(archive, sqlite3.Connection) else archive.db
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS memory_versions(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL,room TEXT NOT NULL,
@@ -159,6 +161,11 @@ class Journal:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT, stamp INTEGER NOT NULL,amount INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS memory_period ON memory_spend(bot,stamp);
+            CREATE TABLE IF NOT EXISTS memory_extra(
+                charge INTEGER PRIMARY KEY REFERENCES memory_spend(id) ON DELETE CASCADE,
+                bot TEXT NOT NULL, purpose TEXT NOT NULL, batch TEXT NOT NULL,
+                UNIQUE(bot,purpose,batch)
+            );
         """)
         # Erase the complete dependent series so deletion of a correction cannot
         # silently restore the outdated plan. Keep unrelated histories intact.
@@ -176,7 +183,14 @@ class Journal:
             """)
 
     def record(
-        self, peer: Peer, item: Observation, *, sources: set[int], offered: set[int], through: int
+        self,
+        peer: Peer,
+        item: Observation,
+        *,
+        sources: set[int],
+        offered: set[int],
+        through: int,
+        supplement: bool = False,
     ) -> int:
         """Validate provenance locally. The caller commits versions and cursor together."""
         refs = set(item.sources)
@@ -197,6 +211,20 @@ class Journal:
         author, other = participants(
             item.state, item.topic, item.detail, item.subject, records, bool(peer.group)
         )
+        if supplement:
+            if item.state not in SOCIAL or item.revises:
+                raise ValueError("补提取只新增缺失的长期信息")
+            if self.db.execute(
+                """SELECT 1 FROM memory_versions v LEFT JOIN memory_traits t ON t.note=v.id
+                 WHERE v.bot=? AND v.room=? AND v.author=? AND coalesce(t.partner,'')=?
+                 AND coalesce(t.kind,v.state) IN ('preference','pattern','interest','interaction','phrase')
+                 AND (lower(v.topic)=lower(?) OR EXISTS(
+                   SELECT 1 FROM memory_support s WHERE s.note=v.id AND s.n IN ("""
+                + ",".join("?" for _ in refs)
+                + "))) LIMIT 1",
+                (*scope, author, other, item.topic, *refs),
+            ).fetchone():
+                raise ValueError("此主题或依据已有记录")
         series = 0
         if item.revises:
             old = self.db.execute(

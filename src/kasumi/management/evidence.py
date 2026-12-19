@@ -28,6 +28,7 @@ PRIVATE_TIES = re.compile(
     re.I,
 )
 SOCIAL = frozenset({"preference", "interest", "phrase", "interaction", "pattern"})
+ALIAS = re.compile(r"(?<![A-Za-z0-9])P\d+(?![A-Za-z0-9])", re.I)
 COMMON = frozenset(
     "你好 谢谢 谢谢你 早上好 晚上好 晚安 收到 好的 是的 哈哈 确实 没有 不知道 我也是 没问题 可以 真的 这个 那个 为什么 怎么办 什么意思".split()
 )
@@ -112,7 +113,7 @@ def participants(
     author = refs[subject].user if subject else ""
     if state not in SOCIAL:
         return author, ""
-    if re.search(r"(?<!\w)P\d+\b|#\d+|(?:^|\s)@", topic + " " + detail):
+    if ALIAS.search(topic + " " + detail) or re.search(r"#\d+|(?:^|\s)@", topic + " " + detail):
         raise ValueError("记忆包含内部代号")
     people = {s.user for s in refs.values()}
     days = {s.day for s in refs.values()}

@@ -143,3 +143,38 @@ async def test_preference_correction_supersedes_prior_even_if_model_omits_revisi
         p = app.model.prompts[-1]
         assert "现在喝无糖拿铁" in p.context and "喜欢半糖拿铁" not in p.context
         assert "已取代" in await lookup(p.tools, "timeline 拿铁")
+
+
+async def test_first_note_may_correct_its_own_old_source_but_never_an_invented_version(tmp_path):
+    async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        prev = record(a, "我平时喝燕麦拿铁都点全糖", 14)
+        advance(a, prev)
+        now = record(a, "从今天起我喝燕麦拿铁都要无糖，之前的全糖口味换掉了", 35)
+
+        async def handler(req):
+            data = json.loads(json.loads(req.content)["input"])
+            assert not data["current"] and prev in {m["id"] for m in data["context"]}
+            return result(
+                item(
+                    "燕麦拿铁口味", "preference", "现在要无糖", prev, now, subject=now, revises=prev
+                ),
+                item("别的口味", "preference", "凭空改写", prev, now, subject=now, revises=946),
+            )
+
+        async with backend(handler) as rt:
+            assert await worker(admin, rt).step()
+        assert a.db.execute("select detail from memory_versions").fetchall() == [("现在要无糖",)]
+
+
+def test_phrase_context_keeps_the_original_explanation():
+    from kasumi.management.associations import suggest
+    from kasumi.management.evidence import Source
+
+    lines = [
+        Source(1, "c", 86400, "我们说蓝灯落幕，表示今天排练结束", 0),
+        Source(2, "d", 86400, "蓝灯落幕", 0),
+        Source(3, "a", 12 * 86400, "蓝灯落幕", 0),
+    ]
+    assert any(c.kind == "phrase" and 1 in c.ids for c in suggest(lines, 2, group=True))
