@@ -168,7 +168,7 @@ uv run --locked kasumi chat
 | 主题 | 从这里开始 |
 | --- | --- |
 | 日常聊天 | [会话与分支](docs/usage.md) · [后台任务](docs/usage.md#独立后台任务) · [智能气泡](docs/usage.md#智能气泡) · [QQ Markdown](docs/usage.md#qq-原生-markdown) |
-| 群聊与记忆 | [群上下文与引用](docs/usage.md#群聊上下文和引用) · [私聊笔记](docs/configuration.md#长期记忆) · [归档与画像](docs/configuration.md#长期归档与个人画像) · [按需查历史](docs/tools.md#可选的本地历史搜索) |
+| 群聊与记忆 | [群上下文与引用](docs/usage.md#群聊上下文和引用) · [私聊笔记](docs/configuration.md#长期记忆) · [归档与画像](docs/configuration.md#长期归档与个人画像) · [近况与事件变化](docs/configuration.md#后台记忆整理) · [按需查历史](docs/tools.md#可选的本地历史搜索) |
 | 模型与工具 | [配置模板](src/kasumi/templates/kasumi.toml) · [联网搜索](docs/configuration.md#按需联网) · [画图和改图](docs/configuration.md#按需画图和改图) · [图片和附件](docs/configuration.md#图片和附件) · [工具与群管理](docs/tools.md) |
 | 部署与排障 | [终端和后台运行](docs/operations.md) · [Docker Compose](docs/operations.md#docker-compose) · [macOS 服务](docs/operations.md#macos-用户服务) · [日志解读](docs/operations.md#日志与排障) |
 | 实现与对照 | [消息流程](docs/architecture.md) · [Agent Harness](docs/madoka-current.md) · [54 项功能对照](docs/implementation.md) · [QQ 官方接口范围](docs/qq-coverage.md) |

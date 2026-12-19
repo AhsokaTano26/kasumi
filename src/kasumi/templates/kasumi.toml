@@ -84,6 +84,18 @@ weekly_usd = 2.50    # 最近 7 天，逐笔恢复
 enabled = true
 recall_chars = 2000   # 笔记和已授权的历史摘录分别计数。历史摘录最多 2000 字，设为 0 关闭自动召回
 summary_chars = 1200  # 超出历史窗口的会话摘录，0 关闭
+state_chars = 600     # 在历史摘录的预算内优先放近况，0 不自动附加
+
+[memory.observer]
+# 仅在授权的长期归档中分批整理文字。会处理旧消息和未 @ 的发言，并调用付费 API。
+# 开启前须同时配置下方 history 检索权限和这里的明确范围。默认不发请求。
+groups = []           # 与 history.model_search_groups 取交集
+owner_private = false # 还需要 history.model_search_private 和主人身份
+model = "gpt-6-luna"
+budget_usd = 0.0      # 独立月预算，设为 0 停止新整理
+reset_day = 11        # 北京时间，短月使用最后一天
+batch_messages = 96   # 每次查看的最大消息数
+idle_seconds = 600    # 不足一批时，安静多久开始整理
 
 [history]
 record_all = false # 长期保存在访问范围内实际收到的 QQ 消息，包括全量推送中的普通群发言
