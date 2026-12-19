@@ -42,6 +42,50 @@ async def test_provider_supports_restricted_summary_requests():
         assert callable(getattr(rt, "observe", None)), "missing isolated memory request path"
 
 
+async def test_late_correction_uses_original_topic_after_many_newer_events(tmp_path):
+    from test_observations import save
+
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        n = capture(a, "老唱片修复等结果", seconds=10000000)
+        first = save(admin, MEMBER, item("老唱片修复", "open", "还在等材料", n))
+        for i in range(95):
+            mid = capture(a, f"近日活动{i}", seconds=100000)
+            save(admin, MEMBER, item(f"小组活动{i}", "event", "顺利完成", mid))
+        with a.db:
+            a.db.execute("INSERT INTO memory_progress VALUES('123','g:g1',?)", (mid,))
+        update = capture(a, "老唱片修复已经结束了，试听正常", seconds=10000)
+        bodies = []
+
+        async def handler(req):
+            body = json.loads(json.loads(req.content)["input"])
+            bodies.append(body)
+            return result(item("老唱片修复", "resolved", "已完工且试听正常", update, revises=first))
+
+        async with backend(handler) as rt:
+            assert await worker(admin, rt).step()
+        assert any(v["id"] == first for v in bodies[0]["current"])
+        await send("上次老唱片怎么样了", GROUP)
+        assert "已完工且试听正常" in app.model.prompts[-1].context
+        assert "还在等材料" not in app.model.prompts[-1].context
+
+
+async def test_model_cannot_claim_a_pattern_from_a_single_day(tmp_path):
+    async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        first = capture(a, "我这几天第一次骑车")
+        second = capture(a, "每天都要运动呀")
+
+        async def handler(req):
+            return result(item("骑车", "pattern", "经常骑车", first, second, subject=first))
+
+        async with backend(handler) as rt:
+            await worker(admin, rt).step()
+        assert not a.db.execute("SELECT 1 FROM memory_versions").fetchone()
+
+
 async def test_old_ambient_turns_processed_once_and_revisions_survive_restart(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="kasumi")
     requests = []

@@ -13,7 +13,7 @@ from kasumi.config import Settings
 from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
-from kasumi.management.recall_query import Plan, Query, terms
+from kasumi.management.recall_query import Plan, Query, UnknownAuthor, plan
 from kasumi.management.records import valid
 
 type State = Literal[
@@ -240,6 +240,8 @@ def versions(
     *,
     request: Plan | None = None,
     limit: int = 80,
+    cues: tuple[str, ...] = (),
+    actors: set[str] | None = None,
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
@@ -269,6 +271,23 @@ def versions(
     if not request:
         filters.append("NOT " + changes)
         args.append(before)
+    # Match topics and people before applying the row bound. A busy week of
+    # unrelated events must not displace a months-old decision or preference.
+    order = ""
+    if actors:
+        filters.append("(v.author='' OR v.author IN (" + ",".join("?" for _ in actors) + "))")
+        args.extend(sorted(actors))
+    if cues:
+        order = (
+            " + ".join(
+                f"CASE WHEN instr(lower(v.topic||' '||v.detail),?) THEN {min(len(k), 6)} ELSE 0 END"
+                for k in cues
+            )
+            + " DESC,"
+        )
+        args.extend(cues)
+    if actors:
+        order += "(v.author<>'') DESC,(v.state IN ('open','decided','proposed','disputed')) DESC,"
     rows = db.execute(
         """SELECT v.id,v.series,v.topic,v.state,v.detail,v.author,v.stamp,v.until_day,
         (SELECT h.label FROM memory_support s JOIN qq_history h ON s.n=h.n
@@ -277,7 +296,9 @@ def versions(
         + changes
         + " FROM memory_versions v WHERE "
         + " AND ".join(filters)
-        + " ORDER BY v.through_n DESC,v.id DESC LIMIT ?",
+        + " ORDER BY "
+        + order
+        + "v.through_n DESC,v.id DESC LIMIT ?",
         (before, *args, limit),
     )
     return [Version(*row) for row in rows]
@@ -290,22 +311,29 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
         return ""
     now = int(time.time())
     today = date.fromtimestamp(now).isoformat()
-    keys = terms(q.text)
-    actors = {q.peer.user, *q.mentioned}
+    keys = ()
+    actors = None
+    if not request:
+        try:
+            focus = plan(db, q)
+        except UnknownAuthor:
+            return ""
+        keys = focus.keys if focus else ()
+        actors = {focus.sender} if focus and focus.sender else {q.peer.user, *q.mentioned}
     choices = []
-    for v in versions(db, q.peer, q.before, q.ignored, request=request):
+    for v in versions(db, q.peer, q.before, q.ignored, request=request, cues=keys, actors=actors):
         if request:
             choices.append((v.id, v))
             continue
-        if v.until and v.until < today:
-            continue
         age = (now - v.stamp) // 86400
         score = sum(len(k) for k in keys if k in (v.topic + " " + v.detail).casefold())
-        if v.author and v.author not in actors:
+        if not score and v.until and v.until < today:
             continue
         # Old anecdotes require a cue. Keep ongoing items and self preferences
         # in view even when people continue with '那怎么办' or change vocabulary.
         if not score and not v.until:
+            if v.state == "event" and not v.author:
+                continue
             ttl = {"event": 1, "cancelled": 7, "resolved": 7, "pattern": 30, "preference": 365}.get(
                 v.state, 30
             )
@@ -331,6 +359,8 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
         if len(line) + 1 <= left:
             lines.append(line)
             left -= len(line) + 1
+            if not request and len(lines) >= 6:
+                break
     if not lines:
         return ""
     if request:

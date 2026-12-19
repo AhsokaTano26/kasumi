@@ -84,6 +84,16 @@ def _rooms(cfg: Settings) -> list[str]:
     return result
 
 
+def features(cfg:Settings)->str:
+    rooms=_rooms(cfg)
+    opts=cfg.memory.observer
+    if not rooms:
+        return "后台记忆整理 关"
+    groups=sum(r.startswith("g:") for r in rooms)
+    return (f"后台记忆整理 {opts.model} · 整理范围 {groups} 个群 · 主人私聊{'开' if len(rooms)>groups else '关'}"
+            f" · 独立预算每月 ${opts.budget_usd:g} · {opts.reset_day} 日重置")
+
+
 def _pending(j: Journal, target: str, now: int) -> Batch | None:
     cfg, db = j.cfg, j.db
     opts = cfg.memory.observer
@@ -170,12 +180,26 @@ def _pending(j: Journal, target: str, now: int) -> Batch | None:
         with db:
             db.execute("INSERT OR REPLACE INTO memory_progress VALUES(?,?,?)", (*scope, through))
         return None
-    notes = versions(db, peer, cursor + 1, frozenset(cfg.access.ignored_users))
-    words = {token for m in data["messages"] for token in terms(m["text"])}
+    words = dict.fromkeys(token for m in data["messages"] for token in terms(m["text"]))
+    # Search before bounding candidates. An update may refer to a project
+    # discussed months before the current batch.
+    notes = versions(
+        db,
+        peer,
+        cursor + 1,
+        frozenset(cfg.access.ignored_users),
+        cues=tuple(sorted(words, key=len, reverse=True)[:16]),
+        actors=set(aliases),
+    )
 
     def priority(note):
         related = sum(1 for token in terms(note.topic) if token in words)
-        return related, note.state in ("open", "proposed", "disputed"), note.stamp
+        return (
+            related,
+            note.state in ("open", "proposed", "disputed"),
+            bool(note.author),
+            note.stamp,
+        )
 
     for v in sorted(notes, key=priority, reverse=True):
         if v.author and v.author not in aliases:

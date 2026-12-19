@@ -184,3 +184,44 @@ async def test_expired_and_invented_sources_never_become_current(tmp_path):
         assert "已过期" in report and "周五要不要来" in report
         app.config.memory.enabled = False
         assert "周五要不要来" not in await lookup(p.tools, "timeline")
+
+
+async def test_long_term_topic_and_speaker_do_not_age_out_behind_busy_chatter(tmp_path):
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        n = capture(a, "前阵子测的数都对上了", seconds=86400 * 180)
+        save(admin, MEMBER, item("天文台观测", "resolved", "彗星轨道已经复核完成", n))
+        n = capture(a, "一直喝这一款", seconds=86400 * 172)
+        save(admin, MEMBER, item("手冲咖啡", "preference", "偏好浅烘柑橘调", n, subject=n))
+        for i in range(104):
+            src = capture(a, f"无关新消息{i}", GROUP, label="阿秋")
+            save(admin, GROUP, item(f"近况{i}", "event", f"热闹的聚会{i}", src))
+        await send("还记得以前天文台观测的结果吗", GROUP)
+        p = app.model.prompts[-1]
+        assert "彗星轨道" in p.context and "柑橘调" not in p.context
+        await send("@小夏 以前手冲咖啡喜欢哪种", GROUP)
+        p = app.model.prompts[-1]
+        assert "偏好浅烘柑橘调" in p.context and "彗星轨道" not in p.context
+        assert len(p.context) < 2120
+
+
+async def test_explicit_model_tools_and_group_restore_respect_hidden_and_ignored(tmp_path):
+    async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
+        send,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        a = admin.archive
+        n = capture(a, "我喜欢烤红薯。")
+        assert "已移除" in a.portraits.command(MEMBER, f"forget #{n}")
+        hidden = Peer("123", "avoid", "g1")
+        capture(a, "烤红薯还在锅里", hidden)
+        app.config.access.ignored_users.append("avoid")
+        await send("之前有什么好吃的", GROUP)
+        tools = app.model.prompts[-1].tools
+        assert "红薯" not in await lookup(tools, "红薯")
+        assert "红薯" not in await lookup(tools, f"show {n}")
+        assert all("红薯" not in msg.text for msg, _ in a.recent_group(GROUP, 0, 40))

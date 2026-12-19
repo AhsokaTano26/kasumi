@@ -186,7 +186,7 @@ class Archive:
         rows = self.db.execute(
             "SELECT peer,label,substr(body,1,400),stamp,kind FROM qq_history "
             "JOIN qq_history_meta USING(n) WHERE bot=? AND room=? AND stamp>=? "
-            "AND kind IN ('ambient','message','reply') ORDER BY stamp DESC,n DESC LIMIT ?",
+            "AND hidden=0 AND kind IN ('ambient','message','reply') ORDER BY stamp DESC,n DESC LIMIT ?",
             (self.bot, room(peer), since, limit),
         ).fetchall()
         result = []
@@ -509,6 +509,11 @@ class Archive:
             if before:
                 where += "AND n<? "
                 params = (*scope, before)
+            where += "AND NOT EXISTS (SELECT 1 FROM qq_history_meta m WHERE m.n=qq_history.n AND m.hidden=1) "
+            if self.access.ignored_users:
+                ignored = self.access.ignored_users
+                where += "AND peer NOT IN (" + ",".join("?" for _ in ignored) + ") "
+                params = (*params, *(Peer(peer.bot, user, peer.group).key for user in ignored))
         select = f"SELECT n,stamp,{label},body " + where
         if key == "clear":
             if read_only or arg != "clear confirm":

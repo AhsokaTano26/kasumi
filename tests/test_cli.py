@@ -76,6 +76,23 @@ def test_qq_and_terminal_have_separate_credential_requirements(tmp_path):
     assert session.returncode == 0 and "/a new" in session.stdout and "空闲" in session.stdout
 
 
+def test_offline_check_shows_effective_observer_scope_without_ids(tmp_path):
+    (tmp_path / "kasumi.toml").write_text(
+        '[history]\nrecord_all=true\nmodel_search_groups=["active-room","another-room"]\nmodel_search_private=true\n'
+        '[access]\nowners=["actual-owner"]\n'
+        '[memory.observer]\ngroups=["active-room","unused-room"]\nowner_private=true\nbudget_usd=1.0\nreset_day=11\n'
+    )
+    env = {"QQ_BOT_ID": "123", "QQ_BOT_SECRET": "not-real", "OPENAI_API_KEY": "not-real"}
+    result = cli(tmp_path, "--check", env=env)
+    assert result.returncode == 0
+    assert "后台记忆整理 gpt-6-luna" in result.stdout and "每月 $1" in result.stdout
+    assert "整理范围 1 个群" in result.stdout and "主人私聊开" in result.stdout
+    assert not any(word in result.stdout for word in ("active-room", "unused-room", "actual-owner"))
+    assert not (tmp_path / ".kasumi" / "state" / "kasumi.sqlite3").exists()
+    env["OPENAI_BASE_URL"] = "https://api.example.org/v1"
+    assert "后台记忆整理 关" in cli(tmp_path, "--check", env=env).stdout
+
+
 def test_offline_check_displays_custom_dns_without_contacting_it(tmp_path):
     env = {"OPENAI_API_KEY": "test-only", "KASUMI_DNS_SERVER": "192.0.2.1"}
     result = cli(tmp_path, "--check", "chat", env=env)
