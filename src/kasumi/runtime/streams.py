@@ -68,11 +68,15 @@ class Exchange:
         self.metrics = ModelLog(kind, request.model, request.log_id)
         self.streaming = cfg.stream and not route
         self.retries = 0 if route else cfg.retry_transient
+        self.setup_retries = 0 if route else cfg.setup_retries
         self.resumes = 0 if route else cfg.resume_attempts
         self.idle = cfg.stream_idle_by_model.get(request.model, cfg.stream_idle_seconds)
         self.total = cfg.vision_timeout if request.images else cfg.timeout_seconds
         if route:
             self.total = cfg.router_timeout_seconds
+        self.timeout = httpx.Timeout(
+            self.total, connect=min(cfg.connect_timeout_seconds, self.total)
+        )
         self.tool_idle = cfg.stream_tool_idle_seconds
         self.attempt = 0
         self.progress = request.progress
@@ -103,17 +107,20 @@ class Exchange:
 
     async def _run(self, resource, options):
         self.started = False
-        # Override the shared SDK client's read timeout for this request only.
-        # The outer deadline still covers all rounds, including local tools.
-        options["timeout"] = self.total
-        for attempt in range(self.retries + 1):
+        # TCP and TLS each get a short timeout. The outer deadline still
+        # covers every attempt, model response and tool invocation together.
+        options["timeout"] = self.timeout
+        for attempt in range(max(self.retries, self.setup_retries) + 1):
             if self.large_images:
                 # A previous SDK exchange may retain a full serialized request in
                 # a response cycle. Reclaim young cycles before building another.
                 gc.collect(0)
             self.metrics.phase = "等待模型响应"
+            self.metrics.network = ""
+            self.metrics.request_sent = False
             if attempt:
                 self.metrics.retries += 1
+                self.show("生成回答")
             try:
                 if not self.streaming:
                     return await resource.create(**options)
@@ -126,11 +133,18 @@ class Exchange:
                 openai.InternalServerError,
                 openai.RateLimitError,
             ) as error:
-                if self.started or attempt >= self.retries:
+                if self.started:
                     raise
-                if isinstance(error, openai.APIConnectionError) and not isinstance(
-                    error.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)
-                ):
+                if isinstance(error, openai.APIConnectionError):
+                    if (
+                        attempt >= self.setup_retries
+                        or self.metrics.request_sent
+                        or not isinstance(
+                            error.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)
+                        )
+                    ):
+                        raise
+                elif attempt >= self.retries:
                     raise
                 delay = 0.4 * 2**attempt
                 if isinstance(error, openai.RateLimitError):
@@ -144,16 +158,20 @@ class Exchange:
                         ):
                             raise
                         delay = max(delay, float(seconds))
-                self.show("等待模型服务恢复")
-                self.metrics.phase = "等待重试"
-                self.metrics.network = ""
+                deadline = self.metrics.deadline.when() if self.metrics.deadline else None
+                if deadline is not None and asyncio.get_running_loop().time() + delay >= deadline:
+                    raise
                 log.info(
-                    "模型重试 %s %s 计划第%d次 等待=%.1fs",
+                    "模型重试 %s %s 网络阶段=%s 计划第%d次 等待=%.1fs",
                     self.metrics.log_id,
                     failure_detail(error),
+                    self.metrics.network or "未知",
                     attempt + 1,
                     delay,
                 )
+                self.show("等待模型服务恢复")
+                self.metrics.phase = "等待重试"
+                self.metrics.network = ""
                 await asyncio.sleep(delay)
 
     def idle_budget(self, attempt: int, *, tool: bool = False) -> float:
@@ -194,7 +212,7 @@ class Exchange:
                                 cursor.id,
                                 stream=True,
                                 starting_after=cursor.sequence,
-                                timeout=self.total,
+                                timeout=self.timeout,
                             )
                         else:
                             stream = await resource.create(

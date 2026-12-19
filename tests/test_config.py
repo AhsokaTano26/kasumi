@@ -41,6 +41,31 @@ def test_image_understanding_honors_an_explicit_global_deadline(tmp_path):
         config.load(env={})
 
 
+def test_connection_defaults_and_explicit_retry_policy(tmp_path):
+    path = tmp_path / "kasumi.toml"
+    defaults = config.load(env={}).openai
+    assert defaults.connect_timeout_seconds == 8 and defaults.setup_retries == 1
+    assert defaults.retry_transient == 0
+    config.initialize(tmp_path)
+    assert config.load(env={}).openai.setup_retries == 1
+    for count in (0, 1, 2):
+        path.write_text(f"[openai]\nretry_transient={count}")
+        assert config.load(env={}).openai.setup_retries == count
+    path.write_text("[openai]\nretry_transient=2\nconnect_retries=0\nconnect_timeout_seconds=4")
+    opts = config.load(env={}).openai
+    assert (
+        opts.setup_retries == 0 and opts.retry_transient == 2 and opts.connect_timeout_seconds == 4
+    )
+    for setting in (
+        "connect_timeout_seconds=0",
+        "connect_timeout_seconds=301",
+        "connect_retries=3",
+    ):
+        path.write_text(f"[openai]\n{setting}")
+        with pytest.raises(config.ConfigError):
+            config.load(env={})
+
+
 def test_model_history_can_be_enabled_without_enabling_management(tmp_path):
     path = tmp_path / "kasumi.toml"
     path.write_text('[history]\nmodel_search_groups=["room"]')

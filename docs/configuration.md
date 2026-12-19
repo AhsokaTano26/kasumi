@@ -222,11 +222,13 @@ Kasumi 将固定的人设和回复规则放在输入开头，按[官方提示缓
 
 ## 模型接口和流式回复
 
+- 模型请求的 TCP 建连和 TLS 握手各自最多等待 `[openai].connect_timeout_seconds` 秒，默认 8 秒。请求发出前遇到连接错误或连接超时，默认等 0.4 秒再连一次。重连、模型生成和工具调用共用同一个整轮时限。等待响应头、读写超时、流式中断或整轮到期都不会触发重新提交。
+- `connect_retries` 可设为 0、1 或 2，0 表示关闭建连重试。若已有显式的 `retry_transient` 设置且未指定 `connect_retries`，建连重试沿用原设置。消息分类不重试，画图请求仍按独立时限执行。可用 `uv run --locked kasumi --check` 查看实际生效的值。
 - 带图片的模型请求默认最多等 120 秒。若已显式设置 `[openai].timeout_seconds`，看图会沿用这个上限。用 `vision_timeout_seconds = 120` 可单独指定看图时限，最长 300 秒。它覆盖整轮生成和 HTTP 等待，不改变图片下载、画图或流式空闲的时限。达到整轮上限后不会自动重发请求。
 - `[openai].stream = true` 启用[流式读取](https://developers.openai.com/api/docs/guides/streaming-responses)。默认只向聊天发送完整回答和阶段提示。`stream_idle_seconds` 默认 30 秒，可用 `stream_tool_idle_seconds` 单独设置托管网页检索和工具参数生成期间的空闲上限。`timeout_seconds` 默认 60 秒，覆盖整个模型请求、续读和工具轮次。
 - 对等待较久的模型，可按准确名称设置 `stream_idle_by_model = { "gpt-5.4" = 50 }`。第一次、第二次续读分别允许初始空闲时长的 2 倍、4 倍。显式设置的工具空闲上限保持不变。整轮超时始终优先。
 - 打开 `[qq].stream_private = true` 后，支持[流式单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_stream_messages.post.html)的应用可以在模型回答完成前显示首个气泡，`content_type` 随 `[qq].markdown` 选择 `markdown` 或 `text`。短答、群聊、含媒体的输入、自动引用、带工具或联网搜索的请求仍走普通回复。首次发送前遇到可能改变显示结果的控制标记会等待完整正文。首片明确拒绝 Markdown，或流式接口返回没有业务错误码的 HTTP 403、404 时，退回一次普通文本回复。已有分片送达或送达情况不明时不重发，取消或断流时会尝试结束该条消息。未完成的内容不写入对话历史，后续气泡沿用普通发送额度。
-- `retry_transient` 默认 0，可设 1 或 2，仅在连接建立失败、早期 HTTP 5xx 或明确的临时限流时重试当前请求。已收到流式内容、额度耗尽或已执行的工具不会触发整轮重跑。
+- `retry_transient` 默认 0，可设 1 或 2，允许在早期 HTTP 5xx 或明确的临时限流时重试当前请求。两类重试共用尝试次数，不叠加。已收到流式内容、额度耗尽或已执行的工具不会触发整轮重跑。
 - `resume_attempts` 默认 0。若模型和服务支持 [Responses 后台模式](https://developers.openai.com/api/docs/guides/background)，可在 `protocol = "responses"` 且 `stream = true` 时设为 1 或 2。断流后只按本轮响应 ID 和事件序号续读，收到取消指令或达到总超时时尝试停止后台响应。进程退出后不保留续读位置。Chat Completions 不支持此选项。
 
 - 默认用 [Responses API](https://developers.openai.com/api/docs/quickstart) 和 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。可通过 `OPENAI_MODEL`、`OPENAI_BASE_URL`、`OPENAI_PROTOCOL` 覆盖，根地址通常以 `/v1` 结尾。仅支持 Chat Completions 的服务改用 `chat_completions`。不会自动跨接口重试。

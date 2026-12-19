@@ -73,6 +73,7 @@ class ModelLog:
         self.retries = self.resumes = 0
         self.phase = "准备请求"
         self.network = ""
+        self.request_sent = False
         self.deadline: asyncio.Timeout | None = None
         self.idle: asyncio.Timeout | None = None
         self.timeout_seconds = self.idle_seconds = 0.0
@@ -86,6 +87,10 @@ class ModelLog:
         _, _, name = event.partition(".")
         if name.endswith(".started") and (stage := _NETWORK.get(name.removesuffix(".started"))):
             self.network = stage
+            # A redirect or another transport operation can start a new TCP
+            # connection after the POST. Do not lose the fact we began sending.
+            if name.startswith(("send_request_", "receive_response_")):
+                self.request_sent = True
 
     def budget(self, seconds: float, *, idle: bool = False) -> asyncio.Timeout:
         # Elapsed time alone cannot identify which of two nested timers fired.

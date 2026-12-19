@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 import pytest
 from test_quota import OWNER, QUESTION, book, completion, running, settings
 
@@ -233,6 +234,26 @@ def test_full_period_cap_and_no_carryover_past_reset(ledger, clock):
         account(ledger, "another").reserve(Estimate(1))
     clock.now += 86400
     assert pool(ledger, clock).available == 18 * USD // 31
+
+
+async def test_connection_retry_reserves_and_settles_both_ledgers_only_once(cfg, clock):
+    attempts = []
+
+    def handler(req):
+        attempts.append(req)
+        if len(attempts) == 1:
+            raise httpx.ConnectTimeout("offline", request=req)
+        return completion(1000, 100)
+
+    async with running(cfg, handler) as (app, channel):
+        app.submit(QUESTION)
+        await app.drain()
+        assert len(attempts) == 2 and channel.answer(QUESTION.id) == ["收到"]
+        assert pool(app.quotas, clock).spent == 12_000_000
+        for table in ("quota_usage", "quota_pool"):
+            assert app.store.db.execute(f"SELECT amount,pending FROM {table}").fetchall() == [
+                (12_000_000, 0)
+            ]
 
 
 async def test_pooled_engine_uses_mocked_sdk_across_users_groups_and_pm(cfg, clock, caplog):

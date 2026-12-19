@@ -279,6 +279,114 @@ async def test_image_can_complete_after_text_deadline():
         assert await model.generate(request(images=("image",))) == "你好"
 
 
+@pytest.mark.parametrize(
+    "stage,error",
+    [("connect_tcp", httpx.ConnectTimeout), ("start_tls", httpx.ConnectError)],
+)
+async def test_setup_failure_reconnects_once_inside_one_generation(stage, error, caplog):
+    caplog.set_level(logging.INFO, logger="kasumi")
+    attempts = []
+
+    async def provider(req):
+        attempts.append(req.extensions["timeout"])
+        if len(attempts) == 1:
+            await req.extensions["trace"](f"connection.{stage}.started", {"host": "private-host"})
+            raise error("private-failure", request=req)
+        return httpx.Response(200, json=response())
+
+    cfg = OpenAI(api_key="private-key", timeout_seconds=90, vision_timeout_seconds=120)
+    stages = []
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        assert await model.generate(request(log_id="#9598", progress=stages.append)) == "你好"
+    assert stages == ["等待模型服务恢复", "生成回答"]
+    assert [(a["connect"], a["read"]) for a in attempts] == [(8, 90), (8, 90)]
+    [line] = reports(caplog)
+    assert "重试=1" in line and "轮次=1" in line and "生成完成" in line
+    assert "模型重试 #9598" in caplog.text and "网络阶段=" in caplog.text
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [True, False])
+async def test_retry_only_during_setup_never_after_sending_request(stream):
+    sent = []
+
+    async def provider(req):
+        sent.append(req)
+        trace = req.extensions["trace"]
+        await trace("http11.send_request_headers.started", {})
+        # A redirect can open another connection after the original POST was sent.
+        await trace("connection.connect_tcp.started", {})
+        raise httpx.ConnectTimeout("private-host", request=req)
+
+    cfg = OpenAI(api_key="private-key", stream=stream, retry_transient=2)
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        with pytest.raises(ModelError, match="超时"):
+            await model.generate(request())
+    assert len(sent) == 1
+
+
+async def test_headers_stall_is_not_replayed_or_reported_as_a_connect_error(caplog):
+    attempts = []
+
+    async def provider(req):
+        attempts.append(req.extensions["timeout"])
+        await req.extensions["trace"]("http11.receive_response_headers.started", {})
+        await asyncio.Event().wait()
+
+    cfg = OpenAI(api_key="private-key", timeout_seconds=0.1, connect_timeout_seconds=0.02)
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        with pytest.raises(ModelError, match="等待模型回复超时") as exc:
+            await model.generate(request(log_id="#9129"))
+    assert "未自动重发" in str(exc.value)
+    assert [(a["connect"], a["read"]) for a in attempts] == [(0.02, 0.1)]
+    [line] = reports(caplog)
+    assert "网络阶段=等待响应头" in line and "重试=0" in line
+    assert "原因=整轮超时" in line and "private-" not in caplog.text
+
+
+async def test_repeated_connect_timeout_stops_after_one_retry(caplog):
+    attempts = []
+
+    async def provider(req):
+        attempts.append(req.extensions["timeout"])
+        await req.extensions["trace"]("connection.connect_tcp.started", {})
+        raise httpx.ConnectTimeout("private-host", request=req)
+
+    cfg = OpenAI(api_key="private-key", connect_timeout_seconds=3, vision_timeout_seconds=120)
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        with pytest.raises(ModelError, match="连接模型服务超时"):
+            await model.generate(request(images=("private-image",)))
+    assert [(a["connect"], a["read"]) for a in attempts] == [(3, 120), (3, 120)]
+    [line] = reports(caplog)
+    assert "重试=1" in line and "网络阶段=建立连接" in line and "private-" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error,options",
+    [
+        (httpx.ConnectTimeout, {"retry_transient": 0}),
+        (httpx.ConnectError, {"connect_retries": 0, "retry_transient": 2}),
+        (httpx.ConnectTimeout, {"timeout_seconds": 0.25}),
+        (httpx.ReadTimeout, {"retry_transient": 2}),
+        (httpx.WriteTimeout, {"retry_transient": 2}),
+        (httpx.PoolTimeout, {"retry_transient": 2}),
+    ],
+)
+async def test_reconnect_requires_budget_permission_and_an_unambiguous_error(error, options):
+    attempts = []
+
+    def provider(req):
+        attempts.append(req.extensions["timeout"])
+        raise error("offline", request=req)
+
+    cfg = OpenAI(api_key="test", **options)
+    async with Runtime(cfg, transport=httpx.MockTransport(provider)) as model:
+        with pytest.raises(ModelError):
+            await model.generate(request())
+    assert len(attempts) == 1
+    assert attempts[0]["connect"] == min(8, cfg.timeout_seconds)
+
+
 async def test_success_after_retry_reports_safe_reason_and_one_logical_round(caplog):
     caplog.set_level(logging.INFO, logger="kasumi")
     replies = iter(

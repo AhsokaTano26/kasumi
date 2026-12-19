@@ -66,6 +66,7 @@ for name in ("kasumi.example", "openai", "httpx", "websockets", "asyncio"):
     )
     assert f"日志等级 {expected}" in p.stdout
     assert "整轮超时 60s" in p.stdout and "临时重试 0" in p.stdout
+    assert "建连上限 8s" in p.stdout and "建连重试 1 次" in p.stdout
     assert "probe-" not in p.stdout and "private-" not in p.stderr + p.stdout
     for priority in ("DEBUG", "INFO", "WARNING"):
         assert (f"probe-kasumi.example-{priority}" in p.stderr) == (

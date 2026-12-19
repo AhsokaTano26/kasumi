@@ -483,7 +483,17 @@ class Runtime(AbstractAsyncContextManager):
             raise ModelError("模型服务鉴权失败，请联系管理员核对密钥和模型权限。") from None
         except openai.RateLimitError:
             raise ModelError("模型服务限流或额度不足，请稍后再试。") from None
-        except (TimeoutError, openai.APITimeoutError):
+        except (TimeoutError, openai.APITimeoutError) as error:
+            metrics = exchange.metrics
+            if metrics.phase == "执行本地工具":
+                raise ModelError("这次调用工具超时了，请稍后再试。") from None
+            if not metrics.request_sent and (
+                metrics.network in {"建立连接", "TLS握手"}
+                or isinstance(error.__cause__, httpx.ConnectTimeout)
+            ):
+                raise ModelError("连接模型服务超时，请稍后再试。") from None
+            if metrics.network == "等待响应头":
+                raise ModelError("等待模型回复超时，请求已发出，未自动重发。") from None
             raise ModelError("等待模型回复超时，请稍后再试。") from None
         except (openai.BadRequestError, openai.NotFoundError) as error:
             if error.code == "context_length_exceeded":

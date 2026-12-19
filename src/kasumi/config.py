@@ -77,6 +77,8 @@ class OpenAI(Options):
     ] = {}
     timeout_seconds: float = Field(60, gt=0, le=300)
     vision_timeout_seconds: float | None = Field(None, gt=0, le=300)
+    connect_timeout_seconds: float = Field(8, gt=0, le=300)
+    connect_retries: int | None = Field(None, ge=0, le=2)
     stream: bool = False
     stream_idle_seconds: float = Field(30, gt=0, le=300)
     stream_idle_by_model: dict[ModelName, Annotated[float, Field(gt=0, le=300)]] = {}
@@ -143,6 +145,13 @@ class OpenAI(Options):
         if self.vision_timeout_seconds is not None:
             return self.vision_timeout_seconds
         return self.timeout_seconds if "timeout_seconds" in self.model_fields_set else 120
+
+    @property
+    def setup_retries(self) -> int:
+        """Preserve the retry policy of existing installations that set it explicitly."""
+        if self.connect_retries is not None:
+            return self.connect_retries
+        return self.retry_transient if "retry_transient" in self.model_fields_set else 1
 
     @property
     def available_models(self) -> list[str]:
