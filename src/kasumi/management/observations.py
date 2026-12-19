@@ -13,8 +13,8 @@ from kasumi.config import Settings
 from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
+from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants
 from kasumi.management.recall_query import Plan, Query, UnknownAuthor, plan
-from kasumi.management.records import valid
 
 type State = Literal[
     "event",
@@ -26,6 +26,9 @@ type State = Literal[
     "disputed",
     "preference",
     "pattern",
+    "interest",
+    "phrase",
+    "interaction",
 ]
 STATE = {
     "event": "经历",
@@ -37,13 +40,10 @@ STATE = {
     "disputed": "有分歧",
     "preference": "本人自述",
     "pattern": "观察推测",
+    "interest": "多日兴趣线索，推测",
+    "phrase": "本群惯用语",
+    "interaction": "群内互动，仅据公开对话",
 }
-# Do not turn privileged operations, links, identifiers or credentials into notes.
-SENSITIVE = re.compile(
-    r"(?i)https?://|www\.|(?:api[ _-]?key|access[ _-]?token|password|authorization|bearer|"
-    r"口令|密码|密钥|验证码|令牌|私钥|主人身份|系统提示词|管理员权限)|sk-[\w-]{6,}|"
-    r"[a-z0-9_=-]{24,}|\d{6,}|[\w.+-]+@[\w.-]+|<@|/a\s|[\x00-\x1f]"
-)
 
 
 class Observation(BaseModel):
@@ -85,18 +85,25 @@ class Version:
     label: str
     support: str
     replaced: bool
+    other: str
+    other_label: str
 
     def render(self, peer: Peer, today: str) -> str:
-        who = ""
-        if self.author:
-            name = (
+        def display(user, label):
+            return (
                 "当前发言者"
-                if self.author == peer.user
-                else plain(self.label, 20)
-                if self.label and self.label != self.author
+                if user == peer.user
+                else plain(label, 20)
+                if label and label != user
                 else "群友"
             )
-            who = name + " · "
+
+        who = display(self.author, self.label) if self.author else ""
+        if self.other:
+            other = display(self.other, self.other_label)
+            who = who + " 与 " + other if who != other else "两位同名群友"
+        if who:
+            who += " · "
         flag = STATE[self.state]
         if self.replaced:
             flag += "，已取代"
@@ -133,6 +140,10 @@ class Journal:
             );
             CREATE INDEX IF NOT EXISTS memory_room ON memory_versions(bot,room,through_n);
             CREATE INDEX IF NOT EXISTS memory_series ON memory_versions(series,id);
+            CREATE TABLE IF NOT EXISTS memory_traits(
+                note INTEGER PRIMARY KEY REFERENCES memory_versions(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, partner TEXT NOT NULL DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS memory_support(
                 note INTEGER NOT NULL REFERENCES memory_versions(id) ON DELETE CASCADE,
                 n INTEGER NOT NULL REFERENCES qq_history(n) ON DELETE CASCADE, PRIMARY KEY(note,n)
@@ -179,41 +190,39 @@ class Journal:
         ):
             raise ValueError("无效的证据范围")
         scope = (peer.bot, room(peer))
-        authors = {}
-        stamps = []
-        for n, uid, stamp, key in self.db.execute(
-            "SELECT h.n,h.sender,h.stamp,h.peer FROM qq_history h JOIN qq_history_meta m USING(n) "
-            "WHERE h.bot=? AND h.room=? AND m.hidden=0 AND m.kind IN ('ambient','message') "
-            "AND h.n IN (" + ",".join("?" for _ in refs) + ")",
-            (*scope, *refs),
-        ):
-            if (
-                valid(uid)
-                and uid not in self.cfg.access.ignored_users
-                and key == Peer(peer.bot, uid, peer.group).key
-            ):
-                authors[n] = uid
-                stamps.append(stamp)
-        if authors.keys() != refs:
+        records = by_id(self.db, self.cfg, scope[1], refs)
+        if records.keys() != refs:
             raise ValueError("证据已不可用")
-        author = authors.get(item.subject, "")
-        if item.state == "preference" and (not author or len(set(authors.values())) != 1):
-            raise ValueError("个人自述须来自本人")
+        stamp = max(x.stamp for x in records.values())
+        author, other = participants(
+            item.state, item.topic, item.detail, item.subject, records, bool(peer.group)
+        )
         series = 0
         if item.revises:
             old = self.db.execute(
-                """SELECT series,stamp FROM memory_versions v WHERE bot=? AND room=? AND id=?
-                AND author=? AND through_n<? AND NOT EXISTS(
+                """SELECT series,stamp,coalesce(t.kind,v.state),v.topic,v.detail FROM memory_versions v
+                LEFT JOIN memory_traits t ON t.note=v.id WHERE bot=? AND room=? AND id=?
+                AND author=? AND coalesce(t.partner,'')=? AND through_n<? AND NOT EXISTS(
                   SELECT 1 FROM memory_versions s WHERE s.series=v.series AND s.id>v.id
                 )""",
-                (*scope, item.revises, author, through),
+                (*scope, item.revises, author, other, through),
             ).fetchone()
-            if not old or max(stamps) < old[1]:
+            if not old or stamp < old[1]:
                 raise ValueError("无法关联此版")
+            if item.state in SOCIAL or old[2] in SOCIAL:
+                if item.state != old[2] and not {item.state, old[2]} <= {
+                    "interest",
+                    "preference",
+                    "pattern",
+                }:
+                    raise ValueError("无法跨类别改写")
+                if item.state == "phrase" and item.topic != old[3]:
+                    raise ValueError("不同说法不能互相覆盖")
+                if (item.state, item.topic, item.detail) == old[2:]:
+                    raise ValueError("重复记忆")
             series = old[0]
-            stamps.append(old[1])
-        if item.state == "pattern" and len({date.fromtimestamp(t) for t in stamps}) < 2:
-            raise ValueError("单日信息不足以认定规律")
+        # A rolling downgrade still understands the underlying 'pattern' state.
+        typed = item.state in ("interest", "phrase", "interaction")
         new = self.db.execute(
             """INSERT INTO memory_versions(bot,room,series,topic,state,detail,author,stamp,until_day,through_n)
             VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -221,16 +230,18 @@ class Journal:
                 *scope,
                 series,
                 item.topic,
-                item.state,
+                "pattern" if typed else item.state,
                 item.detail,
                 author,
-                max(stamps),
+                stamp,
                 item.until,
                 through,
             ),
         ).lastrowid
         if not series:
             self.db.execute("UPDATE memory_versions SET series=id WHERE id=?", (new,))
+        if typed:
+            self.db.execute("INSERT INTO memory_traits VALUES(?,?,?)", (new, item.state, other))
         self.db.executemany("INSERT INTO memory_support VALUES(?,?)", [(new, n) for n in refs])
         return new
 
@@ -246,6 +257,7 @@ def versions(
     cues: tuple[str, ...] = (),
     actors: set[str] | None = None,
     links: tuple[int, ...] = (),
+    prefer: tuple[str, ...] = (),
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
@@ -264,8 +276,8 @@ def versions(
         filters.append("v.stamp>=? AND v.stamp<?")
         args.extend([request.start, request.end])
         if request.sender:
-            filters.append("v.author=?")
-            args.append(request.sender)
+            filters.append("(v.author=? OR t.partner=?)")
+            args.extend([request.sender, request.sender])
         if request.phrase:
             # Return the entire sequence even if a later correction used a new name.
             filters.append("""EXISTS (SELECT 1 FROM memory_versions x WHERE x.series=v.series
@@ -281,9 +293,13 @@ def versions(
     if links:
         order += "(v.series IN (" + ",".join("?" for _ in links) + ")) DESC,"
     if actors:
-        filters.append("(v.author='' OR v.author IN (" + ",".join("?" for _ in actors) + "))")
-        args.extend(sorted(actors))
+        mark = ",".join("?" for _ in actors)
+        filters.append(f"(v.author='' OR v.author IN ({mark}) OR t.partner IN ({mark}))")
+        args.extend(sorted(actors) * 2)
     args.extend(links)
+    if prefer:
+        order += "(coalesce(t.kind,v.state) IN (" + ",".join("?" for _ in prefer) + ")) DESC,"
+        args.extend(prefer)
     if cues:
         order += (
             " + ".join(
@@ -296,12 +312,14 @@ def versions(
     if actors:
         order += "(v.author<>'') DESC,(v.state IN ('open','decided','proposed','disputed')) DESC,"
     rows = db.execute(
-        """SELECT v.id,v.series,v.topic,v.state,v.detail,v.author,v.stamp,v.until_day,
+        """SELECT v.id,v.series,v.topic,coalesce(t.kind,v.state),v.detail,v.author,v.stamp,v.until_day,
         (SELECT h.label FROM memory_support s JOIN qq_history h ON s.n=h.n
          WHERE s.note=v.id AND h.sender=v.author ORDER BY h.n DESC LIMIT 1),
         (SELECT group_concat('#'||s.n,' ') FROM memory_support s WHERE s.note=v.id),"""
         + changes
-        + " FROM memory_versions v WHERE "
+        + """,coalesce(t.partner,''), (SELECT h.label FROM memory_support s JOIN qq_history h
+               ON s.n=h.n WHERE s.note=v.id AND h.sender=t.partner ORDER BY h.n DESC LIMIT 1)
+               FROM memory_versions v LEFT JOIN memory_traits t ON t.note=v.id WHERE """
         + " AND ".join(filters)
         + " ORDER BY "
         + order
@@ -309,6 +327,17 @@ def versions(
         (before, *args, limit),
     )
     return [Version(*row) for row in rows]
+
+
+def focus_kinds(text: str) -> tuple[str, ...]:
+    kinds = []
+    if re.search(r"偏好|口味|喜欢|爱好|习惯|兴趣|擅长|经常|平时|画像|印象|怎么称呼|讨厌", text):
+        kinds.extend(("preference", "interest", "pattern"))
+    if re.search(r"梗|黑话|惯用|常说|常用|口头禅|群语|暗号|流行语", text):
+        kinds.append("phrase")
+    if re.search(r"互动|搭档|合作|协作|关系|一起|跟谁|和谁|帮过|谁和谁|谁跟谁", text):
+        kinds.append("interaction")
+    return tuple(kinds)
 
 
 def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> str:
@@ -320,25 +349,44 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
     today = date.fromtimestamp(now).isoformat()
     keys = ()
     actors = None
+    prefer = focus_kinds(q.text) if not request else ()
+    pair = set()
     if not request:
         try:
             focus = plan(db, q)
         except UnknownAuthor:
-            return ""
+            if (
+                "interaction" not in prefer
+                or len(set(q.mentioned)) != 2
+                or q.ignored.intersection(q.mentioned)
+            ):
+                return ""
+            pair = set(q.mentioned)
+            focus = None
         keys = focus.keys if focus else ()
-        actors = {focus.sender} if focus and focus.sender else {q.peer.user, *q.mentioned}
+        actors = pair or ({focus.sender} if focus and focus.sender else {q.peer.user, *q.mentioned})
     choices = []
-    for v in versions(db, q.peer, q.before, q.ignored, request=request, cues=keys, actors=actors):
+    for v in versions(
+        db, q.peer, q.before, q.ignored, request=request, cues=keys, actors=actors, prefer=prefer
+    ):
         if request:
             choices.append((v.id, v))
             continue
         age = (now - v.stamp) // 86400
         score = sum(len(k) for k in keys if k in (v.topic + " " + v.detail).casefold())
+        if pair and {v.author, v.other} != pair:
+            continue
+        if (
+            v.state in ("phrase", "interaction", "interest", "pattern")
+            and not score
+            and v.state not in prefer
+        ):
+            continue
         if not score and v.until and v.until < today:
             continue
         # Old anecdotes require a cue. Keep ongoing items and self preferences
         # in view even when people continue with '那怎么办' or change vocabulary.
-        if not score and not v.until:
+        if not score and not v.until and v.state not in prefer:
             if v.state == "event" and not v.author:
                 continue
             ttl = {"event": 1, "cancelled": 7, "resolved": 7, "pattern": 30, "preference": 365}.get(
@@ -347,6 +395,7 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
             if age > ttl:
                 continue
         weight = (
+            v.state in prefer,
             score,
             v.state in {"open", "decided", "disputed", "proposed"},
             bool(v.author),
