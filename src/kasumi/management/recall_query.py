@@ -72,6 +72,7 @@ class Query:
     seen: str = ""
     manual: bool = False
     operation: str = "recall"
+    state_chars: int = 0
 
 
 @dataclass(frozen=True, repr=False)

@@ -17,6 +17,7 @@ from kasumi.config import Settings
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
+from kasumi.management import observations
 from kasumi.management.archive import Archive, room
 from kasumi.management.history_query import positive
 from kasumi.management.recall_query import MENTION, Query, UnknownAuthor, plan
@@ -351,6 +352,8 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
         )
     if not request:
         return Result()
+    if q.operation == "timeline":
+        return Result(observations.render(db, q, request=request))
     sender, keys, floor = request.sender, request.keys, request.floor
     scope = "h.bot=? AND h.room=? AND h.n<? AND h.stamp>=? AND h.stamp<? "
     args = [q.peer.bot, room(q.peer), q.before, request.start, request.end]
@@ -429,7 +432,14 @@ def read(path: Path, q: Query) -> Result:
         db.execute("PRAGMA query_only=ON")
         until = time.monotonic() + 0.45
         db.set_progress_handler(lambda: time.monotonic() >= until, 2000)
-        return _read(db, q)
+        if not q.state_chars:
+            return _read(db, q)
+        state = observations.render(db, q)
+        if not state:
+            return _read(db, q)
+        rest = q.budget - len(state) - 1
+        evidence = _read(db, replace(q, budget=rest)) if rest >= 160 else Result()
+        return replace(evidence, text="\n".join(filter(None, [state, evidence.text])))
 
 
 class Recall:
@@ -445,6 +455,9 @@ class Recall:
             if query.manual:
                 raise ValueError
             return ""
+        scoped = query.operation == "timeline" or query.state_chars > 0
+        if scoped and not observations.permitted(self.cfg, query.peer):
+            return "当前聊天未开启近况整理。"
         start = time.monotonic()
         revision = self.archive.revision
         try:
@@ -454,6 +467,7 @@ class Recall:
             return "本次历史检索未完成。" if query.manual else ""
         if (
             not self.enabled(query.peer)
+            or (scoped and not observations.permitted(self.cfg, query.peer))
             or revision != self.archive.revision
             or frozenset(self.cfg.access.ignored_users) != query.ignored
             or (not query.manual and not self.cfg.memory.enabled)
@@ -504,5 +518,8 @@ class Recall:
             min(2000, opts.recall_chars),
             history[-1][0] if history else "",
             seen,
+            state_chars=min(opts.state_chars, opts.recall_chars // 2)
+            if observations.permitted(self.cfg, peer)
+            else 0,
         )
         return await self.search(query, msg.log_id)

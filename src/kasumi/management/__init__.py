@@ -13,6 +13,7 @@ from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.sessions import Store
 from kasumi.management.archive import Archive
 from kasumi.management.directory import Members, number, query
+from kasumi.management.observations import Journal
 from kasumi.management.outbound import Outbound
 from kasumi.management.profiles import Profiles
 from kasumi.management.recall import Query as RecallQuery
@@ -76,6 +77,7 @@ class Console:
         self.archive = Archive(
             self.opts, store.db, self.bot, history=cfg.history, access=cfg.access
         )
+        self.journal = Journal(cfg, self.archive)
         self.recall = Recall(cfg, self.archive)
         if cfg.history.record_all:
             api.on_delivery = self.archive.delivered
@@ -148,7 +150,10 @@ class Console:
                 if not permitted():
                     raise ValueError
                 action, _, argument = query.partition(" ")
-                if action in {"recall", "stats", "thread"} and self.archive.history.record_all:
+                if (
+                    action in {"recall", "stats", "thread", "timeline"}
+                    and self.archive.history.record_all
+                ):
                     return await self.recall.search(
                         RecallQuery(
                             peer,
@@ -177,7 +182,8 @@ class Console:
             recall_guide = (
                 "跨时段回顾用 recall [多个关键词]，可加 from=me、from=mentioned（被@者）、"
                 "from=quoted（引用作者）、from=bot 或 name=完整昵称，省略词可看不同时期的发言。"
-                "用 thread #编号 沿引用读讨论前因后果。查频率用 stats [原词]，可加同样的作者、日期条件，"
+                "用 thread #编号 沿引用读讨论前因后果。timeline [原词] 看事件和状态更改，"
+                "查频率用 stats [原词]，可加同样的作者、日期条件，"
                 "不要从几个片段猜频率。延续旧话题或资料不足时换词查，不能只看最近几条。"
                 if self.archive.history.record_all
                 else ""

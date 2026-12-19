@@ -246,10 +246,24 @@ class Chat(Options):
         return self
 
 
+class Observer(Options):
+    """Paid background reading is a separate opt-in, narrower than model search."""
+
+    groups: list[OpenID] = []
+    owner_private: bool = False
+    model: Literal["gpt-6-luna", "gpt-5.4-nano", "gpt-5.4-mini"] = "gpt-6-luna"
+    budget_usd: float = Field(0.0, ge=0, le=100, allow_inf_nan=False)
+    reset_day: int = Field(1, ge=1, le=31)
+    batch_messages: int = Field(96, ge=4, le=160)
+    idle_seconds: int = Field(600, ge=30, le=86400)
+
+
 class Memory(Options):
     enabled: bool = True
     recall_chars: int = Field(2000, ge=0, le=8000)
     summary_chars: int = Field(1200, ge=0, le=8000)
+    state_chars: int = Field(600, ge=0, le=1200)
+    observer: Observer = Observer()
 
 
 class HistoryOptions(Options):
@@ -542,6 +556,21 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         ):
             raise ConfigError("KASUMI_QUOTA_FILE 必须且只能包含非空的 [quota] 配置")
         raw["quota"] = override["quota"]
+    # Older releases ignore the environment variable and can still roll back.
+    if value := values.get("KASUMI_OBSERVER_FILE"):
+        try:
+            override = tomllib.loads(Path(value).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"无法读取 KASUMI_OBSERVER_FILE（{type(exc).__name__}）") from None
+        if (
+            set(override) != {"memory"}
+            or not isinstance(override["memory"], dict)
+            or set(override["memory"]) != {"observer"}
+            or not isinstance(override["memory"]["observer"], dict)
+            or not isinstance(raw.setdefault("memory", {}), dict)
+        ):
+            raise ConfigError("KASUMI_OBSERVER_FILE 只能包含 [memory.observer] 配置")
+        raw["memory"].update(override["memory"])
     raw["home"] = home
     if state := values.get("KASUMI_STATE_DIR"):
         raw["state_dir"] = Path(state).expanduser().absolute()
