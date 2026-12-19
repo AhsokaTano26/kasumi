@@ -31,6 +31,10 @@ _HISTORY = re.compile(
 )
 _PERIOD = re.compile(r"(昨天|前天|上周|上星期|上个?月)(?!之前|以后|以来|起)")
 _NAMED = re.compile(r"^(?:关于|请问)?([\w·-]{2,24}?)(?=" + _HISTORY.pattern + r")")
+_NAMED_SOCIAL = re.compile(
+    r"^(?:关于|请问|说说|聊聊|群里的)?([\w·-]{2,24}?)(?=的?(?:偏好|口味|喜欢|爱好|习惯|"
+    r"(?:长期)?兴趣|擅长|经常|画像|印象|讨厌|跟谁|和谁|搭档|互动))"
+)
 _SELF = re.compile(
     r"我(?:的|是|在|曾|平时|当时|之前|以前|上次|最近|都|还|说|提|聊|昨天|前天|上周|喜欢)|(?:对|关于|说说|聊聊|觉得|眼中(?:的)?)我"
 )
@@ -193,7 +197,7 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
             source = "from=me"
         elif q.reference:
             source = "from=quoted"
-        elif q.peer.group and (name := _NAMED.search(text)):
+        elif q.peer.group and (name := _NAMED_SOCIAL.search(text) or _NAMED.search(text)):
             source = "name=" + name[1]
         if _PERIOD.search(text):
             anchor = db.execute(

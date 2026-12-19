@@ -164,10 +164,17 @@ async def _pending(j: Journal, target: str, now: int) -> Batch | None:
         needed.update(ids)
         hints.append(c)
     left = 1100
-    for n, s in by_id(db, cfg, target, needed).items():
-        if len(s.text) <= left:
-            previous[n] = s
-            left -= len(s.text)
+    selected = by_id(db, cfg, target, needed)
+    for hint in hints:
+        # Pack a complete set of related sources, not the earliest fragments
+        # of several independent exchanges that happen to fit.
+        ids = {n for n in hint.ids if n <= cursor and n not in previous}
+        if not ids <= selected.keys():
+            continue
+        size = sum(len(selected[n].text) for n in ids)
+        if size <= left:
+            previous.update((n, selected[n]) for n in ids)
+            left -= size
     return compose(
         j, target, cursor, through, fresh, sorted(previous.values(), key=lambda s: s.n), hints
     )
@@ -374,11 +381,15 @@ def status(j: Journal) -> str:
     rooms = _rooms(cfg)
     opts = cfg.memory.observer
     start, reset, opening = _period(j, int(time.time()))
-    batches, spent = db.execute(
-        "SELECT count(*),coalesce(sum(amount),0) FROM memory_spend WHERE bot=? AND stamp>=?",
+    batches, spent, extra, special = db.execute(
+        """SELECT count(*),coalesce(sum(s.amount),0),count(e.charge),
+           coalesce(sum(s.amount) FILTER (WHERE e.charge IS NOT NULL),0)
+           FROM memory_spend s LEFT JOIN memory_extra e ON e.charge=s.id
+           WHERE s.bot=? AND s.stamp>=?""",
         (cfg.qq.app_id, start),
     ).fetchone()
     pending = stored = fallback = 0
+    kinds = Counter()
     for target in rooms:
         key = (cfg.qq.app_id, target)
         pending += db.execute(
@@ -391,15 +402,29 @@ def status(j: Journal) -> str:
         stored += db.execute(
             "SELECT count(*) FROM memory_versions WHERE bot=? AND room=?", key
         ).fetchone()[0]
+        kinds.update(
+            dict(
+                db.execute(
+                    """SELECT coalesce(t.kind,v.state),count(*) FROM memory_versions v
+            LEFT JOIN memory_traits t ON t.note=v.id WHERE v.bot=? AND v.room=?
+            AND NOT EXISTS (SELECT 1 FROM memory_versions x WHERE x.series=v.series AND x.id>v.id)
+            GROUP BY 1""",
+                    key,
+                )
+            )
+        )
         fallback += db.execute(
             """SELECT count(*) FROM memory_fallback f JOIN qq_history h USING(n)
             JOIN qq_history_meta m USING(n) WHERE h.bot=? AND h.room=? AND m.hidden=0""",
             key,
         ).fetchone()[0]
+    details = f"其中专项 {extra} 批 ${special / pricing.USD:.6f}，已计入上方金额\n" if extra else ""
     return (
         f"后台记忆整理{'开启' if rooms else '关闭'} · {opts.model} · {len(rooms)} 个聊天\n"
         f"本期 {batches} 批 · 待扫描 {pending} 条 · 共存 {stored} 版记录 · 仅保留原文 {fallback} 条\n"
+        f"按每条最新版本计 · 偏好 {kinds['preference']} · 兴趣 {kinds['interest']} · 群用语 {kinds['phrase']} · 互动 {kinds['interaction']}\n"
         f"整理预算已计 ${(spent + opening) / pricing.USD:.6f} / ${opts.budget_usd:g}（含预留和期初用量）\n"
+        f"{details}"
         f"{reset} 00:00 北京时间重置，独立于聊天额度。"
     )
 
@@ -606,14 +631,22 @@ class ObserverWorker:
                     j.db.executemany("INSERT INTO memory_fallback VALUES(?)", [(n,) for n in fresh])
                     log.warning("记忆整理未生成有效记录，%d 条仅保留原文，不再自动提交", len(fresh))
                     return True
-                kept = accept(j, batch, entries).total()
+                kinds = accept(j, batch, entries)
+                kept = kinds.total()
             log.info(
-                "记忆整理 %s 发言=%d 写入=%d 跳过=%d 独立预算估算美元=%.6f",
+                "记忆整理 %s 发言=%d 写入=%d 跳过=%d 独立预算估算美元=%.6f "
+                "旧原文=%d 候选=%d 偏好=%d 兴趣=%d 群用语=%d 互动=%d",
                 "群聊" if batch.peer.group else "私聊",
                 batch.count,
                 kept,
                 len(entries) - kept,
                 amount / pricing.USD,
+                len(batch.data["context"]),
+                len(batch.data["signals"]),
+                kinds["preference"],
+                kinds["interest"],
+                kinds["phrase"],
+                kinds["interaction"],
             )
             return True
 

@@ -1,6 +1,7 @@
 """Response payloads must include the evidence the model needs across days."""
 
 import json
+import logging
 
 from test_discussions import lookup
 from test_engine import ALICE, GROUP
@@ -28,7 +29,9 @@ def advance(a, last):
         a.db.execute("INSERT OR REPLACE INTO memory_progress VALUES('123','g:g1',?)", (last,))
 
 
-async def test_brings_back_unrecorded_evidence_after_restart_without_an_extra_call(tmp_path):
+async def test_brings_back_unrecorded_evidence_after_restart_without_an_extra_call(
+    tmp_path, caplog
+):
     async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
         enable(app.config)
         a = admin.archive
@@ -70,9 +73,12 @@ async def test_brings_back_unrecorded_evidence_after_restart_without_an_extra_ca
                 item("咖啡", "preference", "现在改喝深烘", new[3], subject=new[3]),
             )
 
+        caplog.set_level(logging.INFO, logger="kasumi.management.observer")
         async with backend(handler) as rt:
             assert await worker(admin, rt).step()
         assert len(batches) == 1
+        assert "偏好=1 兴趣=1 群用语=1 互动=1" in caplog.text
+        assert "单簧管" not in caplog.text and MEMBER.user not in caplog.text
         assert a.db.execute("SELECT count(*) FROM memory_versions").fetchone() == (4,)
         await send("群里说收琴咯是什么意思", GROUP)
         p = app.model.prompts[-1]
@@ -178,3 +184,77 @@ def test_phrase_context_keeps_the_original_explanation():
         Source(3, "a", 12 * 86400, "蓝灯落幕", 0),
     ]
     assert any(c.kind == "phrase" and 1 in c.ids for c in suggest(lines, 2, group=True))
+
+
+def test_new_collaboration_finds_the_earlier_exchange_even_with_busier_recent_days():
+    from kasumi.management.associations import suggest
+    from kasumi.management.evidence import Source
+
+    rows = []
+    for d, (question, answer) in enumerate(
+        [
+            ("帮忙校对下合唱谱的低声部吗？", "好，我来校对合唱谱"),
+            ("外面下雨了，带把伞", "知道啦"),
+            ("下午去哪吃饭", "我想吃米饭"),
+            ("明天放假", "那就休息吧"),
+            ("第二版合唱谱写好了", "我校对完了，低声部没问题"),
+        ],
+        1,
+    ):
+        rows.append(Source(2 * d - 1, "a", d * 86400, question, 0))
+        rows.append(Source(2 * d, "b", d * 86400, answer, 2 * d - 1))
+    for cursor in (0, 9):
+        hits = [c.ids for c in suggest(rows, cursor, group=True) if c.kind == "interaction"]
+        assert hits[0] == (1, 2, 9, 10)
+    rows.extend(
+        [
+            Source(11, "a", 6 * 86400, "明天好热", 0),
+            Source(12, "b", 6 * 86400, "多喝水", 11),
+        ]
+    )
+    assert all(max(c.ids) > 10 for c in suggest(rows, 10, group=True))
+
+
+def test_shared_phrase_is_not_lost_when_the_original_author_joins_a_later_echo():
+    from kasumi.management.associations import suggest
+    from kasumi.management.evidence import Source
+
+    rows = [
+        Source(1, "a", 86400, "快乐收琴", 0),
+        Source(2, "b", 5 * 86400, "快乐收琴", 0),
+        Source(3, "a", 5 * 86400, "快乐收琴", 0),
+    ]
+    assert any(c.kind == "phrase" and c.ids == (1, 2, 3) for c in suggest(rows, 2, group=True))
+
+
+async def test_deep_archive_uses_local_index_beyond_busy_speakers_samples(tmp_path, monkeypatch):
+    from kasumi.management import associations
+
+    async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        if not a.db.execute("SELECT 1 FROM sqlite_master WHERE name='qq_fts'").fetchone():
+            import pytest
+
+            pytest.skip("SQLite without FTS5 trigrams")
+        monkeypatch.setattr(associations, "RECENT", 16)
+        for i in range(112):
+            record(a, f"早期杂谈{i}", 1, index=f"o{i}")
+        old = record(a, "我每天练曼陀林轮指半小时", 2)
+        hidden = record(a, "之前练了曼陀林轮指", 3)
+        with a.db:
+            a.db.execute("UPDATE qq_history_meta SET hidden=1 WHERE n=?", (hidden,))
+        for i in range(150):
+            last = record(a, f"后来杂谈{i}", 4, index=f"n{i}")
+        advance(a, last)
+        now = record(a, "这周又在练曼陀林的新曲目", 75)
+
+        async def handler(req):
+            body = json.loads(json.loads(req.content)["input"])
+            hits = {m["id"] for m in body["context"]}
+            assert old in hits and hidden not in hits
+            assert any(set(s["ids"]) == {old, now} for s in body["signals"])
+            return result()
+
+        async with backend(handler) as rt:
+            assert await worker(admin, rt).step()

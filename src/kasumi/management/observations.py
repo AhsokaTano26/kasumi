@@ -286,10 +286,18 @@ def versions(
     actors: set[str] | None = None,
     links: tuple[int, ...] = (),
     prefer: tuple[str, ...] = (),
+    interactions_only: bool = False,
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
     args: list = [peer.bot, room(peer), before]
+    if interactions_only:
+        filters.append("t.kind='interaction'")
+        if actors and len(actors) == 2:
+            # Both sides are stored in sorted order. Filter before LIMIT so
+            # busy partners' other collaborations cannot hide this pair.
+            filters.append("v.author=? AND t.partner=?")
+            args.extend(sorted(actors))
     if ignored:
         filters.append(
             """NOT EXISTS (
@@ -379,6 +387,7 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
     actors = None
     prefer = focus_kinds(q.text) if not request else ()
     pair = set()
+    group_pairs = False
     if not request:
         try:
             focus = plan(db, q)
@@ -392,10 +401,35 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
             pair = set(q.mentioned)
             focus = None
         keys = focus.keys if focus else ()
+        if (
+            "interaction" in prefer
+            and focus
+            and focus.sender
+            and focus.sender != q.peer.user
+            and re.search(r"我\s*(?:和|与|跟|俩)|(?:和|跟|与)\s*我", q.text)
+        ):
+            pair = {q.peer.user, focus.sender}
         actors = pair or ({focus.sender} if focus and focus.sender else {q.peer.user, *q.mentioned})
+        if (
+            q.peer.group
+            and "interaction" in prefer
+            and not (q.mentioned or q.reference or (focus and focus.sender))
+            and "我" not in q.text
+            and re.search(r"谁跟谁|谁和谁|本群|群[里内]|群友|大家|哪两位", q.text)
+        ):
+            group_pairs = True
+            actors = None
     choices = []
     for v in versions(
-        db, q.peer, q.before, q.ignored, request=request, cues=keys, actors=actors, prefer=prefer
+        db,
+        q.peer,
+        q.before,
+        q.ignored,
+        request=request,
+        cues=keys,
+        actors=actors,
+        prefer=prefer,
+        interactions_only=group_pairs or bool(pair),
     ):
         if request:
             choices.append((v.id, v))

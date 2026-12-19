@@ -2,7 +2,7 @@
 
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ from kasumi.config import Settings
 from kasumi.management.evidence import COMMON, INDIRECT, Source, by_id, normalized, read
 from kasumi.management.recall_query import terms
 
+RECENT = 12_000
 PREFERENCE = re.compile(
     r"我(?:现在|一直|比较|更|特别|最|还是|平时|一般|通常|很|真的|从来|最近|已经)*"
     r"(?:不再|不太|不|只|改|更)?(?:喜欢|爱好|爱吃|爱喝|讨厌|偏好|习惯|倾向|喝|吃|选|用|玩|想要)|"
@@ -64,7 +65,39 @@ def _sample(rows: list[Source], *, distinct: bool = False) -> list[Source]:
         picked.append(s)
         if len(picked) == 3:
             break
+    if distinct and len(picked) == 1:
+        # A repeats on day two just after B. Keep the new line, B's usage
+        # and A's older usage to establish both dates and both speakers.
+        older = next((s for s in reversed(rows) if s.day != picked[0].day), None)
+        other = next((s for s in reversed(rows) if s.user != picked[0].user), None)
+        if older and other:
+            picked.extend([other, older])
     return picked[::-1]
+
+
+def _exchanges(replies: list[Source], originals: dict[int, Source], after: int):
+    """Prefer the same subject over the most recent reply of each day.
+
+    Questions matter here even though they cannot establish a personal preference.
+    Keep the complete two sides of each exchange, not just the matching sentence.
+    """
+    themes = defaultdict(list)
+    for reply in replies:
+        for word in set(terms(reply.text)) | set(terms(originals[reply.reply].text)):
+            if word not in FILLER and not word.isdigit():
+                themes[word].append(reply)
+    matches = Counter()
+    for word, cluster in themes.items():
+        if len(cluster) < 2 or cluster[-1].n <= after:
+            continue
+        chosen = _sample(cluster)
+        if len(chosen) >= 2:
+            matches[tuple(s.n for s in chosen)] += min(len(word), 5)
+    if matches:
+        # Limit evidence from prolific pairs. Resolve ties deterministically.
+        best = max(matches, key=lambda ids: (matches[ids], len(ids), ids[-1], ids))
+        return [originals[n] for n in best], 10 + min(matches[best], 10)
+    return _sample(replies), 0
 
 
 def suggest(rows: list[Source], after: int, *, group: bool) -> list[Candidate]:
@@ -129,7 +162,7 @@ def suggest(rows: list[Source], after: int, *, group: bool) -> list[Candidate]:
     for replies in exchanges.values():
         if len(replies) < 2 or replies[-1].n <= after:
             continue
-        chosen = _sample(replies)
+        chosen, bonus = _exchanges(replies, by_number, after)
         if len(chosen) < 2:
             continue
         together = [x for s in chosen for x in (by_number[s.reply], s)]
@@ -137,7 +170,7 @@ def suggest(rows: list[Source], after: int, *, group: bool) -> list[Candidate]:
         add(
             "interaction",
             together,
-            len(chosen) * 2 + int(reciprocity) * 3 + min(4, len(replies) // 2),
+            bonus + len(chosen) * 2 + int(reciprocity) * 3 + min(4, len(replies) // 2),
         )
     return sorted(results.values(), key=lambda c: (-c.score, c.kind, c.ids))
 
@@ -153,6 +186,36 @@ def balanced(candidates: Iterable[Candidate]) -> Iterable[Candidate]:
                 yield buckets[kind][idx]
 
 
+def _older_matches(
+    db: sqlite3.Connection, cfg: Settings, target: str, before: int, fresh: list[Source]
+) -> dict[int, Source]:
+    """Use the optional local trigram index to reach past the recent window.
+
+    Matches only nominate IDs. Reapply the full room, sender, visibility and
+    body filters before any text can become evidence.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='qq_fts'").fetchone():
+        return {}
+    tokens = {}
+    for s in fresh:
+        for w in re.findall(r"[a-z0-9]{3,32}|[\u3400-\u9fff\u3040-\u30ff]{3,}", s.text.lower()):
+            parts = [w] if w.isascii() else [w[i : i + 3] for i in range(len(w) - 2)]
+            for part in parts:
+                if not part.isdigit() and part[:2] not in FILLER and part[-2:] not in FILLER:
+                    tokens.setdefault(part, None)
+    if not tokens:
+        return {}
+    # Only literal, locally tokenized terms go into the FTS expression.
+    match = " OR ".join(f'"{word}"' for word in list(tokens)[:48])
+    rows = db.execute(
+        """SELECT f.rowid FROM qq_fts f CROSS JOIN qq_history h ON h.n=f.rowid
+        WHERE qq_fts MATCH ? AND f.rowid<? AND h.bot=? AND h.room=?
+        ORDER BY f.rowid DESC LIMIT 160""",
+        (match, before, cfg.qq.app_id, target),
+    )
+    return by_id(db, cfg, target, {n for (n,) in rows})
+
+
 def related(
     path: Path, cfg: Settings, target: str, cursor: int, fresh: list[Source]
 ) -> list[Candidate]:
@@ -163,9 +226,20 @@ def related(
         sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
     ) as db:
         db.execute("PRAGMA query_only=ON")
-        newest = list(read(db, cfg, target, "h.n<=? ORDER BY h.n DESC LIMIT 12000", (cursor,)))
-        old = {s.n: s for s in newest if s.text}
-        if len(newest) == 12000:
+        old = {}
+        end = cursor
+        # Release SQLite read locks regularly even on a busy archive.
+        scanned = 0
+        while scanned < RECENT:
+            take = min(500, RECENT - scanned)
+            page = list(read(db, cfg, target, "h.n<=? ORDER BY h.n DESC LIMIT ?", (end, take)))
+            old.update((s.n, s) for s in page if s.text)
+            scanned += len(page)
+            if len(page) < take:
+                break
+            end = page[-1].n - 1
+        if scanned == RECENT:
+            old.update(_older_matches(db, cfg, target, end + 1, fresh))
             # Also sample older messages of active authors via archive_author.
             for user in list(dict.fromkeys(s.user for s in fresh))[:20]:
                 peer = f"{cfg.qq.app_id}:{target[2:] if target.startswith('g:') else ''}:{user}"
@@ -175,7 +249,7 @@ def related(
                         cfg,
                         target,
                         f"h.peer=? AND h.n<? ORDER BY h.n {order} LIMIT 100",
-                        (peer, newest[-1].n),
+                        (peer, end + 1),
                     ):
                         if s.text:
                             old[s.n] = s

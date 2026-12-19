@@ -149,3 +149,40 @@ async def test_old_interest_and_group_saying_surface_on_relevant_questions(tmp_p
         assert len(p.context) < 2120
         await send("你好~", GROUP)
         assert "散场时常用" not in app.model.prompts[-1].context
+
+
+async def test_public_collaborations_are_retrievable_on_a_group_question_only(tmp_path):
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        ids = duet(a)
+        save(admin, GROUP, item("鼓谱", "interaction", "一起校对鼓谱", *ids))
+        n = record(a, "我喜欢茉莉茶", 24)
+        save(admin, MEMBER, item("饮料", "preference", "最爱茉莉茶", n, subject=n))
+        other = Peer("123", "other", "g1")
+        await send("群里谁和谁经常合作？", other)
+        output = app.model.prompts[-1].context
+        assert "一起校对鼓谱" in output and "最爱茉莉茶" not in output
+        await send("我跟谁合作过？", other)
+        assert "一起校对鼓谱" not in app.model.prompts[-1].context
+        await send("我和 @小夏 一起合作过吗？", other)
+        assert "一起校对鼓谱" not in app.model.prompts[-1].context
+        await send("我和 @小夏 一起合作过吗？", GROUP)
+        assert "一起校对鼓谱" in app.model.prompts[-1].context
+        app.config.access.ignored_users = [MEMBER.user]
+        await send("本群有哪些合作搭档", other)
+        assert "一起校对鼓谱" not in app.model.prompts[-1].context
+
+
+async def test_personal_question_can_use_an_unambiguous_plain_name_in_this_room(tmp_path):
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        n = record(a, "我喜欢古典吉他", 1)
+        save(admin, MEMBER, item("曲风", "preference", "偏爱古典吉他", n, subject=n))
+        await send("小夏喜欢什么音乐？", GROUP)
+        assert "偏爱古典吉他" in app.model.prompts[-1].context
+        record(a, "我喜欢电子音乐", 3, peer=Peer("123", "other", "g1"))
+        await send("说说小夏的兴趣", GROUP)
+        assert "偏爱古典吉他" not in app.model.prompts[-1].context
+        assert "无法唯一" in app.model.prompts[-1].context

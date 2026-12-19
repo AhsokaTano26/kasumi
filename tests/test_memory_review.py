@@ -101,6 +101,11 @@ async def test_review_fills_only_authorized_missing_traits_once_without_rewindin
         assert j.db.execute("select through_n from memory_progress").fetchall() == [(later,)]
         assert j.db.execute("select sum(amount) from memory_spend").fetchone() == (80000,)
         assert not calls
+        from kasumi.management.observer import status
+
+        report = status(j)
+        assert "偏好 1" in report and "其中专项 1 批 $0.000080" in report
+        assert "杏仁茶" not in report
 
 
 async def test_review_does_not_disclose_removed_sources_or_send_after_revocation(tmp_path):
