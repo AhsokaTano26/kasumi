@@ -147,7 +147,8 @@ class Console:
             async def history(query: str) -> str:
                 if not permitted():
                     raise ValueError
-                if query.partition(" ")[0] == "recall" and self.archive.history.record_all:
+                action, _, argument = query.partition(" ")
+                if action in {"recall", "stats", "thread"} and self.archive.history.record_all:
                     return await self.recall.search(
                         RecallQuery(
                             peer,
@@ -155,9 +156,10 @@ class Console:
                             mentioned,
                             reference,
                             frozenset(self.cfg.access.ignored_users),
-                            query.partition(" ")[2],
+                            argument,
                             min(self.cfg.tools.output_chars, 3500),
                             manual=True,
+                            operation=action,
                         ),
                         log_id,
                     )
@@ -175,7 +177,8 @@ class Console:
             recall_guide = (
                 "跨时段回顾用 recall [多个关键词]，可加 from=me、from=mentioned（被@者）、"
                 "from=quoted（引用作者）、from=bot 或 name=完整昵称，省略词可看不同时期的发言。"
-                "延续旧话题或资料不足时换词查，不能只看最近几条。"
+                "用 thread #编号 沿引用读讨论前因后果。查频率用 stats [原词]，可加同样的作者、日期条件，"
+                "不要从几个片段猜频率。延续旧话题或资料不足时换词查，不能只看最近几条。"
                 if self.archive.history.record_all
                 else ""
             )

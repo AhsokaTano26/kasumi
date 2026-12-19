@@ -10,7 +10,7 @@ from array import array
 from collections import defaultdict
 from collections.abc import Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kasumi.config import Settings
@@ -18,6 +18,7 @@ from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
+from kasumi.management.history_query import positive
 from kasumi.management.recall_query import MENTION, Query, UnknownAuthor, plan
 from kasumi.management.records import valid
 
@@ -34,6 +35,7 @@ class Hit:
     matches: int
     quality: int
     parent: int = 0
+    nearby: bool = False
 
     @property
     def rank(self):
@@ -41,6 +43,8 @@ class Hit:
 
     def render(self):
         relation = f" 回复 #{self.parent}" if self.parent else ""
+        if self.nearby:
+            relation = " 同时段，关联未确认"
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.stamp))
         return f"#{self.n} {stamp} {self.label}{relation} · {self.text}"
 
@@ -231,7 +235,7 @@ def _hit(
     excerpt = ("…" if offset else "") + plain(body[offset:], 105)
     if len(body) - offset > 105:
         excerpt += "…"
-    if len(set(re.sub(r"[\W_]+", "", MENTION.sub("", excerpt)))) < 2:
+    if len(set(re.sub(r"[\W_]+", "", MENTION.sub("", excerpt)))) < (1 if parent else 2):
         return None
     if reply:
         label = "Kasumi 旧回复"
@@ -241,6 +245,99 @@ def _hit(
         label = plain(label, 22) if label and label != user else "群友"
     quality = min(45, len(set(excerpt))) + (8 if "我" in excerpt else 0) - (12 if reply else 0)
     return Hit(n, stamp, label, excerpt, score, quality, parent)
+
+
+def _stats(db: sqlite3.Connection, q: Query, scope: str, args: list, phrase: str) -> Result:
+    """Count original text across the entire visible interval, never sampled snippets."""
+    if q.ignored:
+        scope += "AND h.sender NOT IN (" + ",".join("?" for _ in q.ignored) + ") "
+        args.extend(q.ignored)
+    rows = db.execute(
+        """WITH source AS (
+            SELECT h.sender,h.label,h.stamp,substr(h.body,1,
+                min(coalesce(nullif(instr(h.body,char(10)||'[引用]'||char(10)),0),length(h.body)+1),
+                coalesce(nullif(instr(h.body,' [附件 '),0),length(h.body)+1))-1) AS body
+            FROM qq_history h JOIN qq_history_meta m USING(n) WHERE """
+        + scope
+        + """ AND m.kind IN ('ambient','message') AND m.hidden=0
+            ), counts AS (
+                SELECT *, instr(lower(body),lower(?))>0 AS hit FROM source
+                WHERE trim(body)<>'' AND body NOT IN ('[空消息]','[引用消息]','[仅 @ 了你]','[未解析的消息]')
+            )
+            SELECT sender, label, count(*), sum(hit), min(stamp),max(stamp),
+                   count(distinct date(stamp,'unixepoch','localtime')) FILTER(WHERE hit)
+            FROM counts GROUP BY sender ORDER BY sum(hit) DESC,count(*) DESC""",
+        (*args, phrase),
+    )
+    total = hits = people = 0
+    first, last = 2**62, 0
+    detail = []
+    for user, label, count, found, start, end, days in rows:
+        total += count
+        hits += found
+        first, last = min(first, start), max(last, end)
+        if found:
+            people += 1
+            if len(detail) < 5:
+                name = (
+                    "当前发言者"
+                    if user == q.peer.user
+                    else (plain(label, 22) if label and label != user else "群友")
+                )
+                detail.append(f"{name} · {found}/{count} 条，命中 {days} 天")
+    if not total:
+        return Result()
+    period = " 至 ".join(time.strftime("%Y-%m-%d", time.localtime(t)) for t in (first, last))
+    title = f"[{period} 可见用户正文 · 字面命中/总条数 {hits}/{total} · 命中 {people} 人，最多列出前五人]"
+    return Result("\n".join([title, *detail])[: q.budget], hits)
+
+
+def _thread(
+    db: sqlite3.Connection, q: Query, root: Hit, select: str, where: str, args: list
+) -> list[Hit]:
+    """Follow actual QQ links in either direction. Never guess from delivery order."""
+    items = {root.n: root}
+    pending = [root.n]
+    lookup = select + "JOIN qq_history_refs r USING(n) " + where
+    for _ in range(4):
+        current, pending = pending, []
+        for n in current:
+            refs = db.execute("SELECT idx,parent FROM qq_history_refs WHERE n=?", (n,)).fetchone()
+            if not refs:
+                continue
+            idx, parent = refs
+            if parent:
+                rows = db.execute(
+                    lookup + "AND h.n<? AND r.idx=? LIMIT 2", (*args, n, parent)
+                ).fetchall()
+                if len(rows) == 1 and (older := _hit(db, q, rows[0], (), 0)):
+                    items[n] = replace(items[n], parent=older.n)
+                    if older.n not in items:
+                        items[older.n] = older
+                        pending.append(older.n)
+            if (
+                not idx
+                or db.execute(
+                    "SELECT 1 FROM qq_history_refs r JOIN qq_history h USING(n) "
+                    "WHERE r.idx=? AND h.bot=? AND h.room=? AND h.n<? AND h.n<>? LIMIT 1",
+                    (idx, q.peer.bot, room(q.peer), q.before, n),
+                ).fetchone()
+            ):
+                continue
+            rows = db.execute(
+                lookup + "AND h.n>? AND r.parent=? ORDER BY h.n DESC LIMIT 5", (*args, n, idx)
+            )
+            for row in rows:
+                if row[0] in items:
+                    continue
+                if child := _hit(db, q, row, (), 0, parent=n):
+                    items[child.n] = child
+                    pending.append(child.n)
+            if len(items) >= 10:
+                return list(items.values())[:10]
+        if not pending:
+            break
+    return list(items.values())
 
 
 def _read(db: sqlite3.Connection, q: Query) -> Result:
@@ -265,15 +362,25 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
             args.append(Peer(q.peer.bot, sender, q.peer.group).key)
     elif not keys:
         scope += "AND m.kind<>'reply' "
-    ids = _candidates(db, scope, args, keys, floor)
-    if not ids:
-        return Result()
-    placeholders = ",".join("?" for _ in ids)
+    if q.operation == "stats":
+        return _stats(db, q, scope, args, request.phrase)
     select = (
         "SELECT h.n,h.stamp,h.sender,h.label,substr(h.body,1,1201),m.kind,h.peer "
         "FROM qq_history h JOIN qq_history_meta m USING(n) "
     )
     where = "WHERE " + scope + "AND m.kind IN ('ambient','message','reply') AND m.hidden=0 "
+    if q.operation == "thread":
+        number = positive(q.text.strip().removeprefix("#"))
+        row = db.execute(select + where + "AND h.n=?", (*args, number)).fetchone()
+        if not row or not (root := _hit(db, q, row, (), 0)):
+            return Result()
+        hits = _thread(db, q, root, select, where, args)
+        text = "\n".join(h.render() for h in sorted(hits, key=lambda h: h.n))
+        return Result(("[当前聊天引用链，按原文核实]\n" + text)[: q.budget], len(hits))
+    ids = _candidates(db, scope, args, keys, floor)
+    if not ids:
+        return Result()
+    placeholders = ",".join("?" for _ in ids)
     rows = db.execute(select + where + f"AND h.n IN ({placeholders})", (*args, *ids))
     days = defaultdict(list)
     for row in rows:
@@ -283,21 +390,28 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
         if any(h.text == hit.text for h in bucket):
             continue
         bucket.append(hit)
-    # A direct answer may contain none of the terms in the question. Only expand
-    # a verified QQ reference within this same scope, never neighboring chatter.
+    # An update may contain none of the original words. Verified links and nearby
+    # speech are different kinds of evidence. Never invent a link from adjacency.
     replies = []
     if not sender and days and keys and request.wide:
         best = max((h for hits in days.values() for h in hits), key=lambda h: h.rank)
-        linked = db.execute(
-            select
-            + "JOIN qq_history_refs r USING(n) "
-            + where
-            + "AND h.n>? AND r.parent=(SELECT idx FROM qq_history_refs WHERE n=?) ORDER BY h.n LIMIT 3",
-            (*args, best.n, best.n),
-        )
-        for row in linked:
-            if child := _hit(db, q, row, (), 0, parent=best.n):
-                replies.append(child)
+        linked = _thread(db, q, best, select, where, args)
+        if len(linked) > 1:
+            day = days[time.strftime("%Y-%m-%d", time.localtime(best.stamp))]
+            day[day.index(best)] = linked[0]
+            replies = linked[1:]
+        elif not q.manual and sum(map(len, days.values())) == 1:
+            rows = db.execute(
+                select
+                + "JOIN qq_history_refs r USING(n) "
+                + where
+                + "AND h.n>? AND h.stamp>? AND h.stamp<=? AND r.parent IS NULL "
+                "AND m.kind<>'reply' ORDER BY h.n LIMIT 4",
+                (*args, best.n, best.stamp, best.stamp + 120),
+            )
+            for row in rows:
+                if other := _hit(db, q, row, (), 0):
+                    replies.append(replace(other, nearby=True))
     return _select(
         days,
         _MAX_ROWS if request.wide else 3,

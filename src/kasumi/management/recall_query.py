@@ -71,6 +71,7 @@ class Query:
     previous: str = ""
     seen: str = ""
     manual: bool = False
+    operation: str = "recall"
 
 
 @dataclass(frozen=True, repr=False)
@@ -82,6 +83,7 @@ class Plan:
     end: int
     wide: bool
     floor: int
+    phrase: str = ""
 
 
 class UnknownAuthor(ValueError):
@@ -235,4 +237,4 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
         )
     )
     floor = 0 if broad or not keys else 3 if not wide and len(keys) > 1 else 1
-    return Plan(keys, source, sender, start, end, wide, floor)
+    return Plan(keys, source, sender, start, end, wide, floor, text)
