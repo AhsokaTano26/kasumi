@@ -71,6 +71,45 @@ async def test_late_correction_uses_original_topic_after_many_newer_events(tmp_p
         assert "还在等材料" not in app.model.prompts[-1].context
 
 
+@pytest.mark.parametrize("same_person", [True, False])
+async def test_reopening_own_report_via_verified_reply_after_subject_change(tmp_path, same_person):
+    from test_observations import save
+
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        old = capture(a, "重装驱动后显示恢复了", seconds=2_000_000, index="screen")
+        original = save(admin, MEMBER, item("投影仪信号故障", "resolved", "测试一小时正常", old))
+        for i in range(112):
+            cursor = capture(a, f"项目近况{i}", seconds=300_000)
+            save(admin, MEMBER, item(f"旧进度{i}", "event", f"读书讨论第{i}期结束", cursor))
+        with a.db:
+            a.db.execute("INSERT INTO memory_progress VALUES('123','g:g1',?)", (cursor,))
+        capture(a, "今天下午大家先坐公交车从东门集合再去看展览", GROUP, seconds=13000)
+        capture(a, "昨晚排练进展顺利大家在楼下讨论晚饭计划", GROUP, seconds=12000)
+        new = capture(
+            a, "又时不时黑屏了", MEMBER if same_person else GROUP, seconds=10000, ref="screen"
+        )
+        bodies = []
+
+        async def handler(req):
+            bodies.append(json.loads(json.loads(req.content)["input"]))
+            return result(item("投影仪信号故障", "open", "信号中断再次发生", new, subject=new))
+
+        async with backend(handler) as rt:
+            await worker(admin, rt).step()
+        assert any(v["id"] == original and old in v["linked"] for v in bodies[0]["current"])
+        rows = a.db.execute(
+            "SELECT series FROM memory_versions WHERE topic='投影仪信号故障' ORDER BY id"
+        ).fetchall()
+        assert len(rows) == 2
+        assert (rows[0] == rows[1]) == same_person
+        if same_person:
+            await send("投影仪的问题后来怎么了", GROUP)
+            p = app.model.prompts[-1]
+            assert "信号中断再次发生" in p.context and "测试一小时正常" not in p.context
+
+
 async def test_model_cannot_claim_a_pattern_from_a_single_day(tmp_path):
     async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
         enable(app.config)

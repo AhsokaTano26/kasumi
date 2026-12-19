@@ -242,6 +242,7 @@ def versions(
     limit: int = 80,
     cues: tuple[str, ...] = (),
     actors: set[str] | None = None,
+    links: tuple[int, ...] = (),
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
@@ -274,11 +275,14 @@ def versions(
     # Match topics and people before applying the row bound. A busy week of
     # unrelated events must not displace a months-old decision or preference.
     order = ""
+    if links:
+        order += "(v.series IN (" + ",".join("?" for _ in links) + ")) DESC,"
     if actors:
         filters.append("(v.author='' OR v.author IN (" + ",".join("?" for _ in actors) + "))")
         args.extend(sorted(actors))
+    args.extend(links)
     if cues:
-        order = (
+        order += (
             " + ".join(
                 f"CASE WHEN instr(lower(v.topic||' '||v.detail),?) THEN {min(len(k), 6)} ELSE 0 END"
                 for k in cues
