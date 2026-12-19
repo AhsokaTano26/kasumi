@@ -199,6 +199,22 @@ class Runtime(AbstractAsyncContextManager):
                 with stats.measure(options):
                     response = await self.client.responses.create(**options)
                     stats.observe(response)
+                # Terminal outputs are billable even when there is no usable
+                # report. Never treat refusal text or partial JSON as a note.
+                if response.status == "incomplete" or any(
+                    part.type == "refusal"
+                    for entry in response.output
+                    if entry.type == "message"
+                    for part in entry.content
+                ):
+                    reason = (
+                        "输出达到上限"
+                        if getattr(response.incomplete_details, "reason", None)
+                        == "max_output_tokens"
+                        else "输出不完整或拒答"
+                    )
+                    log.warning("记忆整理本批无可用结果，%s", reason)
+                    return "", stats.rounds[-1]
                 return _output(response, options["max_output_tokens"]), stats.rounds[-1]
 
     async def transcribe(self, audio: bytes, extension: str) -> str:

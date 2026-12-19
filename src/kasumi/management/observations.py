@@ -141,6 +141,9 @@ class Journal:
             CREATE TABLE IF NOT EXISTS memory_progress(
                 bot TEXT,room TEXT,through_n INTEGER NOT NULL, PRIMARY KEY(bot,room)
             );
+            CREATE TABLE IF NOT EXISTS memory_fallback(
+                n INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS memory_spend(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT, stamp INTEGER NOT NULL,amount INTEGER NOT NULL
             );

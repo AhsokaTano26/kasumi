@@ -347,6 +347,82 @@ async def test_stale_or_unsafe_entries_never_become_memory(tmp_path, what, caplo
         assert all(t not in caplog.text for t in ("sk-badsecret", "私密的异常输出", "秘密的记录"))
 
 
+@pytest.mark.parametrize("reason", ["max_output_tokens", "content_filter", "refusal", "bad_json"])
+async def test_unusable_result_never_spends_twice_or_blocks_later_updates(tmp_path, reason, caplog):
+    seen = []
+
+    async def handler(request):
+        payload = json.loads(json.loads(request.content)["input"])
+        seen.append(payload)
+        if len(seen) > 1:
+            return result(item("新活动", "open", "准备报名", new))
+        data = result(item("旧活动", "decided", "不应采纳", old)).json()
+        if reason == "refusal":
+            # Even a well-formed JSON string inside a refusal must not become a note.
+            text = data["output"][0]["content"][0]["text"]
+            data["output"][0]["content"] = [{"type": "refusal", "refusal": text}]
+        elif reason == "bad_json":
+            data["output"][0]["content"][0]["text"] = "不能解析的正文"
+        else:
+            data.update(status="incomplete", incomplete_details={"reason": reason})
+        return httpx.Response(200, json=data)
+
+    async with backend(handler) as rt:
+        async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+            enable(app.config)
+            old = capture(admin.archive, "旧活动安排", index="prev")
+            assert await worker(admin, rt).step()
+            db = admin.archive.db
+            assert not db.execute("SELECT 1 FROM memory_versions").fetchone()
+            assert db.execute("SELECT amount FROM memory_spend").fetchone() == (80_000,)
+            assert "仅保留原文 1 条" in await send("/a memory status", ALICE)
+            assert (
+                db.execute("SELECT body FROM qq_history WHERE n=?", (old,)).fetchone()[0]
+                == "旧活动安排"
+            )
+        async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+            enable(app.config)
+            run = worker(admin, rt)
+            assert not await run.step() and len(seen) == 1
+            new = capture(admin.archive, "新活动准备报名", ref="prev")
+            assert await run.step() and len(seen) == 2
+            assert not seen[-1]["context"] and "reply" not in seen[-1]["messages"][0]
+            db = admin.archive.db
+            assert db.execute("SELECT topic FROM memory_versions").fetchall() == [("新活动",)]
+            admin.archive.clear(MEMBER)
+            assert not db.execute("SELECT 1 FROM memory_fallback").fetchone()
+    assert "不能解析的正文" not in caplog.text and "旧活动安排" not in caplog.text
+
+
+async def test_transport_failure_retains_position_and_budget_until_retry(tmp_path):
+    import openai
+
+    attempts = []
+
+    async def handler(request):
+        attempts.append(json.loads(request.content)["input"])
+        if len(attempts) == 1:
+            raise httpx.ReadTimeout("offline", request=request)
+        return result(item("舞台", "decided", "使用西楼", n))
+
+    async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+        enable(app.config)
+        n = capture(admin.archive, "确定在西楼演出")
+        async with backend(handler) as rt:
+            run = worker(admin, rt)
+            with pytest.raises(openai.APITimeoutError):
+                await run.step()
+            db = admin.archive.db
+            assert not db.execute("SELECT 1 FROM memory_progress").fetchone()
+            assert not db.execute("SELECT 1 FROM memory_fallback").fetchone()
+            held = db.execute("SELECT amount FROM memory_spend").fetchone()[0]
+            assert held > 80_000 and len(attempts) == 1
+            assert await run.step()
+            assert attempts[0] == attempts[1]
+            assert db.execute("SELECT sum(amount) FROM memory_spend").fetchone()[0] == held + 80_000
+            assert db.execute("SELECT topic FROM memory_versions").fetchall() == [("舞台",)]
+
+
 async def test_engine_worker_cancellation_keeps_archive_and_does_not_block_replies(tmp_path):
     entered = asyncio.Event()
     closed = asyncio.Event()

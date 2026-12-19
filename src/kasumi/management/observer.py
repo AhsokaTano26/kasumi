@@ -109,7 +109,8 @@ def _pending(j: Journal, target: str, now: int) -> Batch | None:
     fields = """SELECT h.n,h.sender,h.stamp,substr(h.body,1,512),h.peer,r.parent,r.idx
         FROM qq_history h JOIN qq_history_meta m USING(n)
         LEFT JOIN qq_history_refs r USING(n)
-        WHERE h.bot=? AND h.room=? AND m.hidden=0 AND m.kind IN ('ambient','message') """
+        WHERE h.bot=? AND h.room=? AND m.hidden=0 AND m.kind IN ('ambient','message')
+        AND NOT EXISTS (SELECT 1 FROM memory_fallback f WHERE f.n=h.n) """
     rows = db.execute(
         fields + " AND h.n>? ORDER BY h.n LIMIT ?", (*scope, cursor, opts.batch_messages)
     ).fetchall()
@@ -311,7 +312,7 @@ def status(j: Journal) -> str:
         "SELECT count(*),coalesce(sum(amount),0) FROM memory_spend WHERE bot=? AND stamp>=?",
         (cfg.qq.app_id, start),
     ).fetchone()
-    pending = stored = 0
+    pending = stored = fallback = 0
     for target in rooms:
         key = (cfg.qq.app_id, target)
         pending += db.execute(
@@ -324,9 +325,14 @@ def status(j: Journal) -> str:
         stored += db.execute(
             "SELECT count(*) FROM memory_versions WHERE bot=? AND room=?", key
         ).fetchone()[0]
+        fallback += db.execute(
+            """SELECT count(*) FROM memory_fallback f JOIN qq_history h USING(n)
+            JOIN qq_history_meta m USING(n) WHERE h.bot=? AND h.room=? AND m.hidden=0""",
+            key,
+        ).fetchone()[0]
     return (
         f"后台记忆整理{'开启' if rooms else '关闭'} · {opts.model} · {len(rooms)} 个聊天\n"
-        f"本期 {batches} 批 · 待扫描 {pending} 条 · 共存 {stored} 版记录\n"
+        f"本期 {batches} 批 · 待扫描 {pending} 条 · 共存 {stored} 版记录 · 仅保留原文 {fallback} 条\n"
         f"整理预算已计 ${(spent + opening) / pricing.USD:.6f} / ${opts.budget_usd:g}（含预留和期初用量）\n"
         f"{reset} 00:00 北京时间重置，独立于聊天额度。"
     )
@@ -414,8 +420,7 @@ class ObserverWorker:
                 ):
                     raise ValueError
             except (ValueError, KeyError, TypeError, RecursionError):
-                log.warning("记忆整理返回格式无效，保留未处理位置")
-                return False
+                entries = None
             fresh = {m["id"] for m in batch.data["messages"]}
             sources = fresh | {m["id"] for m in batch.data["context"]}
             speakers = {
@@ -434,6 +439,12 @@ class ObserverWorker:
                 )
                 if not cur.rowcount:
                     return False
+                if entries is None:
+                    # A completed but unusable result must not consume the whole
+                    # budget by retrying the same batch. Keep local search intact.
+                    j.db.executemany("INSERT INTO memory_fallback VALUES(?)", [(n,) for n in fresh])
+                    log.warning("记忆整理未生成有效记录，%d 条仅保留原文，不再自动提交", len(fresh))
+                    return True
                 for entry in entries:
                     try:
                         item = Observation.model_validate(entry)
