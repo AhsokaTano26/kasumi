@@ -532,6 +532,8 @@ class Engine:
                 reply = "请在 QQ 内使用管理命令。"
             case "help":
                 reply = HELP
+                if peer.owner(self.config.access) and self.admin:
+                    reply += "\n/a memory status  查看后台记忆整理进度和独立预算"
                 if self.edits is not None:
                     reply += "\n/a code  提交改码需求，主人直接要求或逐条批准后自动检查和升级"
                 if self.inspector and peer.owner(self.config.access):
@@ -586,6 +588,15 @@ class Engine:
             case "memory" | "remember" | "forget":
                 if peer.group:
                     reply = "笔记只在私聊中使用。"
+                elif (
+                    name == "memory"
+                    and arg == "status"
+                    and self.admin
+                    and peer.owner(self.config.access)
+                ):
+                    from kasumi.management.observer import status
+
+                    reply = status(self.admin.journal)
                 elif not self.config.memory.enabled and name != "forget":
                     reply = "私聊笔记已关闭。"
                 else:

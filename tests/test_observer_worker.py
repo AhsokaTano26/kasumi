@@ -70,6 +70,8 @@ async def test_old_ambient_turns_processed_once_and_revisions_survive_restart(tm
             assert "预约小会议室" in text
             return result(item("社团", "open", "小会议室等待确认", first))
         assert "小会议室等待确认" in text
+        assert body["messages"][0]["reply"] == first
+        assert "预约小会议室" in body["context"][0]["text"]
         assert "有结果啦" in text and "不用等" in text
         previous = body["current"][0]["id"]
         return result(item("社团", "decided", "最后定在西楼", second, third, revises=previous))
@@ -160,6 +162,55 @@ async def test_room_batching_idle_owner_only_and_total_budget(tmp_path):
             a.db.commit()
             assert await run.step()
             assert len(requests) == 3
+
+
+@pytest.mark.parametrize("same", [True, False])
+async def test_another_message_can_identify_only_the_same_speaker(tmp_path, same):
+    async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        subject = capture(a, "我周六加班", MEMBER if same else GROUP)
+        change = capture(a, "现在拿铁半糖", MEMBER)
+
+        async def handler(req):
+            return result(item("咖啡", "preference", "拿铁偏好半糖", change, subject=subject))
+
+        async with backend(handler) as rt:
+            assert await worker(admin, rt).step()
+        got = a.db.execute(
+            "SELECT v.author,s.n FROM memory_versions v JOIN memory_support s ON v.id=s.note"
+        ).fetchall()
+        assert got == ([(MEMBER.user, change)] if same else [])
+
+
+async def test_status_and_opening_charge_are_separate_from_user_quota(tmp_path):
+    from kasumi.config import Observer
+
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        enable(app.config)
+        opts = app.config.memory.observer
+        capture(admin.archive, "记忆里的话")
+        report = await send("/a memory status", ALICE)
+        assert "整理预算" in report and "待扫描 1" in report and "记忆里的话" not in report
+        assert "整理预算" not in await send("/a memory status", GROUP)
+        assert "整理预算" not in await send("/a memory status", BOB)
+        calls = []
+
+        async def handler(req):
+            calls.append(req)
+            return result()
+
+        today = datetime.now(BEIJING).date()
+        app.config.memory.observer = Observer(
+            **(opts.model_dump() | dict(opening_day=today, opening_usd=0.999999))
+        )
+        async with backend(handler) as rt:
+            assert not await worker(admin, rt).step() and not calls
+            assert "0.999999" in await send("/a memory status", ALICE)
+            app.config.memory.observer.opening_day = today.replace(year=2023, day=1)
+            assert await worker(admin, rt).step()
+            assert "0.000080" in await send("/a memory status", ALICE)
+            assert not app.model.prompts
 
 
 @pytest.mark.parametrize(

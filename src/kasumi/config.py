@@ -256,6 +256,14 @@ class Observer(Options):
     reset_day: int = Field(1, ge=1, le=31)
     batch_messages: int = Field(96, ge=4, le=160)
     idle_seconds: int = Field(600, ge=30, le=86400)
+    opening_day: date | None = None
+    opening_usd: float = Field(0, ge=0, le=100, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_opening(self) -> Self:
+        if self.opening_usd and self.opening_day is None:
+            raise ValueError("记忆整理期初用量需要指定实际发生日期")
+        return self
 
 
 class Memory(Options):

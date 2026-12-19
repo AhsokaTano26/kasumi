@@ -32,7 +32,7 @@ state 用 event 经历、proposed 提议、open 未完事项、decided 明确决
 cancelled 已取消、disputed 有分歧、preference 本人明确偏好、pattern 多日反复出现的倾向。
 只有明确确认才算决定。单人缺席不等于取消整件事，不能把个人意见当群体共识。
 sources 填支撑本条的原文数字 id，至多 8 个，必须含新片段。subject 对共同话题填 0，
-个人信息填该人自己的原文 id，不能根据他人评价推断。修正或推进同一件事时 revises 填 current 中对应 id，
+个人信息填 sources 中该人自己的原文数字 id，不能根据他人评价推断。修正或推进同一件事时 revises 填 current 中对应 id，
 保留已有主体，不同事件、新观点和并存事实填 0。最多 8 条，优先明确变化和未结事项。"""
 
 
@@ -136,7 +136,21 @@ def _pending(j: Journal, target: str, now: int) -> Batch | None:
             fields + " AND h.n<=? AND h.stamp>=? ORDER BY h.n DESC LIMIT 6",
             (*scope, cursor, rows[0][2] - 1200),
         ).fetchall()
-        for old in reversed(previous):
+        # Indexed replies may cross batches or days. Attach the actual parent,
+        # never the embedded quotation supplied by the current speaker.
+        parents = list(dict.fromkeys(r[5] for r in rows if r[5]))[:12]
+        candidates = {r[0]: r for r in previous}
+        if parents:
+            linked = db.execute(
+                fields
+                + " AND h.n<=? AND r.idx IN ("
+                + ",".join("?" for _ in parents)
+                + ") LIMIT 24",
+                (*scope, cursor, *parents),
+            ).fetchall()
+            for old in linked:
+                candidates[old[0]] = old
+        for old in sorted(candidates.values())[:12]:
             if result := extract(old):
                 data["context"].append(result[1])
     size = 0
@@ -202,13 +216,54 @@ def _options(model: str, batch: Batch) -> dict:
     )
 
 
+def _period(j: Journal, now: int):
+    opts = j.cfg.memory.observer
+    today = datetime.fromtimestamp(now, BEIJING).date()
+    offset = 0 if today >= _boundary(today, opts.reset_day) else -1
+    first = _boundary(today, opts.reset_day, offset)
+    reset = _boundary(today, opts.reset_day, offset + 1)
+    opening = (
+        round(opts.opening_usd * pricing.USD)
+        if opts.opening_day and first <= opts.opening_day < reset
+        else 0
+    )
+    return _midnight(first), reset, opening
+
+
+def status(j: Journal) -> str:
+    cfg, db = j.cfg, j.db
+    rooms = _rooms(cfg)
+    opts = cfg.memory.observer
+    start, reset, opening = _period(j, int(time.time()))
+    batches, spent = db.execute(
+        "SELECT count(*),coalesce(sum(amount),0) FROM memory_spend WHERE bot=? AND stamp>=?",
+        (cfg.qq.app_id, start),
+    ).fetchone()
+    pending = stored = 0
+    for target in rooms:
+        key = (cfg.qq.app_id, target)
+        pending += db.execute(
+            """SELECT count(*) FROM qq_history h JOIN qq_history_meta m USING(n)
+            WHERE h.bot=? AND h.room=? AND h.n>coalesce(
+                (SELECT through_n FROM memory_progress WHERE bot=? AND room=?),0)
+            AND m.kind IN ('message','ambient') AND m.hidden=0""",
+            (*key, *key),
+        ).fetchone()[0]
+        stored += db.execute(
+            "SELECT count(*) FROM memory_versions WHERE bot=? AND room=?", key
+        ).fetchone()[0]
+    return (
+        f"后台记忆整理{'开启' if rooms else '关闭'} · {opts.model} · {len(rooms)} 个聊天\n"
+        f"本期 {batches} 批 · 待扫描 {pending} 条 · 共存 {stored} 版记录\n"
+        f"整理预算已计 ${(spent + opening) / pricing.USD:.6f} / ${opts.budget_usd:g}（含预留和期初用量）\n"
+        f"{reset} 00:00 北京时间重置，独立于聊天额度。"
+    )
+
+
 def _reserve(j: Journal, options: dict, now: int) -> tuple[int, int] | None:
     """Persist a conservative full charge before I/O; crashes cannot reopen the budget."""
-    opts = j.cfg.memory.observer
-    cap = round(opts.budget_usd * pricing.USD)
-    today = datetime.fromtimestamp(now, BEIJING).date()
-    boundary = _boundary(today, opts.reset_day)
-    start = _midnight(boundary if today >= boundary else _boundary(today, opts.reset_day, -1))
+    start, _, opening = _period(j, now)
+    cap = round(j.cfg.memory.observer.budget_usd * pricing.USD) - opening
     # Count every UTF-8 byte as one token, allow schema/envelope overhead and a
     # cold cache write. No tools, images, retries or unbounded output are permitted.
     ceiling = len(json.dumps(options, ensure_ascii=False).encode("utf-8")) + 1024
@@ -291,6 +346,9 @@ class ObserverWorker:
                 return False
             fresh = {m["id"] for m in batch.data["messages"]}
             sources = fresh | {m["id"] for m in batch.data["context"]}
+            speakers = {
+                m["id"]: m["speaker"] for m in batch.data["context"] + batch.data["messages"]
+            }
             offered = {v["id"] for v in batch.data["current"]}
             kept = 0
             with j.db:
@@ -309,6 +367,20 @@ class ObserverWorker:
                         item = Observation.model_validate(entry)
                         if not fresh.intersection(item.sources):
                             continue
+                        if item.subject in speakers and item.subject not in item.sources:
+                            # The model may point at a different turn by this same
+                            # author. Bind to evidence only after local identity validation.
+                            actual = next(
+                                (
+                                    n
+                                    for n in item.sources
+                                    if speakers.get(n) == speakers[item.subject]
+                                ),
+                                None,
+                            )
+                            if not actual:
+                                continue
+                            item.subject = actual
                         j.record(
                             batch.peer,
                             item,
