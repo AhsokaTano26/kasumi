@@ -74,6 +74,7 @@ class Engine:
             admin.archive.on_clear = self.groups.clear
         self.harness = AgentHarness(config, store, model, admin)
         self.workers = Workers(config, store, self.harness, channel, self._busy)
+        self.observer: asyncio.Task | None = None
         self.slots = asyncio.Semaphore(config.chat.concurrency)
         # Raw images, base64, serialized JSON and the HTTP body overlap in memory.
         # Allow at least one configured batch. Text never queues behind this budget.
@@ -120,8 +121,20 @@ class Engine:
         self.workers.start(bot)
         if self.admin:
             self.admin.start()
+            if self.observer is None and self.config.memory.observer.budget_usd:
+                from kasumi.management.observer import ObserverWorker
+
+                worker = ObserverWorker(self.admin.journal, self.model)
+                self.observer = asyncio.create_task(worker.run(), name="kasumi-memory")
+
+    async def _stop_observer(self):
+        if self.observer:
+            self.observer.cancel()
+            await asyncio.gather(self.observer, return_exceptions=True)
+            self.observer = None
 
     async def settle(self) -> None:
+        await self._stop_observer()
         for peer in set(self.waiting) | set(self.routing):
             self._flush(peer)
         await self.drain()
@@ -130,6 +143,7 @@ class Engine:
             await self.admin.drain()
 
     async def close(self) -> None:
+        await self._stop_observer()
         await self.workers.close()
         self.jobs.clear()
         self.waiting.clear()

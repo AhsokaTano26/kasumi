@@ -187,6 +187,20 @@ class Runtime(AbstractAsyncContextManager):
         finally:
             await self.client.close()
 
+    async def observe(self, options: dict) -> tuple[str, dict[str, int]]:
+        """One non-streaming structured read. The caller owns its independent budget."""
+        if (
+            self.config.protocol != "responses"
+            or self.config.base_url != "https://api.openai.com/v1"
+        ):
+            raise ValueError("记忆整理只支持 OpenAI Responses")
+        with ModelLog("整理记忆", options["model"]) as stats:
+            async with stats.budget(min(45, self.config.timeout_seconds)):
+                with stats.measure(options):
+                    response = await self.client.responses.create(**options)
+                    stats.observe(response)
+                return _output(response, options["max_output_tokens"]), stats.rounds[-1]
+
     async def transcribe(self, audio: bytes, extension: str) -> str:
         model = self.config.transcription_model
         if (

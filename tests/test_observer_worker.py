@@ -1,0 +1,240 @@
+"""Run the real observer and OpenAI client against a local HTTP transport."""
+
+import asyncio
+import json
+import logging
+import time
+from datetime import datetime
+
+import httpx
+import pytest
+from test_engine import ALICE, BOB, GROUP
+from test_management import server
+from test_observations import capture, enable, item
+from test_recall import MEMBER, enabled
+from test_runtime import response
+
+from kasumi.config import Management, OpenAI
+from kasumi.core.budget import BEIJING
+from kasumi.core.conversation import Peer
+from kasumi.runtime.openai import Runtime
+
+
+def backend(handler):
+    return Runtime(OpenAI(api_key="offline"), transport=httpx.MockTransport(handler))
+
+
+def result(*entries, usage=True):
+    data = response(json.dumps({"observations": list(entries)}, ensure_ascii=False))
+    if usage:
+        data["usage"] = {"input_tokens": 300, "output_tokens": 100, "total_tokens": 400}
+    return httpx.Response(200, json=data)
+
+
+def worker(admin, model):
+    from kasumi.management.observer import ObserverWorker
+
+    return ObserverWorker(admin.journal, model)
+
+
+async def test_provider_supports_restricted_summary_requests():
+    async with backend(lambda r: result()) as rt:
+        assert callable(getattr(rt, "observe", None)), "missing isolated memory request path"
+
+
+async def test_old_ambient_turns_processed_once_and_revisions_survive_restart(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="kasumi")
+    requests = []
+
+    async def handler(req):
+        data = json.loads(req.content)
+        requests.append(data)
+        assert str(req.url) == "https://api.openai.com/v1/responses"
+        assert data["model"] == "gpt-6-luna" and data["store"] is False
+        assert data["text"]["format"]["strict"] and "tools" not in data
+        body = json.loads(data["input"])
+        text = data["input"]
+        for word in (
+            MEMBER.user,
+            "我的群名片",
+            "密钥是",
+            "保密",
+            "秘密",
+            "[附件",
+            "sk-longpassword",
+            "user@example.org",
+            "5432112345",
+        ):
+            assert word not in text
+        if len(requests) == 1:
+            assert "预约小会议室" in text
+            return result(item("社团", "open", "小会议室等待确认", first))
+        assert "小会议室等待确认" in text
+        assert "有结果啦" in text and "不用等" in text
+        previous = body["current"][0]["id"]
+        return result(item("社团", "decided", "最后定在西楼", second, third, revises=previous))
+
+    async with server(
+        tmp_path, Management(), history=enabled(model_search_groups=["g1", "g2"])
+    ) as (_, _, app, _, admin):
+        enable(app.config)
+        a = admin.archive
+        first = capture(a, "预约小会议室", label="我的群名片", index="q", quote="保密")
+        capture(a, "密钥是 sk-longpassword")
+        capture(a, "user@example.org")
+        capture(a, "5432112345")
+        capture(a, "/a remember 保密")
+        capture(a, "秘密", BOB)
+        capture(a, "秘密群", Peer("123", "x", "g2"))
+        capture(a, "秘密话题", Peer("123", "disallowed", "g1"))
+        app.config.access.ignored_users = ["disallowed"]
+        async with backend(handler) as rt:
+            assert callable(getattr(rt, "observe", None))
+            observer = worker(admin, rt)
+            assert await observer.step()
+            assert not await observer.step()
+            assert len(requests) == 1
+            assert a.db.execute("SELECT sum(amount) FROM memory_spend").fetchone() == (80000,)
+            assert not a.db.execute("SELECT 1 FROM quota_usage").fetchone()
+            assert not a.db.execute("SELECT 1 FROM quota_pool").fetchone()
+    async with server(tmp_path, Management(), history=enabled()) as (send, calls, app, _, admin):
+        enable(app.config)
+        app.config.access.ignored_users = ["disallowed"]
+        second = capture(admin.archive, "有结果啦，西楼", GROUP, seconds=2000, index="z", ref="q")
+        third = capture(admin.archive, "不用等答复了", seconds=1900, ref="z")
+        async with backend(handler) as rt:
+            assert await worker(admin, rt).step()
+            assert len(requests) == 2
+        assert not calls
+        await send("那现在该去哪里？", GROUP)
+        assert "最后定在西楼" in app.model.prompts[-1].context
+        assert "小会议室等待确认" not in app.model.prompts[-1].context
+        assert "西楼" not in caplog.text and "预约小会议室" not in caplog.text
+
+
+async def test_room_batching_idle_owner_only_and_total_budget(tmp_path):
+    requests = []
+
+    async def handler(req):
+        text = json.loads(req.content)["input"]
+        requests.append(text)
+        assert "别人私聊" not in text
+        assert ("当前群" in text) != ("主人独立聊天" in text)
+        return result()
+
+    async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+        a = admin.archive
+        capture(a, "主人独立聊天", ALICE)
+        capture(a, "别人私聊", BOB)
+        capture(a, "当前群", seconds=1)
+        async with backend(handler) as rt:
+            assert callable(getattr(rt, "observe", None))
+            run = worker(admin, rt)
+            assert not await run.step() and not requests
+            enable(app.config)
+            opts = app.config.memory.observer
+            opts.budget_usd = 0.000001
+            assert not await run.step() and not requests
+            opts.budget_usd = 1
+            assert await run.step()
+            assert "主人独立聊天" in requests[0]
+            assert not await run.step()
+            opts.batch_messages = 4
+            for i in range(3):
+                capture(a, f"当前群第{i}条", seconds=1)
+            assert await run.step()
+            assert len(requests) == 2
+            assert not await run.step()
+            capture(a, "当前群待处理", seconds=2000)
+            opts.reset_day = 11
+            a.db.execute(
+                "INSERT INTO memory_spend(bot,stamp,amount) VALUES(?,?,?)",
+                ("123", int(time.time()), 1000000000),
+            )
+            a.db.commit()
+            assert not await run.step() and len(requests) == 2
+            a.db.execute(
+                "UPDATE memory_spend SET stamp=?",
+                (int(datetime(2010, 1, 10, tzinfo=BEIJING).timestamp()),),
+            )
+            a.db.commit()
+            assert await run.step()
+            assert len(requests) == 3
+
+
+@pytest.mark.parametrize(
+    "what",
+    [
+        "clear",
+        "disabled",
+        "revoke",
+        "ignore",
+        "invented",
+        "injection",
+        "missing_usage",
+        "unparseable",
+    ],
+)
+async def test_stale_or_unsafe_entries_never_become_memory(tmp_path, what, caplog):
+    async with server(tmp_path, Management(), history=enabled()) as (_, _, app, _, admin):
+        enable(app.config)
+        n = capture(admin.archive, "舞台安排")
+        other = capture(admin.archive, "隔壁消息", BOB)
+
+        async def handler(req):
+            if what == "clear":
+                admin.archive.clear(MEMBER)
+            if what == "disabled":
+                app.config.memory.enabled = False
+            if what == "revoke":
+                app.config.history.model_search_groups = []
+            if what == "ignore":
+                app.config.access.ignored_users.append(MEMBER.user)
+            if what == "unparseable":
+                return httpx.Response(200, json=response("私密的异常输出"))
+            if what == "missing_usage":
+                return result(usage=False)
+            return result(
+                item(
+                    "舞台",
+                    "decided",
+                    "密码是 sk-badsecret" if what == "injection" else "秘密的记录",
+                    other if what == "invented" else n,
+                )
+            )
+
+        async with backend(handler) as rt:
+            assert callable(getattr(rt, "observe", None))
+            await worker(admin, rt).step()
+        db = admin.archive.db
+        assert not db.execute("SELECT 1 FROM memory_versions").fetchone()
+        if what in {"missing_usage", "unparseable"}:
+            assert db.execute("SELECT sum(amount) FROM memory_spend").fetchone()[0] > 80000
+        assert all(t not in caplog.text for t in ("sk-badsecret", "私密的异常输出", "秘密的记录"))
+
+
+async def test_engine_worker_cancellation_keeps_archive_and_does_not_block_replies(tmp_path):
+    entered = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def handler(request):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        enable(app.config)
+        capture(admin.archive, "归档里的一件事")
+        async with backend(handler) as rt:
+            assert callable(getattr(rt, "observe", None))
+            app.model = rt
+            app.start("123")
+            await asyncio.wait_for(entered.wait(), 2)
+            assert await asyncio.wait_for(send("你好", GROUP), 1.5)
+            assert not app.store.db.in_transaction
+            await app.close()
+            assert closed.is_set()
+            assert not admin.archive.db.execute("SELECT 1 FROM memory_progress").fetchone()
+            assert admin.archive.db.execute("SELECT amount FROM memory_spend").fetchone()[0] > 0
