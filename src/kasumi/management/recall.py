@@ -17,10 +17,10 @@ from kasumi.config import Settings
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
-from kasumi.management import observations
+from kasumi.management import observations, periods
 from kasumi.management.archive import Archive, room
 from kasumi.management.history_query import positive
-from kasumi.management.recall_query import MENTION, Query, UnknownAuthor, plan
+from kasumi.management.recall_query import MENTION, Query, UnknownAuthor, plan, wants_periods
 from kasumi.management.records import valid
 
 log = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ class Hit:
 
     @property
     def rank(self):
-        return self.matches, self.quality, self.n
+        return self.matches, self.quality, self.stamp, self.n
 
     def render(self):
         relation = f" 回复 #{self.parent}" if self.parent else ""
@@ -156,7 +156,7 @@ def _candidates(
         + weight
         + " AS relevance FROM qq_history h JOIN qq_history_meta m USING(n) WHERE "
         + scope
-        + "AND m.kind IN ('ambient','message','reply') AND m.hidden=0"
+        + "AND m.kind IN ('ambient','message','reply','import','import_bot') AND m.hidden=0"
     )
     if floor:
         lookup += " AND relevance>=?"
@@ -217,7 +217,7 @@ def _hit(
     db: sqlite3.Connection, q: Query, row, keys: tuple[str, ...], floor: int, *, parent: int = 0
 ) -> Hit | None:
     n, stamp, user, label, raw, kind, peer = row
-    reply = kind == "reply"
+    reply = kind in {"reply", "import_bot"}
     if reply:
         if peer.rpartition(":")[2] in q.ignored:
             return None
@@ -255,12 +255,14 @@ def _stats(db: sqlite3.Connection, q: Query, scope: str, args: list, phrase: str
         args.extend(q.ignored)
     rows = db.execute(
         """WITH source AS (
-            SELECT h.sender,h.label,h.stamp,substr(h.body,1,
+            SELECT h.sender,h.label,h.stamp,CASE WHEN m.kind='import' THEN
+                replace(replace(replace(h.body,'[图片]',''),'[表情]',''),'[视频]','')
+            ELSE substr(h.body,1,
                 min(coalesce(nullif(instr(h.body,char(10)||'[引用]'||char(10)),0),length(h.body)+1),
-                coalesce(nullif(instr(h.body,' [附件 '),0),length(h.body)+1))-1) AS body
+                coalesce(nullif(instr(h.body,' [附件 '),0),length(h.body)+1))-1) END AS body
             FROM qq_history h JOIN qq_history_meta m USING(n) WHERE """
         + scope
-        + """ AND m.kind IN ('ambient','message') AND m.hidden=0
+        + """ AND m.kind IN ('ambient','message','import') AND m.hidden=0
             ), counts AS (
                 SELECT *, instr(lower(body),lower(?))>0 AS hit FROM source
                 WHERE trim(body)<>'' AND body NOT IN ('[空消息]','[引用消息]','[仅 @ 了你]','[未解析的消息]')
@@ -352,6 +354,15 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
         )
     if not request:
         return Result()
+    if wants_periods(q) and request.sender and (not q.manual or not request.phrase):
+        timeline = periods.render(db, q, request, q.budget)
+        if timeline:
+            left = q.budget - len(timeline) - 1
+            if q.manual and left >= 160:
+                prior = observations.render(db, replace(q, budget=left), request=request)
+                if prior:
+                    timeline += "\n" + prior
+            return Result(timeline, timeline.count("日#"))
     if q.operation == "timeline":
         return Result(observations.render(db, q, request=request))
     sender, keys, floor = request.sender, request.keys, request.floor
@@ -364,14 +375,18 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
             scope += "AND h.peer=? "
             args.append(Peer(q.peer.bot, sender, q.peer.group).key)
     elif not keys:
-        scope += "AND m.kind<>'reply' "
+        scope += "AND m.kind NOT IN ('reply','import_bot') "
     if q.operation == "stats":
         return _stats(db, q, scope, args, request.phrase)
     select = (
         "SELECT h.n,h.stamp,h.sender,h.label,substr(h.body,1,1201),m.kind,h.peer "
         "FROM qq_history h JOIN qq_history_meta m USING(n) "
     )
-    where = "WHERE " + scope + "AND m.kind IN ('ambient','message','reply') AND m.hidden=0 "
+    where = (
+        "WHERE "
+        + scope
+        + "AND m.kind IN ('ambient','message','reply','import','import_bot') AND m.hidden=0 "
+    )
     if q.operation == "thread":
         number = positive(q.text.strip().removeprefix("#"))
         row = db.execute(select + where + "AND h.n=?", (*args, number)).fetchone()
@@ -380,7 +395,8 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
         hits = _thread(db, q, root, select, where, args)
         text = "\n".join(h.render() for h in sorted(hits, key=lambda h: h.n))
         return Result(("[当前聊天引用链，按原文核实]\n" + text)[: q.budget], len(hits))
-    ids = _candidates(db, scope, args, keys, floor)
+    marks = periods.highlight_ids(db, q, request)
+    ids = sorted(set(_candidates(db, scope, args, keys, floor)) | marks)
     if not ids:
         return Result()
     placeholders = ",".join("?" for _ in ids)
@@ -395,7 +411,8 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
         bucket.append(hit)
     # An update may contain none of the original words. Verified links and nearby
     # speech are different kinds of evidence. Never invent a link from adjacency.
-    replies = []
+    relevant = [hit for hits in days.values() for hit in hits if hit.n in marks and hit.matches]
+    replies = _spread(sorted(relevant, key=lambda hit: (hit.stamp, hit.n)), 4)
     if not sender and days and keys and request.wide:
         best = max((h for hits in days.values() for h in hits), key=lambda h: h.rank)
         linked = _thread(db, q, best, select, where, args)
@@ -408,9 +425,9 @@ def _read(db: sqlite3.Connection, q: Query) -> Result:
                 select
                 + "JOIN qq_history_refs r USING(n) "
                 + where
-                + "AND h.n>? AND h.stamp>? AND h.stamp<=? AND r.parent IS NULL "
-                "AND m.kind<>'reply' ORDER BY h.n LIMIT 4",
-                (*args, best.n, best.stamp, best.stamp + 120),
+                + "AND h.stamp>? AND h.stamp<=? AND r.parent IS NULL "
+                "AND m.kind NOT IN ('reply','import_bot') ORDER BY h.stamp,h.n LIMIT 4",
+                (*args, best.stamp, best.stamp + 120),
             )
             for row in rows:
                 if other := _hit(db, q, row, (), 0):
@@ -430,11 +447,22 @@ def read(path: Path, q: Query) -> Result:
         sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
     ) as db:
         db.execute("PRAGMA query_only=ON")
-        until = time.monotonic() + 0.45
+        # A whole-room literal count and multi-term search both scan visible text.
+        # Bound the extra allowance to large archives and explicit time series.
+        large = db.execute(
+            "SELECT 1 FROM qq_history WHERE bot=? AND room=? LIMIT 1 OFFSET 50000",
+            (q.peer.bot, room(q.peer)),
+        ).fetchone()
+        seconds = (
+            2.5 if large and q.operation == "stats" else 1.5 if large or wants_periods(q) else 0.45
+        )
+        until = time.monotonic() + seconds
         db.set_progress_handler(lambda: time.monotonic() >= until, 2000)
         if not q.state_chars:
             return _read(db, q)
-        state = observations.render(db, q)
+        state = observations.render(
+            db, replace(q, state_chars=min(q.state_chars, 320)) if wants_periods(q) else q
+        )
         if not state:
             return _read(db, q)
         rest = q.budget - len(state) - 1

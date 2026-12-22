@@ -55,6 +55,7 @@ class Archive:
             CREATE INDEX IF NOT EXISTS archive_by_time ON qq_history(bot,stamp);
             CREATE INDEX IF NOT EXISTS archive_timeline ON qq_history(bot,room,stamp,n);
             CREATE INDEX IF NOT EXISTS archive_author ON qq_history(bot,peer,n);
+            CREATE INDEX IF NOT EXISTS archive_label ON qq_history(bot,room,lower(label),sender,n);
             CREATE TABLE IF NOT EXISTS qq_history_meta(
                 n INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE,
                 kind TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0

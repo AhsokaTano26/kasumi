@@ -30,7 +30,16 @@ _HISTORY = re.compile(
     r"上次|最早|更早|以前|之前|后来|当时|从前|过去|曾经|平时|回顾|历史|记得|说过|聊过|提过|一直以来|昨天|前天|上周|上星期|上个?月"
 )
 _PERIOD = re.compile(r"(昨天|前天|上周|上星期|上个?月)(?!之前|以后|以来|起)")
-_NAMED = re.compile(r"^(?:关于|请问)?([\w·-]{2,24}?)(?=" + _HISTORY.pattern + r")")
+_NAMED = re.compile(r"^(?:关于|请问)?([\w·-]{2,24}?)\s*(?=" + _HISTORY.pattern + r")")
+_CHANGE = re.compile(
+    r"时间线|时间轴|变迁|转变|变[化换]|阶段|前后对比|活跃|近况|状态|经历|画像|演变"
+)
+_NAMED_CHANGE = re.compile(
+    r"^(?:(?:请你?|帮我|能否|能不能|可以|给我|一下|分析|回顾|介绍|总结|梳理|说说|看看|聊聊|关于|群里|对比|你觉得|结合历史)\s*){0,8}"
+    r"([\w·-]{1,24}?)\s*(?=(?:的|最近|这段时间|这个人|过去|以前|一直以来|从前|近来|这[一两半]年|"
+    r"现在[和跟与]以前|以前[和跟与]现在|有(?:什么|哪些|何)){0,4}"
+    r"(?:活跃|状态|变化|变换|时间线|时间轴|近况|经历|变迁|转变|各阶段|画像|从.+到))"
+)
 _NAMED_SOCIAL = re.compile(
     r"^(?:关于|请问|说说|聊聊|群里的)?([\w·-]{2,24}?)(?=的?(?:偏好|口味|喜欢|爱好|习惯|"
     r"(?:长期)?兴趣|擅长|经常|画像|印象|讨厌|跟谁|和谁|搭档|互动|口头禅|常用语|转述|"
@@ -95,6 +104,14 @@ class Plan:
 
 class UnknownAuthor(ValueError):
     """The requested author cannot be safely identified in this chat."""
+
+
+def wants_periods(q: Query) -> bool:
+    if not q.peer.group:
+        return False
+    if q.manual:
+        return q.operation == "timeline"
+    return bool(_CHANGE.search(q.text))
 
 
 def _period(text: str, stamp: int) -> tuple[str, int, int]:
@@ -178,18 +195,23 @@ def _author(db: sqlite3.Connection, q: Query, source: str, text: str) -> str | N
             authors.update(aliases(db, q.peer, name, q.before, q.profile_owners, q.ignored))
         if len(authors) > 1:
             return None
-    for uid, label in db.execute(
-        "SELECT DISTINCT h.sender,h.label FROM qq_history h JOIN qq_history_meta m USING(n) "
-        "WHERE h.bot=? AND h.room=? AND h.n<? AND m.kind IN ('message','ambient') "
-        "AND h.label<>h.sender AND h.label<>'' AND " + clause,
-        (*scope, explicit or text),
-    ):
-        if explicit or re.search(
-            r"@" + re.escape(label) + r"(?=$|[\s，。！？、,!?的])", text, re.I
+    # Live names take precedence over discarded aliases in old QQ exports.
+    # Never pool accounts using a nickname. More than one match remains ambiguous.
+    for kinds in ("('message','ambient')", "('import')"):
+        for uid, label in db.execute(
+            "SELECT DISTINCT h.sender,h.label FROM qq_history h JOIN qq_history_meta m USING(n) "
+            f"WHERE h.bot=? AND h.room=? AND h.n<? AND m.kind IN {kinds} "
+            "AND h.label<>h.sender AND h.label<>'' AND " + clause,
+            (*scope, explicit or text),
         ):
-            authors.add(uid)
-            if len(authors) > 1:
-                return None
+            if explicit or re.search(
+                r"@" + re.escape(label) + r"(?=$|[\s，。！？、,!?的])", text, re.I
+            ):
+                authors.add(uid)
+                if len(authors) > 1:
+                    return None
+        if authors:
+            break
     return next(iter(authors), "")
 
 
@@ -206,6 +228,16 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
             source = "from=mentioned"
         elif q.peer.group and MENTION.search(text):
             source = "alias"
+        elif q.peer.group and wants_periods(q) and (name := _NAMED_CHANGE.search(text)):
+            source = "from=me" if name[1] == "我" else "name=" + name[1]
+        elif (
+            q.peer.group
+            and wants_periods(q)
+            and len(words := re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,31}", text)) == 1
+            and not q.reference
+            and not _SELF.search(text)
+        ):
+            source = "name=" + words[0]
         elif _SELF.search(text):
             source = "from=me"
         elif q.reference:
@@ -221,6 +253,11 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
     sender = ""
     if source:
         sender = _author(db, q, "" if source == "alias" else source, text)
+        if sender == "" and source.startswith("name=") and not q.manual and wants_periods(q):
+            words = re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,31}", text)
+            if len(words) == 1 and source != "name=" + words[0]:
+                source = "name=" + words[0]
+                sender = _author(db, q, source, text)
         if sender == "" and source.startswith("name=") and not q.manual:
             source = ""
         elif not valid(sender) or sender in q.ignored:
@@ -228,7 +265,7 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
                 return None
             raise UnknownAuthor
     keys = terms(text, literal=q.manual)
-    historical = bool(start or _HISTORY.search(text))
+    historical = bool(start or _HISTORY.search(text) or (sender and wants_periods(q)))
     wide = q.manual or bool(sender) or historical
     if not keys and q.manual and text:
         keys = (text.casefold()[:100],)
