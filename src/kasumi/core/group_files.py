@@ -131,7 +131,7 @@ class GroupFiles:
         job.enter("读取群文件")
         limit = remaining = self.cfg.qq.group_file_chars
         excerpts = []
-        issues = [msg.file_issue] if msg.file_issue else []
+        issues = [msg.file_issue] if msg.file_issue and not source else []
         async with self._slot:
             for i, file in enumerate(files, 1):
                 if i > MAX_FILES or not remaining:

@@ -201,6 +201,12 @@ def _extract(
                 raw = attachment_labels(
                     raw, images=forwarded, documents=documents if group_files else None
                 )
+                if (
+                    group_files
+                    and raw in {"[文件]", "[群文件]"}
+                    and not (documents or obj.get("attachments"))
+                ):
+                    issue = "引用中只有文件标记，请重新发送原文件并 @ 我。"
             body.append(render(raw, local, nested=True))
         body.append(_card(obj))
         for item in _items(obj.get("attachments"), 6):
@@ -241,6 +247,8 @@ def _extract(
                 assets.append(Attachment("image", url))
         for name, url in documents:
             asset = _asset({"filename": name, "url": url}, "file")
+            if not asset or asset.kind not in DOCUMENTS:
+                issue = "这种群文件暂不支持，请转成 PDF、Office 文档或 TXT 再发。"
             if asset and asset.kind in DOCUMENTS and asset not in assets and len(assets) < 12:
                 assets.append(asset)
         text = " ".join(filter(None, body))

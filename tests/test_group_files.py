@@ -285,6 +285,37 @@ async def test_qq_index_only_quote_without_ext(tmp_path):
         assert reqs == ["/plan"] and "Selection123" in app.model.prompts[-1].context
 
 
+async def test_placeholder_falls_back_only_to_live_reference(tmp_path, monkeypatch):
+    monkeypatch.setattr("kasumi.core.group_files.monotonic", lambda: 100)
+    async with room(tmp_path) as (app, gw, reqs, calls):
+        gw._dispatch(event("", idx="source", author="bob", ambient=True, attachments=[file()]))
+        node = {"message_type": 103, "msg_elements": [{"msg_idx": "source", "content": "[文件]"}]}
+        gw._dispatch(event("看看", idx="live", **node))
+        await app.drain()
+        assert "Selection123" in app.model.prompts[-1].context
+        assert "只有文件标记" not in app.model.prompts[-1].context
+        monkeypatch.setattr("kasumi.core.group_files.monotonic", lambda: 701)
+        gw._dispatch(event("再看看", idx="expired", **node))
+        await app.drain()
+        assert reqs == ["/plan"] and len(app.model.prompts) == 1
+        assert "重新发送原文件" in replies(calls)
+
+
+async def test_exact_size_and_partial_failure(tmp_path):
+    async with room(tmp_path, {"/plan": b"a" * 10_000_000}) as (app, gw, reqs, _):
+        gw._dispatch(
+            event(
+                "概括",
+                attachments=[file("too.txt", "oversize", size=10_000_001), file(size=10_000_000)],
+            )
+        )
+        await app.drain()
+        assert reqs == ["/plan"]
+        (prompt,) = app.model.prompts
+        assert "第 1 份" in prompt.context and "已截断" in prompt.context
+        assert "a" * 12_000 in prompt.context
+
+
 async def test_forwarded_row_and_direct_pdf_are_local_text_on_wire(tmp_path):
     payloads = []
 
