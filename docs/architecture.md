@@ -42,6 +42,7 @@ flowchart LR
 
 - [网关](../src/kasumi/channels/gateway.py)获取 WSS 地址并处理 Hello、Identify、心跳和重连。默认订阅 `GROUP_AND_C2C_EVENT`，只有显式启用入群审核的应用才另订阅 `GROUP_MEMBER_EVENT`。断线时优先以原会话和序号 Resume，登录态失效后重新 Identify。进程重启重新登录。
 - [消息解码](../src/kasumi/channels/elements.py)读取事件正文、成员、引用、分享卡片和附件，只提取允许的消息索引。聊天命令只从本条正文解析。平台参考转写、引用、文档及模型输出不能执行管理命令。
+- [群文件](../src/kasumi/core/group_files.py)按当前事件的附件或同群原消息编号读取。群名单独立于通用附件设置。直接 @ 才能触发，下载前后和模型调用时复查权限。文档顺序提取并共享本轮文字上限，摘录仅进入本轮资料，停用联网、工具和画图。
 - `GROUP_AT_MESSAGE_CREATE` 已经表明收件人。`GROUP_MESSAGE_CREATE` 先检查外层 `mentions` 是否有 `is_you = true` 的单独提及。两种直接 @ 都走相同的群准入、去重和限流流程，只有未直接 @ 的全量消息才检查 `full_groups`。没有正文、附件、卡片或引用时，解码器为纯 @ 设置独立标志。消息合并后仍为纯 @ 才本地应答，不打断推理。
 - [调度器](../src/kasumi/core/engine.py)按 AppID、群或私聊和成员隔离状态。先判断准入，再按消息 ID 和可用的消息索引去重。普通调度去重记录保留约一天。启用长期记录后，还会匹配归档中同一人消息 ID 与索引的摘要。模型、下载、QQ 发送和管理请求均不在 WebSocket 读循环里等待。
 - [群上下文](../src/kasumi/core/groups.py)仅在 `group_context` 列出的群中保存有时限的公开发言。处理普通发言还需 `full_groups` 和平台授权。全量群仅允许单独的个人额度查询免 @，仍做准入、去重和频率检查。可识别的引用回复能唤起机器人，连续引用会降温。群缓存和私聊引用缓存都只在内存中。

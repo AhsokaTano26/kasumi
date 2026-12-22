@@ -12,6 +12,7 @@ services:
       retries: 3
     environment:
       KASUMI_QUOTA_FILE: ${KASUMI_QUOTA_FILE:-}
+      KASUMI_GROUP_FILE_GROUPS: ${KASUMI_GROUP_FILE_GROUPS:-}
       QQ_BOT_ID: ${QQ_BOT_ID:-}
       QQ_BOT_SECRET: ${QQ_BOT_SECRET:-}
       QQ_USE_WEBSOCKET: ${QQ_USE_WEBSOCKET:-true}

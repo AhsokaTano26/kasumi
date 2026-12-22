@@ -66,6 +66,8 @@ def qq_features(settings: Settings) -> str:
         f" · 模型历史检索 私聊{flag(search_private)} · 群授权 {len(search_groups)} 个"
         f" · {features(settings)}"
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
+        f" · 群文件阅读 直接 @ 授权 {len(set(settings.qq.group_file_groups))} 个群"
+        f"（本地提取，单份 {settings.qq.max_group_file_bytes:,} 字节，每轮 {settings.qq.group_file_chars:,} 字）"
         f" · 主人授权改码 {flag(settings.service.self_edit and bool(settings.access.owners))}"
         f" · 只读排查 {flag(settings.service.diagnostics and bool(settings.access.owners))}"
         f" · {images}"

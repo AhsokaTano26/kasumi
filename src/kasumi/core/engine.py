@@ -14,7 +14,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from kasumi.config import Settings
-from kasumi.core.attachments import MOTION
+from kasumi.core.attachments import DOCUMENTS, MOTION, DocumentError
 from kasumi.core.bubbles import clean_reply, has_code
 from kasumi.core.commands import (
     HELP,
@@ -36,6 +36,7 @@ from kasumi.core.conversation import (
     private_identity_question,
 )
 from kasumi.core.drawing import GeneratedImage, ImageUploadError
+from kasumi.core.group_files import GroupFiles
 from kasumi.core.groups import GroupContext
 from kasumi.core.harness import AgentHarness, AgentTurn
 from kasumi.core.image_errors import ImageFailure, image_notice
@@ -78,8 +79,9 @@ class Engine:
         self.admin = admin
         self.quotas = Quotas(config, store.db)
         self.groups = GroupContext(config.chat)
+        self.group_files = GroupFiles(config, channel)
         if admin:
-            admin.archive.on_clear = self.groups.clear
+            admin.archive.on_clear = self._clear_context
         self.harness = AgentHarness(config, store, model, admin)
         self.workers = Workers(config, store, self.harness, channel, self._busy)
         self.observer: asyncio.Task | None = None
@@ -175,6 +177,10 @@ class Engine:
         times.append(now)
         return True
 
+    def _clear_context(self, peer: Peer, whole: bool = False) -> None:
+        self.groups.clear(peer, whole)
+        self.group_files.clear(peer, whole)
+
     def submit(self, message: Message) -> None:
         peer = message.peer
 
@@ -233,10 +239,15 @@ class Engine:
                     log.info("仅归档 %s 未配置本群 group_context", message.log_id)
                     return
                 return filtered("普通群消息未启用上下文或归档")
-            if not context or not self.groups.is_reply(message):
+            if (
+                not context
+                or not self.groups.is_reply(message)
+                or self.group_files.selected(message)
+            ):
                 if not self.store.accept(peer.key, message.id, message.index):
                     return filtered("重复消息")
                 if context:
+                    self.group_files.remember(message)
                     self.groups.add(message)
                 if self.admin:
                     self.admin.observe(message, False)
@@ -270,6 +281,7 @@ class Engine:
         elif private_identity_question(message, self.config.access):
             self._notice(message, "这件事我只在和本人私聊时说哦♪")
         elif not self.groups.repeated(message):
+            self.group_files.remember(message)
             self._debounce(self.groups.add(message))
         else:
             filtered("群内重复发言")
@@ -345,6 +357,9 @@ class Engine:
             self.waiting[peer] = Pending(message, start, task)
 
     def _fits(self, first: Message, last: Message, combined: Message) -> bool:
+        # Do not merge an explicit file selection with unrelated or unaddressed input.
+        if self.group_files.selected(first) or self.group_files.selected(last):
+            return False
         count = len(combined.images) + sum(f.kind in MOTION for f in combined.files)
         return (
             len(combined.text) <= self.config.chat.input_chars
@@ -646,7 +661,7 @@ class Engine:
                     if self.admin:
                         self.admin.clear(peer)
                     else:
-                        self.groups.clear(peer)
+                        self._clear_context(peer)
                     reply = "已清除本人在本聊天中的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择。"
                 else:
                     reply = "发送 /a clear confirm 会删除本人在本聊天中的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择。"
@@ -928,6 +943,15 @@ class Engine:
             finally:
                 report.cancel()
                 await asyncio.gather(report, return_exceptions=True)
+        except DocumentError as error:
+            if (
+                self.jobs.get(job.sid) is job
+                and not job.silent
+                and message.peer.allowed(self.config.access)
+            ):
+                job.delivering = True
+                await self._send_text(replace(message, seq=1 + job.used), str(error))
+            return "群文件未读取"
         except QuotaExceeded as error:
             log.info("%s额度不足 %s", error.scope, message.log_id)
             if self.jobs.get(job.sid) is job and not (job.silent or message.ambient):
@@ -974,7 +998,7 @@ class Engine:
                 group=bool(job.peer.group),
                 used=job.used,
                 style=self._style(job.peer),
-                images=folders(self.config, job.peer),
+                images=None if reply.group_file else folders(self.config, job.peer),
                 prefix=live.prefix,
                 markdown=rich,
             )
@@ -1178,7 +1202,18 @@ class Engine:
     async def _generate(self, job: Job, message: Message, live: LiveReply):
         peer = message.peer
         async with self._reserve_images(message), self.slots:
-            text, images, pdf, excerpts = await self._inputs(job, message)
+            reading = await self.group_files.read(message, job)
+            prepared = message
+            if reading:
+                prepared = replace(
+                    message,
+                    pdf=None,
+                    files=tuple(f for f in message.files if f.kind not in DOCUMENTS),
+                )
+            text, images, pdf, excerpts = await self._inputs(job, prepared)
+            if reading:
+                text = (text + "\n[已附本轮群文件文字摘录]").strip()
+                excerpts.extend(reading.excerpts)
             job.enter("加载人格和记忆")
             job.seen, notes = self.store.notes(peer.key, job.sid)
             job.group_seen, group = self.groups.context(message, job.sid)
@@ -1193,6 +1228,7 @@ class Engine:
                     context=(*excerpts, *notes, group),
                     style=self._style(peer),
                     progress=job.advance,
+                    file_check=reading.verify if reading else None,
                     on_text=live.feed if not live.blocked else None,
                     can_deliver=lambda: (
                         self.jobs.get(job.sid) is job
@@ -1200,9 +1236,11 @@ class Engine:
                     ),
                 )
             )
-            if images:
+            if images or reading:
                 # Only the prepared text is used during delivery. Progress callbacks
                 # also close over the original turn and its base64 strings.
-                request = replace(reply.request, images=(), progress=None, on_text=None, tools=None)
+                request = replace(
+                    reply.request, images=(), context="", progress=None, on_text=None, tools=None
+                )
                 return replace(reply, request=request)
             return reply

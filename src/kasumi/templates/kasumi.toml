@@ -1,6 +1,9 @@
 # Kasumi 本地配置。凭证放在环境变量或启动目录的 .env 中。
 [qq]
 full_groups = []  # 全量模式下允许读取未 @ 的普通消息的群 OpenID。只响应直接 @ 时留空
+group_file_groups = []  # 仅群内直接 @，本地提取随发、引用或转发的文档
+max_group_file_bytes = 10000000 # 单份文件大小上限
+group_file_chars = 12000 # 每轮所有群文件共享的文字上限
 quote_replies = false  # 自动引用发送者的消息
 markdown = true  # 单聊和群聊用 QQ 自定义 Markdown 回复，命令、进度和主动推送保留纯文本
 stream_private = false # 可选实时显示私聊正文，需 openai.stream 和 QQ 流式消息权限

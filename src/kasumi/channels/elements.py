@@ -114,9 +114,18 @@ def _card(obj: dict) -> str:
     return f"[分享卡片] {info}" if info else ""
 
 
+def _filename(item: dict) -> str:
+    name = item.get("filename")
+    if not isinstance(name, str):
+        return ""
+    name = name.strip()
+    return name if len(name) <= 255 else name[:238] + "…" + name[-16:]
+
+
 def _asset(item: dict, mime: str) -> Attachment | None:
-    name = _string(item.get("filename"), 100)
-    ext = name.lower().rpartition(".")[2]
+    name = _filename(item)
+    stem, _, suffix = name.rpartition(".")
+    ext = suffix.lower() if stem else ""
     source = item.get("voice_wav_url" if mime == "voice" else "url")
     if not isinstance(source, str) or not 0 < len(source) <= 8192:
         return None
@@ -128,7 +137,9 @@ def _asset(item: dict, mime: str) -> Attachment | None:
         kind = "mp4"
     elif mime.startswith("image/") or mime == "image":
         kind = "image"
-    elif mime == "application/pdf" or (mime == "file" and ext == "pdf"):
+    elif mime == "application/pdf" or (
+        mime in {"file", "application/octet-stream", ""} and ext == "pdf"
+    ):
         kind = "pdf"
     elif ext in DOCUMENTS - {"pdf"} and mime != "video":
         kind = ext
@@ -137,11 +148,13 @@ def _asset(item: dict, mime: str) -> Attachment | None:
     else:
         return None
     size = item.get("size")
-    return Attachment(kind, source, name, size if type(size) is int and 0 < size < 10**12 else 0)
+    if isinstance(size, str) and size.isascii() and size.isdecimal() and len(size) <= 18:
+        size = int(size)
+    return Attachment(kind, source, name, size if type(size) is int and size > 0 else 0)
 
 
 def _extract(
-    data: dict, auxiliary: bool, names: dict[str, str], log_id: str
+    data: dict, auxiliary: bool, names: dict[str, str], log_id: str, group_files: bool
 ) -> tuple[
     tuple[str, ...],
     str,
@@ -149,11 +162,13 @@ def _extract(
     tuple[Attachment, ...],
     tuple[Embedded, ...],
     tuple[Attachment, ...],
+    str,
 ]:
     assets = []
     images, notes = [], []
     files = []
     pdf = None
+    issue = ""
     todo = [(data, 0)]
     embedded = []
     seen = set()
@@ -174,6 +189,7 @@ def _extract(
         kind = KINDS.get(typ, "") if type(typ) is int else ""
         body = []
         forwarded: list[str] = []
+        documents: list[tuple[str, str]] = []
         if depth or auxiliary:
             local = names | mentions(_items(obj.get("mentions"))) if depth else names
             # The WebSocket bounds the event. Keep complete nodes, including
@@ -181,12 +197,14 @@ def _extract(
             raw = obj.get("content")
             raw = raw.strip() if isinstance(raw, str) else ""
             raw_chars += len(raw)
-            if depth or typ in (101, 102):
-                raw = attachment_labels(raw, images=forwarded)
+            if depth or typ in (101, 102, "101", "102"):
+                raw = attachment_labels(
+                    raw, images=forwarded, documents=documents if group_files else None
+                )
             body.append(render(raw, local, nested=True))
         body.append(_card(obj))
         for item in _items(obj.get("attachments"), 6):
-            mime = _string(item.get("content_type")).lower()
+            mime = _string(item.get("content_type")).partition(";")[0].strip().lower()
             if depth:
                 media = mime.partition("/")[0]
                 label = {"voice": "语音", "image": "图片", "video": "视频"}.get(media, "文件")
@@ -195,6 +213,16 @@ def _extract(
                 body.append("[语音转写] " + asr)
                 continue
             asset = _asset(item, mime)
+            if (
+                group_files
+                and not asset
+                and mime in {"file", "application/pdf", "application/octet-stream"}
+            ):
+                issue = (
+                    "这种群文件暂不支持，请转成 PDF、Office 文档或 TXT 再发。"
+                    if item.get("url")
+                    else "QQ 没有提供群文件下载地址，请重新发送文件并 @ 我。"
+                )
             if not asset or asset in assets or len(assets) >= 12:
                 continue
             assets.append(asset)
@@ -211,6 +239,10 @@ def _extract(
             if url not in images and len(assets) < 12:
                 images.append(url)
                 assets.append(Attachment("image", url))
+        for name, url in documents:
+            asset = _asset({"filename": name, "url": url}, "file")
+            if asset and asset.kind in DOCUMENTS and asset not in assets and len(assets) < 12:
+                assets.append(asset)
         text = " ".join(filter(None, body))
         if depth:
             label = _label(obj.get("author"))
@@ -252,11 +284,17 @@ def _extract(
         tuple(dict.fromkeys(files))[:3],
         tuple(embedded),
         tuple(assets),
+        issue,
     )
 
 
 def decode(
-    app_id: str, frame: dict[str, Any], *, full_groups: Sequence[str] = (), record_all: bool = False
+    app_id: str,
+    frame: dict[str, Any],
+    *,
+    full_groups: Sequence[str] = (),
+    record_all: bool = False,
+    group_file_groups: Sequence[str] = (),
 ) -> Message | None:
     kind = frame.get("t")
     if frame.get("op") != 0 or kind not in (
@@ -302,14 +340,18 @@ def decode(
     except ValueError:
         return filtered("发送者或群标识无效")
     typ = data.get("message_type")
-    auxiliary = typ in (3, 101, 102) or isinstance(data.get("ark_data"), dict)
-    imgs, quote, pdf, files, embedded, assets = _extract(data, auxiliary, names, log_id)
+    auxiliary = typ in (3, 101, 102, "3", "101", "102") or isinstance(data.get("ark_data"), dict)
+    imgs, quote, pdf, files, embedded, assets, issue = _extract(
+        data, auxiliary, names, log_id, bool(gid and gid in group_file_groups)
+    )
     refs = indices(data)
     if typ in (103, "103") and "ref_msg_idx" not in refs:
         parent = next(_items(data.get("msg_elements")), {}).get("msg_idx")
         if isinstance(parent, str) and INDEX.fullmatch(parent) and parent != refs.get("msg_idx"):
             refs["ref_msg_idx"] = parent
     text = "" if auxiliary else render(content, names).strip()
+    if group and gid in group_file_groups:
+        text = attachment_labels(text)
     # A QQ reply has its own top-level author and content. Never parse a nested
     # message, a forward or an unknown structured payload as a control request.
     body_kind = "other"
@@ -320,7 +362,7 @@ def decode(
             body_kind = "text"
     if re.fullmatch(r"[\s\u200b\ufeff]+", text):
         text = ""
-    bare = not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx"))
+    bare = not (text or imgs or quote or pdf or files or refs.get("ref_msg_idx") or issue)
     unsupported = False
     if bare:
         # GROUP_AT itself is the address. QQ strips the leading mention, so
@@ -390,9 +432,8 @@ def decode(
         record_only="unsupported" if unsupported else "ambient" if archive_only else "",
         log_id=log_id,
         files=files,
+        file_issue=issue,
         names=tuple(
-            name
-            for item in _items(data.get("attachments"), 6)
-            if (name := _string(item.get("filename"), 100))
+            name for item in _items(data.get("attachments"), 6) if (name := _filename(item))
         ),
     )

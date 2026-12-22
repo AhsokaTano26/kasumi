@@ -144,6 +144,7 @@ def merge(first: Message, last: Message) -> Message:
         images=tuple(dict.fromkeys(first.images + last.images)),
         assets=tuple(dict.fromkeys(first.assets + last.assets))[:12],
         files=tuple(dict.fromkeys(first.files + last.files)),
+        file_issue=first.file_issue or last.file_issue,
         names=tuple(dict.fromkeys(first.names + last.names)),
         handoff=last.handoff or first.handoff,
         sender=last.sender or first.sender,

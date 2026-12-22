@@ -155,6 +155,7 @@ class Message:
     mentioned_users: tuple[str, ...] = field(default=(), compare=False, repr=False)
     # Set on an admitted foreground request, never deserialized from the wire.
     profile_target: str = field(default="", compare=False, repr=False)
+    file_issue: str = ""
 
     @property
     def has_media(self) -> bool:
@@ -176,6 +177,7 @@ class Channel(Protocol):
     async def load_pdf(self, url: str) -> str | None: ...
     async def load_voice(self, url: str) -> bytes | None: ...
     async def load_attachment(self, file: Attachment) -> str | None: ...
+    async def load_group_file(self, group: str, file: Attachment) -> str: ...
 
 
 @dataclass(frozen=True)

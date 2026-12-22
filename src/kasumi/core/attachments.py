@@ -29,6 +29,10 @@ DOCUMENTS = {
 }
 
 
+class DocumentError(Exception):
+    """A fixed, public explanation. Never include a URL or a parser exception."""
+
+
 # QQ sometimes serializes forwarded media into lines in an embedded text node.
 # The filename, dimensions and signed URL are transient, never prompt text.
 _ROW = re.compile(
@@ -39,18 +43,32 @@ _PHOTO = re.compile(
     r"(?P<url>(?:https:)?//multimedia\.nt\.qq\.com(?:\.cn)?/download\?[^\s<>\\#]{1,8100})[ \t]*",
     re.I,
 )
+_FILE = re.compile(
+    r"[ \t]+文件名[：:][ \t]*(?P<name>[^\r\n]{1,255}?)"
+    r"(?:[ \t]+大小[：:][ \t]*[0-9.,]+[ \t]*[KMGT]?B?)?[ \t]+URL[：:][ \t]*"
+    r"(?P<url>(?:https:)?//multimedia\.nt\.qq\.com(?:\.cn)?/download\?[^\s<>\\#]{1,8100})[ \t]*",
+    re.I,
+)
 
 
-def attachment_labels(text: str, *, images: list[str] | None = None) -> str:
-    """Only the decoder of a current quote may collect image URLs. Never fetch here."""
+def attachment_labels(
+    text: str, *, images: list[str] | None = None, documents: list[tuple[str, str]] | None = None
+) -> str:
+    """Only the decoder of a current quote may collect media URLs. Never fetch here."""
     if "[附件" not in text:
         return text
 
     def label(row: re.Match[str]) -> str:
+        start = text.rfind("\n", 0, row.start()) + 1
+        standalone = not text[start : row.start()].strip()
+        if row["kind"] in {"文件", "群文件", "文档"}:
+            if standalone and documents is not None and len(documents) < 12:
+                if match := _FILE.fullmatch(row["fields"]):
+                    documents.append((match["name"], match["url"]))
+            return "[文件]"
         if row["kind"] != "图片":
             return "[附件]"
-        start = text.rfind("\n", 0, row.start()) + 1
-        if images is not None and len(images) < 6 and not text[start : row.start()].strip():
+        if images is not None and len(images) < 6 and standalone:
             photo = _PHOTO.fullmatch(row["fields"])
             if photo and photo["url"] not in images:
                 images.append(photo["url"])

@@ -77,6 +77,7 @@ class Gateway:
             frame,
             full_groups=self.api.config.full_groups,
             record_all=self.record_all,
+            group_file_groups=self.api.config.group_file_groups,
         ):
             if stats := metrics.current.get():
                 stats.received += 1

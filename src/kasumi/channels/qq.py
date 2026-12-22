@@ -23,7 +23,7 @@ from kasumi.channels.elements import INDEX
 from kasumi.channels.elements import decode as decode
 from kasumi.channels.inline import plain_text
 from kasumi.config import QQ
-from kasumi.core.attachments import MOTION, extract
+from kasumi.core.attachments import DOCUMENTS, MOTION, DocumentError, extract
 from kasumi.core.bubbles import LiteralCode
 from kasumi.core.conversation import Attachment, Bubble, ImageRetrySource, Message, Peer, Receipt
 from kasumi.core.drawing import GeneratedImage, ImageUploadError
@@ -481,7 +481,9 @@ class QQClient(AbstractAsyncContextManager):
             )
         return receipts
 
-    async def _read_media(self, url: str, limit: int, *, image: bool = False) -> bytes:
+    async def _read_media(
+        self, url: str, limit: int, *, image: bool = False, document: bool = False
+    ) -> bytes:
         if url.startswith("//"):
             url = "https:" + url
         try:
@@ -498,13 +500,29 @@ class QQClient(AbstractAsyncContextManager):
             timeout = _IMAGE_TIMEOUT if image else 12
             async with (
                 asyncio.timeout(12),
-                self.http.stream("GET", url, timeout=timeout) as response,
+                self.http.stream(
+                    "GET",
+                    url,
+                    timeout=timeout,
+                    follow_redirects=False,
+                    headers={"Accept-Encoding": "identity"} if document else None,
+                ) as response,
             ):
                 status = response.status_code
                 if status != 200:
                     raise _MediaError(
                         f"HTTP={status}", transient=status in {408, 500, 502, 503, 504}
                     )
+                if document:
+                    if response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise _MediaError("文件传输编码不受支持")
+                    declared = response.headers.get("content-length", "")
+                    if (
+                        declared.isascii()
+                        and declared.isdigit()
+                        and (len(declared) > 12 or int(declared) > limit)
+                    ):
+                        raise _MediaError("超过大小上限")
                 async for chunk in response.aiter_bytes(65536):
                     if len(buf) + len(chunk) > limit:
                         reason = f"超过大小上限 上限={limit}B"
@@ -669,6 +687,33 @@ class QQClient(AbstractAsyncContextManager):
         if file.kind in MOTION:
             return "data:image/jpeg;base64," + base64.b64encode(result).decode()
         return result.decode()[: cfg.document_chars]
+
+    async def load_group_file(self, group: str, file: Attachment) -> str:
+        """Scoped extraction only. Never send original files through the PDF model path."""
+        if group not in self.config.group_file_groups or file.kind not in DOCUMENTS:
+            raise DocumentError("本群未开启此类文件阅读。")
+        limit = self.config.max_group_file_bytes
+        too_large = f"单份群文件不能超过 {limit / 1_000_000:g} MB，请拆分后再发。"
+        if file.size > limit:
+            raise DocumentError(too_large)
+        try:
+            data = await self._read_media(file.url, limit, document=True)
+        except _MediaError as exc:
+            if str(exc).startswith("超过大小上限"):
+                raise DocumentError(too_large) from None
+            log.warning("群文件下载失败 原因=%s", exc)
+            if str(exc) in {"HTTP=401", "HTTP=403", "HTTP=404", "HTTP=410"}:
+                raise DocumentError("群文件链接已失效或无权读取，请重新发送文件并 @ 我。") from None
+            raise DocumentError("没能下载这份群文件，请重新发送文件并 @ 我。") from None
+        result = await extract(file.kind, data)
+        if not result:
+            if file.kind == "pdf":
+                raise DocumentError(
+                    "PDF 没提取到文字。扫描件请把需要的页面转成图片再发，或提供未加密的文字版。"
+                )
+            raise DocumentError("没提取到可读文字，请检查文件格式或转成 TXT 后再发。")
+        # An extra character allows an honest truncation notice without storing the file.
+        return result.decode()[: self.config.group_file_chars + 1]
 
 
 class QQStream:

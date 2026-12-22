@@ -40,6 +40,9 @@ class Terminal:
     async def load_attachment(self, file: Attachment) -> str | None:
         return None
 
+    async def load_group_file(self, group: str, file: Attachment) -> str:
+        raise ValueError("终端没有 QQ 群文件。")
+
     async def run(self, engine: Engine, prompt: str | None) -> None:
         async def ask(text: str) -> None:
             engine.submit(Message(Peer("terminal", "local"), uuid.uuid4().hex, text))

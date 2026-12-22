@@ -41,6 +41,9 @@ class QQ(Options):
     secret: SecretStr = SecretStr("")
     typing_seconds: int = Field(0, ge=0, le=60)
     full_groups: list[OpenID] = []
+    group_file_groups: list[OpenID] = []
+    max_group_file_bytes: int = Field(10_000_000, ge=1024, le=10_000_000)
+    group_file_chars: int = Field(12_000, ge=100, le=12_000)
     quote_replies: bool = False
     markdown: bool = True
     stream_private: bool = False
@@ -624,6 +627,8 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             raw["openai"][field] = [group.strip() for group in groups.split(",")]
     if groups := values.get("KASUMI_HISTORY_SEARCH_GROUPS"):
         raw["history"]["model_search_groups"] = [group.strip() for group in groups.split(",")]
+    if groups := values.get("KASUMI_GROUP_FILE_GROUPS"):
+        raw["qq"]["group_file_groups"] = [group.strip() for group in groups.split(",")]
     try:
         return Settings.model_validate(raw)
     except ValidationError as exc:

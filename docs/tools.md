@@ -79,6 +79,10 @@ audio_ids = []
 
 `requests = true` 允许访客在已准入的私聊或纳管群发送 `/a request 内容`，把文字和当前聊天标识提交给主人。最长 240 字，24 小时内最多 3 条，相同文字去重。事件和请求默认保留 30 天，关系状态会保留用于判断拒收。QQ 管理接口还受 [官方平台权限和频控](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 约束。
 
+### 阅读群文件
+
+在[已授权的群](configuration.md#群文件阅读)直接 @ 并附上、引用或转发文档即可。Kasumi 在本地提取文字，无需命令。这项权限不开放历史附件重读、按文件名检索或跨群读取。
+
 ### 提交群内画像材料
 
 主人在已授权群内引用一条消息，直接 @ Kasumi 说「把这些加入 @小夏 的画像」。主模型本轮只可调用 `submit_profile_material` 选择关注方向。程序按原始 QQ 消息绑定群、目标和证据。工具没有账号、自由文本或任意检索参数。提交后会唤醒整理任务。[查看配置、进度和撤销方法](configuration.md#把引用交给整理模型)。
