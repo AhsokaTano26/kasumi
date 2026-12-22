@@ -281,6 +281,15 @@ class Runtime(AbstractAsyncContextManager):
     ) -> _ResponsePlan:
         inputs = _response_input(request)
         functions = loop.schemas(chat=False)
+        if request.required_action:
+            if route or [item["name"] for item in functions] != [request.required_action]:
+                raise ModelError("本次没有可用的提交工具。")
+            return _ResponsePlan(
+                inputs,
+                functions,
+                request.instructions,
+                choice={"type": "function", "name": request.required_action},
+            )
         optimized = (
             not route
             and request.cache_scope

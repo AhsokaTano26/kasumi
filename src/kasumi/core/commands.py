@@ -30,6 +30,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a history show · /a read quoted file=1 问题  查看引用消息或重读其附件
 /a remember 内容 · /a memory [关键词] · /a forget 编号  私聊笔记
 /a profile  查看本人在当前聊天的画像，群内结果公开可见
+/a profile status #编号 · /a profile forget #编号  查进度或撤销本群画像补充
 /a bubbles [smart|short|plain|reset]  设置气泡
 /a clear  查看清除历史的方法
 也可以用 /k 代替 /a。"""
@@ -144,6 +145,44 @@ def direct_text(message: Message) -> bool:
             )
         )
     )
+
+
+_SUBJECT = r"(?:[\w·\-]{1,40}?|@[^@，。！？!?\n]{1,40}?)"
+_REFERENCE = (
+    r"(?:把|将)?(?:(?:引用|转发)的)?"
+    r"(?:这(?:些|段|条|份|个|几条)?|上面|刚才|以下|那条|它们?)?的?"
+    r"(?:引用|转发|消息|内容|聊天记录|材料|发言|原话|记录|话)?"
+)
+_MATERIAL = re.compile(
+    r"(?:(?:kasumi|香橙|香澄)[，, ]*)?(?:(?:请|麻烦|拜托)?你?(?:帮我)?)"
+    rf"{_REFERENCE}"
+    r"(?:也?(?:记[录住]?|整理)(?:一下|下来|下)?[，, ]*)?"
+    r"(?:(?:请|让|叫|告诉|交给|转给|通知)(?:后面|后台|负责)?(?:那个)?(?:整理|记忆)?的?小?模型[，, ]*)?"
+    rf"(?:也|再)?(?:帮我)?{_REFERENCE}"
+    r"(?:(?:加[进到入]|记[入进到]|写入|补[进到]|添加到|补充[进到]?|放到|更新到?|归入)"
+    rf"(?P<who>{_SUBJECT})的?(?:个人)?画像"
+    rf"|给(?P<person>{_SUBJECT})(?:补充|更新|完善|添加)(?:一下)?(?:个人)?画像)"
+    r"(?:里|中)?(?:吧|哦|一下)?[。！!~～]*",
+    re.I,
+)
+
+
+def material_subject(text: str) -> str:
+    if (
+        "画像" not in text
+        or len(text) > 200
+        or re.search(r"取消|撤回|撤销|不要|不用|别再|停止|拒绝|禁止|放弃|跳过", text)
+    ):
+        return ""
+    match = _MATERIAL.fullmatch(re.sub(r"[ \t　]+", "", text.strip()))
+    return (match["who"] or match["person"]) if match else ""
+
+
+def material_target(message: Message) -> str:
+    """Only an explicit instruction in the outer QQ message may start a handoff."""
+    if not message.peer.group or not direct_text(message):
+        return ""
+    return material_subject(message.text)
 
 
 _DIAGNOSIS = re.compile(

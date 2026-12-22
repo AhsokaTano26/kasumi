@@ -458,6 +458,13 @@ class Recall:
         scoped = query.operation == "timeline" or query.state_chars > 0
         if scoped and not observations.permitted(self.cfg, query.peer):
             return "当前聊天未开启近况整理。"
+
+        def profile_owners():
+            if scoped and query.peer.group and self.cfg.history.profiles:
+                return frozenset(self.cfg.access.owners).difference(self.cfg.access.ignored_users)
+            return frozenset()
+
+        query = replace(query, profile_owners=profile_owners())
         start = time.monotonic()
         revision = self.archive.revision
         try:
@@ -469,6 +476,7 @@ class Recall:
             not self.enabled(query.peer)
             or (scoped and not observations.permitted(self.cfg, query.peer))
             or revision != self.archive.revision
+            or query.profile_owners != profile_owners()
             or frozenset(self.cfg.access.ignored_users) != query.ignored
             or (not query.manual and not self.cfg.memory.enabled)
         ):

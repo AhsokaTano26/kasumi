@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from kasumi.config import Settings
-from kasumi.core.commands import parse
+from kasumi.core.commands import material_subject, parse
 from kasumi.core.conversation import Peer
 from kasumi.management.recall_query import MENTION
 from kasumi.management.records import valid
@@ -34,18 +34,19 @@ COMMON = frozenset(
 )
 
 
-def safe_text(body: str) -> str:
+def safe_text(body: str, *, limit: int = 360) -> str:
     text = body.partition("\n[引用]\n")[0].partition(" [附件 ")[0].strip()
     if (
         not text
         or text.startswith(("[附件", "[仅 @", "[空消息]", "[引用消息]", "[未解析", "/"))
         or parse(text)
+        or material_subject(text)
     ):
         return ""
     text = " ".join(MENTION.sub(" ", text).split())
     if not text or SENSITIVE.search(text) or text == "[链接]":
         return ""
-    return text[:360] + ("…" if len(text) > 360 else "")
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 def normalized(text: str) -> str:

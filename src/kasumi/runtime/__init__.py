@@ -36,6 +36,8 @@ class Request:
     concise: bool = False  # Opt in for live chat only. Tools and internal jobs keep their budgets.
     # Eligible chat, ineligible turn. Never add a handler for this flag.
     drawing_blocked: bool = False
+    # An explicitly authorized, single function turn. Deliver only its local receipt.
+    required_action: str = ""
 
 
 class ModelError(Exception):

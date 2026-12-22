@@ -19,6 +19,7 @@ class Step:
 
 class Calls:
     def __init__(self, request: Request):
+        self.action = request.required_action
         self.toolset = request.tools
         self.drawing_blocked = request.drawing_blocked
         self.progress = request.progress
@@ -35,11 +36,15 @@ class Calls:
             reply = await step(outputs)
             if not reply.calls:
                 return reply.text
+            if self.action and (len(reply.calls) != 1 or reply.calls[0][1] != self.action):
+                raise ModelError("这次操作只能调用指定的提交工具。")
             outputs = await self.outputs(reply.calls, chat=chat)
             if isinstance(outputs, Drawing):
                 # A final image is delivered by the harness. Never feed its bytes back
                 # into a model round, or repeat the purchase on a continuation.
                 return outputs
+            if self.action:
+                return outputs[0]["content" if chat else "output"]
 
     def schemas(self, *, chat: bool) -> list[dict]:
         if not self.toolset:

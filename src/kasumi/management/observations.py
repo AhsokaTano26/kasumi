@@ -1,5 +1,6 @@
 """Time-versioned, evidence-bound observations for one authorized QQ room."""
 
+import asyncio
 import re
 import sqlite3
 import time
@@ -130,6 +131,9 @@ def permitted(cfg: Settings, peer: Peer) -> bool:
 
 class Journal:
     def __init__(self, cfg: Settings, archive: Archive | sqlite3.Connection):
+        from kasumi.management.materials import install
+
+        self.wake = asyncio.Event()
         self.cfg = cfg
         self.archive = None if isinstance(archive, sqlite3.Connection) else archive
         self.db = archive if isinstance(archive, sqlite3.Connection) else archive.db
@@ -167,6 +171,7 @@ class Journal:
                 UNIQUE(bot,purpose,batch)
             );
         """)
+        install(self.db)
         # Erase the complete dependent series so deletion of a correction cannot
         # silently restore the outdated plan. Keep unrelated histories intact.
         for name, event in (
@@ -472,6 +477,46 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
     )
     lines = []
     left = size - len(header)
+    subject = request.sender if request else focus.sender if focus else ""
+    if (
+        q.profile_owners
+        and subject
+        and not pair
+        and subject not in q.ignored
+        and (
+            request or re.search(r"画像|印象|转述|言论|语录|用语|风格|口头禅|兴趣|偏好|梗", q.text)
+        )
+    ):
+        for n, owner, summary, source in db.execute(
+            """SELECT p.n,p.owner,p.summary,o.sender FROM profile_materials p JOIN qq_history h USING(n)
+               LEFT JOIN qq_history o ON o.n=p.original
+               WHERE p.bot=? AND p.room=? AND p.target=? AND p.status='done' AND p.n<?
+               AND h.stamp>=? AND h.stamp<? ORDER BY p.n DESC LIMIT 8""",
+            (
+                q.peer.bot,
+                room(q.peer),
+                subject,
+                q.before,
+                request.start if request else 0,
+                request.end if request else 2**62,
+            ),
+        ):
+            if (
+                source in q.ignored
+                or owner not in q.profile_owners
+                or (
+                    request
+                    and request.phrase
+                    and request.phrase.casefold() not in summary.casefold()
+                )
+            ):
+                continue
+            line = f"所指群友〔本群补充 · 他人转述待核实，不能作为本人自述〕{summary}（据 #{n}）"
+            if len(line) + 1 <= left:
+                lines.append(line)
+                left -= len(line) + 1
+            if len(lines) >= 2:
+                break
     for _, v in sorted(choices, key=lambda pair: pair[0], reverse=True):
         line = v.render(q.peer, today)
         if len(line) + 1 <= left:

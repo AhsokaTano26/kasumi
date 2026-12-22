@@ -33,7 +33,8 @@ _PERIOD = re.compile(r"(昨天|前天|上周|上星期|上个?月)(?!之前|以�
 _NAMED = re.compile(r"^(?:关于|请问)?([\w·-]{2,24}?)(?=" + _HISTORY.pattern + r")")
 _NAMED_SOCIAL = re.compile(
     r"^(?:关于|请问|说说|聊聊|群里的)?([\w·-]{2,24}?)(?=的?(?:偏好|口味|喜欢|爱好|习惯|"
-    r"(?:长期)?兴趣|擅长|经常|画像|印象|讨厌|跟谁|和谁|搭档|互动))"
+    r"(?:长期)?兴趣|擅长|经常|画像|印象|讨厌|跟谁|和谁|搭档|互动|口头禅|常用语|转述|"
+    r"言论|风格|语录|(?:的[\w]{1,4})(?:风格|言论|用语|语录|梗)))"
 )
 _SELF = re.compile(
     r"我(?:的|是|在|曾|平时|当时|之前|以前|上次|最近|都|还|说|提|聊|昨天|前天|上周|喜欢)|(?:对|关于|说说|聊聊|觉得|眼中(?:的)?)我"
@@ -77,6 +78,7 @@ class Query:
     manual: bool = False
     operation: str = "recall"
     state_chars: int = 0
+    profile_owners: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, repr=False)
@@ -165,6 +167,17 @@ def _author(db: sqlite3.Connection, q: Query, source: str, text: str) -> str | N
     explicit = source.removeprefix("name=")
     clause = "lower(h.label)=lower(?)" if explicit else "instr(lower(?),lower(h.label))>0"
     authors = set()
+    if q.profile_owners:
+        from kasumi.management.materials import aliases
+
+        for name in (
+            [explicit]
+            if explicit
+            else [m[0][1:].partition("的")[0] for m in MENTION.finditer(text)]
+        ):
+            authors.update(aliases(db, q.peer, name, q.before, q.profile_owners, q.ignored))
+        if len(authors) > 1:
+            return None
     for uid, label in db.execute(
         "SELECT DISTINCT h.sender,h.label FROM qq_history h JOIN qq_history_meta m USING(n) "
         "WHERE h.bot=? AND h.room=? AND h.n<? AND m.kind IN ('message','ambient') "

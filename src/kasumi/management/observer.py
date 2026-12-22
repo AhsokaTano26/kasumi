@@ -390,8 +390,18 @@ def status(j: Journal) -> str:
     ).fetchone()
     pending = stored = fallback = 0
     kinds = Counter()
+    materials = Counter()
     for target in rooms:
         key = (cfg.qq.app_id, target)
+        if cfg.history.profiles and target.startswith("g:"):
+            materials.update(
+                dict(
+                    db.execute(
+                        "SELECT status,count(*) FROM profile_materials WHERE bot=? AND room=? GROUP BY status",
+                        key,
+                    )
+                )
+            )
         pending += db.execute(
             """SELECT count(*) FROM qq_history h JOIN qq_history_meta m USING(n)
             WHERE h.bot=? AND h.room=? AND h.n>coalesce(
@@ -419,6 +429,11 @@ def status(j: Journal) -> str:
             key,
         ).fetchone()[0]
     details = f"其中专项 {extra} 批 ${special / pricing.USD:.6f}，已计入上方金额\n" if extra else ""
+    if materials:
+        details += (
+            f"群内画像补充 · 待整理 {materials['queued']} · 等待结果 {materials['running']}"
+            f" · 已整理 {materials['done']} · 未写入 {materials['empty'] + materials['failed']}\n"
+        )
     return (
         f"后台记忆整理{'开启' if rooms else '关闭'} · {opts.model} · {len(rooms)} 个聊天\n"
         f"本期 {batches} 批 · 待扫描 {pending} 条 · 共存 {stored} 版记录 · 仅保留原文 {fallback} 条\n"
@@ -437,6 +452,7 @@ class Grant:
     reset: date
     limit: int
     calls: int
+    material: int = 0
 
 
 def _reserve(
@@ -479,6 +495,15 @@ def _reserve(
                 "INSERT INTO memory_extra VALUES(?,?,?,?)",
                 (write.lastrowid, j.cfg.qq.app_id, grant.purpose, key),
             )
+            if (
+                grant.material
+                and not db.execute(
+                    """UPDATE profile_materials SET status='running' WHERE bot=? AND n=?
+                AND status='queued'""",
+                    (j.cfg.qq.app_id, grant.material),
+                ).rowcount
+            ):
+                raise ValueError("该份材料已处理或撤回")
         return write.lastrowid, held
 
 
@@ -582,8 +607,12 @@ class ObserverWorker:
         self.last_notice = 0.0
 
     async def step(self) -> bool:
+        from kasumi.management.profile_tasks import process_one
+
         async with self.lock:
             j = self.journal
+            if await process_one(j, self.model):
+                return True
             cfg = j.cfg
             rooms = _rooms(cfg)
             now = int(time.time())
@@ -653,6 +682,7 @@ class ObserverWorker:
     async def run(self):
         failures = 0
         while True:
+            self.journal.wake.clear()
             try:
                 progress = await self.step()
                 failures = 0
@@ -661,4 +691,7 @@ class ObserverWorker:
                 failures = min(6, failures + 1)
                 delay = 60 * 2**failures
                 log.warning("后台记忆整理失败 类型=%s，%d 秒后再检查", type(exc).__name__, delay)
-            await asyncio.sleep(delay)
+            try:
+                await asyncio.wait_for(self.journal.wake.wait(), timeout=delay)
+            except TimeoutError:
+                pass

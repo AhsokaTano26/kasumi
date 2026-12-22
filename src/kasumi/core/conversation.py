@@ -153,6 +153,8 @@ class Message:
     history_before: int = field(default=0, compare=False, repr=False)
     # Local-only references to members actually addressed in the outer QQ text.
     mentioned_users: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # Set on an admitted foreground request, never deserialized from the wire.
+    profile_target: str = field(default="", compare=False, repr=False)
 
     @property
     def has_media(self) -> bool:

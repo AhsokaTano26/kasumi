@@ -78,6 +78,9 @@ class Console:
             self.opts, store.db, self.bot, history=cfg.history, access=cfg.access
         )
         self.journal = Journal(cfg, self.archive)
+        from kasumi.management.materials import profile
+
+        self.archive.portraits.supplements = lambda peer, arg: profile(self.journal, peer, arg)
         self.recall = Recall(cfg, self.archive)
         if cfg.history.record_all:
             api.on_delivery = self.archive.delivered

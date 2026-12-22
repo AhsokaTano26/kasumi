@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.bubbles import clean_reply, has_code
-from kasumi.core.commands import HELP, Command, diagnosis, parse_incoming
+from kasumi.core.commands import HELP, Command, diagnosis, material_target, parse_incoming
 from kasumi.core.conversation import (
     QQ_EVENT_BYTES,
     Attachment,
@@ -253,6 +253,12 @@ class Engine:
             self._notice(message, "消息太长了，请分段发送。")
         elif command:
             self._command(message, command)
+        elif self.admin and (target := material_target(message)):
+            if peer.user not in self.config.access.owners:
+                self._notice(message, "这条消息没有提交群内画像补充的权限。")
+                return
+            self._flush(peer)
+            self._enqueue(replace(message, profile_target=target), self.store.active(peer.key))
         elif private_identity_question(message, self.config.access):
             self._notice(message, "这件事我只在和本人私聊时说哦♪")
         elif not self.groups.repeated(message):
@@ -334,6 +340,7 @@ class Engine:
         count = len(combined.images) + sum(f.kind in MOTION for f in combined.files)
         return (
             len(combined.text) <= self.config.chat.input_chars
+            and not (first.profile_target or last.profile_target)
             and not (first.union_key and last.union_key and first.union_key != last.union_key)
             and (
                 not first.quote or not last.quote or len(combined.quote.encode()) <= QQ_EVENT_BYTES
@@ -1006,6 +1013,8 @@ class Engine:
     async def _inputs(
         self, job: Job, message: Message
     ) -> tuple[str, tuple[str, ...], str | None, list[str]]:
+        if message.profile_target:
+            return message.text, (), None, []
         cfg = self.config.qq
         owner = message.peer.owner(self.config.access)
         if message.archive_number and not (

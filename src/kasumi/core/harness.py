@@ -90,6 +90,19 @@ class AgentHarness:
         msg = turn.message
         guide = ""
         if (
+            self.admin
+            and msg.peer.group
+            and any(word in msg.text for word in ("画像", "小模型", "整理模型"))
+        ):
+            from kasumi.management.materials import authorized
+
+            guide += (
+                "\n群内画像补充需要专用提交回执。普通对话不能声称已提交、已记录或已整理。"
+                "补充材料属于他人转述，不能据此确认本人说过这些话。不要在群内透露谁有权限。"
+            )
+            if authorized(self.admin.journal, msg.peer):
+                guide += "需要时提示引用原消息，直接 @ 我说「把这条加入 @某人 的画像」。"
+        if (
             self.cfg.service.diagnostics
             and msg.peer.bot == self.cfg.qq.app_id
             and msg.peer.user in self.cfg.access.owners
@@ -157,6 +170,15 @@ class AgentHarness:
             check()
             if turn.on_text:
                 await turn.on_text(delta)
+
+        if not turn.background and self.admin and msg.profile_target:
+            from kasumi.management.profile_tasks import submit
+
+            prompt, receipt = await submit(
+                self.admin.journal, self.backend, msg, turn.model, advance, turn.can_deliver
+            )
+            check()
+            return AgentReply(prompt, receipt, Persona("", {}))
 
         recalled = await context_for(cfg, self.store, peer, turn.sid, msg.text)
         # Background work cannot consume live channel tools, handoffs or reply controls.

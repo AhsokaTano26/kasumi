@@ -140,6 +140,7 @@ class Portraits:
     def __init__(self, db: sqlite3.Connection, opts: HistoryOptions, access: Access, bot: str):
         self.db, self.opts, self.access, self.bot = db, opts, access, bot
         self.on_remove: Callable[[Peer, int | None], None] | None = None
+        self.supplements: Callable[[Peer, str], str] | None = None
         db.execute("""
             CREATE TABLE IF NOT EXISTS qq_portraits(
                 peer TEXT PRIMARY KEY, bot TEXT NOT NULL, grp TEXT NOT NULL, body TEXT NOT NULL,
@@ -200,6 +201,8 @@ class Portraits:
         )
 
     def clear(self, peer: Peer, *, whole: bool = False):
+        if self.supplements:
+            self.supplements(peer, "clear confirm")
         if whole and peer.group:
             self.db.execute(
                 "DELETE FROM qq_portraits WHERE bot=? AND grp=?", (peer.bot, peer.group)
@@ -285,6 +288,9 @@ class Portraits:
                     self.on_remove(peer, None)
             return "已清除本人在当前聊天的画像，历史消息仍在。新发言会重新记录。"
         person = self._get(peer)
+        reported = self.supplements(peer, arg) if self.supplements else ""
+        if reported and (arg or not person):
+            return reported
         if match := re.fullmatch(r"forget #?([0-9]{1,18})", arg):
             n = int(match[1])
             if not person or not any(source == n for _, source, _ in person.facts.values()):
@@ -303,8 +309,10 @@ class Portraits:
         last = time.strftime("%Y-%m-%d", time.localtime(person.last))
         label = "本群画像" if peer.group else "私聊画像"
         summary = person.summary(sources=True) or "还没有明确的偏好或常聊话题。"
+        if reported:
+            summary += "\n" + reported
         return (
             f"{label} {person.display} · {first} 至 {last}\n"
             f"发言 {person.messages} 条 · 直接交流 {person.direct} 条 · 带附件 {person.media} 条\n"
-            f"{summary}\n/a profile forget #编号 移除自述，/a profile clear confirm 清除画像"
+            f"{summary}\n/a profile forget #编号 移除一条来源，/a profile clear confirm 清除画像"
         )
