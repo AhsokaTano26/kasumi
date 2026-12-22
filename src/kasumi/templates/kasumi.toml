@@ -69,6 +69,7 @@ groups = true
 
 [quota]
 # 同一 QQ 账号的所有群和私聊共享。按模型用量估算美元成本，主人免限额。
+# 主人私聊 /a quota set 到期日 剩余美元 可自动分配。到期后恢复这里的手动设置。
 enabled = true
 five_hour_usd = 0.50 # 最近 5 小时
 weekly_usd = 2.50    # 最近 7 天，逐笔恢复

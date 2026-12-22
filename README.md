@@ -79,6 +79,8 @@ OPENAI_API_KEY=你的OpenAI密钥
 
 默认每人最近 5 小时可用 0.50 美元，最近 7 天可用 2.50 美元，按模型成本估算。所有群和私聊共用一份个人额度，主人豁免。可在 `kasumi.toml` 的 `[quota]` 段[调整个人限额](docs/configuration.md#个人额度)，也可为所有普通用户设置[按天开放的共享预算](docs/configuration.md#普通用户共享预算)。
 
+知道剩余预算和到期日时，主人可以私聊发送 `/a quota set 2030-04-21 30.00`。Kasumi 会按剩余天数和活跃人数[自动计算共享预算和个人限额](docs/configuration.md#按到期日和余额自动分配)，发送 `/a quota` 可查看分配结果。
+
 ```bash
 uv run --locked kasumi --check
 uv run --locked kasumi up
