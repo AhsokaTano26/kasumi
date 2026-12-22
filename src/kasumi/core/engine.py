@@ -4,6 +4,7 @@ import asyncio
 import logging
 import random
 import re
+import sqlite3
 import time
 from collections import deque
 from collections.abc import Coroutine
@@ -15,7 +16,14 @@ from typing import TYPE_CHECKING, Any
 from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.bubbles import clean_reply, has_code
-from kasumi.core.commands import HELP, Command, diagnosis, material_target, parse_incoming
+from kasumi.core.commands import (
+    HELP,
+    Command,
+    diagnosis,
+    direct_text,
+    material_target,
+    parse_incoming,
+)
 from kasumi.core.conversation import (
     QQ_EVENT_BYTES,
     Attachment,
@@ -539,6 +547,8 @@ class Engine:
                 reply = "请在 QQ 内使用管理命令。"
             case "help":
                 reply = HELP
+                if peer.owner(self.config.access) and peer.bot == self.config.qq.app_id:
+                    reply += "\n/a quota set 到期日 剩余美元  按余额自动分配普通用户额度"
                 if peer.owner(self.config.access) and self.admin:
                     reply += "\n/a memory status  查看后台记忆整理进度和独立预算"
                 if self.edits is not None:
@@ -560,7 +570,27 @@ class Engine:
             case "quota":
                 if message.ambient:
                     log.info("群内免 @ 查询额度 %s", message.log_id)
-                reply = self.quotas.status(message)
+                fields = arg.split()
+                if fields and fields[0].lower() == "set":
+                    if not (
+                        peer.bot == self.config.qq.app_id
+                        and peer.owner(self.config.access)
+                        and direct_text(message)
+                        and message.body_kind == "text"
+                    ):
+                        reply = "这条消息不能设置额度。"
+                    elif len(fields) != 3:
+                        reply = "用法 /a quota set YYYY-MM-DD 剩余美元"
+                    else:
+                        try:
+                            reply = self.quotas.set_plan(fields[1], fields[2])
+                        except ValueError as exc:
+                            reply = str(exc)
+                        except sqlite3.Error as exc:
+                            log.warning("额度设置失败 类型=%s", type(exc).__name__)
+                            reply = "额度设置失败，请稍后再试。"
+                else:
+                    reply = self.quotas.status(message)
             case "bg" | "job" | "after":
                 reply, started = self.workers.command(
                     message, self.store.active(key), self._model(peer), name, arg

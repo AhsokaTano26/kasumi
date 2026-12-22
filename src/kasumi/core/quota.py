@@ -3,7 +3,7 @@
 import hashlib
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -61,6 +61,8 @@ class Window:
         raise QuotaExceeded(f"这次请求预计超过 {self.label} 的全部额度，请缩短内容或减少附件。")
 
     def describe(self, *, show_amount: bool = True) -> str:
+        if not self.cap:
+            return f"{self.label}剩余 0%"
         remaining = max(self.remaining, 0)
         label = f"{self.label}剩余 {remaining * 100 // self.cap}%"
         if show_amount:
@@ -96,6 +98,9 @@ class Account:
     app: bytes
 
     def windows(self, now: int) -> tuple[Window, Window]:
+        return self._windows(now, budget.planned(self.db, self.app, now, HOLD))
+
+    def _windows(self, now: int, plan: budget.Balance | None) -> tuple[Window, Window]:
         # Only a non-conflicting QQ-issued association can join different OpenIDs.
         rows = self.db.execute(
             """SELECT ts,amount,pending FROM quota_usage WHERE ts>? AND
@@ -107,24 +112,34 @@ class Account:
             (now - WEEK, self.key, now - WEEK, self.key, now - WEEK),
         ).fetchall()
 
-        def window(label: str, seconds: int, cap: float) -> Window:
+        def window(label: str, seconds: int, cap: int) -> Window:
             entries = sorted(
                 (delay, value, bool(pending))
                 for ts, value, pending in rows
                 if (delay := ts + (HOLD if pending else seconds) - now) > 0
             )
-            return Window(label, round(cap * USD), entries)
+            return Window(label, cap, entries)
 
+        short, week = (
+            plan.caps()
+            if plan
+            else (round(self.limits.five_hour_usd * USD), round(self.limits.weekly_usd * USD))
+        )
         return (
-            window("5 小时", FIVE_HOURS, self.limits.five_hour_usd),
-            window("7 天", WEEK, self.limits.weekly_usd),
+            window("5 小时", FIVE_HOURS, short),
+            window("7 天", WEEK, week),
         )
 
     def available(self, now: int, required: int) -> int:
-        personal = _check(self.windows(now), required)
-        if not self.limits.shared:
+        return self._available(now, required, budget.planned(self.db, self.app, now, HOLD))
+
+    def _available(self, now: int, required: int, plan: budget.Balance | None) -> int:
+        if plan and not plan.period.usable:
+            raise SharedBudgetExceeded(plan.denial(required))
+        personal = _check(self._windows(now, plan), required)
+        if not plan and not self.limits.shared:
             return personal
-        pool = budget.balance(self.db, self.app, self.limits.shared, now, HOLD)
+        pool = plan or budget.balance(self.db, self.app, self.limits.shared, now, HOLD)
         if text := pool.denial(required):
             raise SharedBudgetExceeded(text)
         return min(personal, pool.available)
@@ -133,14 +148,15 @@ class Account:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             now = int(time.time())
-            available = self.available(now, quote.minimum)
+            plan = budget.planned(self.db, self.app, now, HOLD)
+            available = self._available(now, quote.minimum, plan)
             held = min(available, quote.maximum)
             cursor = self.db.execute(
                 "INSERT INTO quota_usage(account,ts,amount,pending) VALUES (?,?,?,1)",
                 (self.key, now, held),
             )
             number = cursor.lastrowid
-            if self.limits.shared:
+            if plan or self.limits.shared:
                 self.db.execute(
                     "INSERT INTO quota_pool(reservation,app,ts,amount,pending) VALUES (?,?,?,?,1)",
                     (number, self.app, now, held),
@@ -172,9 +188,60 @@ def exempt(peer: Peer, cfg: Settings) -> bool:
     return peer.bot == "terminal" or (peer.bot == cfg.qq.app_id and peer.user in cfg.access.owners)
 
 
+def inspect_plan(
+    cfg: Settings, *, proposal: tuple[int, int] | None = None, now: int | None = None
+) -> budget.Balance | None:
+    """Check the effective plan without migrations, account links or a live bot."""
+    if not cfg.quota.enabled or not cfg.qq.app_id:
+        return None
+    app = budget.app_key(cfg.qq.app_id)
+    if now is None:
+        now = int(time.time())
+    path = cfg.database
+    if path.is_file():
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
+        ) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            tables = {
+                v[0]
+                for v in db.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'quota_%'"
+                )
+            }
+            if "quota_plans" in tables and (current_plan := budget.planned(db, app, now, HOLD)):
+                if not proposal or proposal == (
+                    budget._midnight(current_plan.period.reset),
+                    current_plan.period.budget,
+                ):
+                    return current_plan
+            if proposal and "quota_pool" in tables:
+                return budget.preview(db, app, now, HOLD, *proposal)
+            if not proposal and cfg.quota.shared and "quota_pool" in tables:
+                return budget.balance(db, app, cfg.quota.shared, now, HOLD)
+    return budget.preview(None, app, now, HOLD, *proposal) if proposal else None
+
+
 class Quotas:
     def __init__(self, cfg: Settings, db: sqlite3.Connection):
         self.cfg, self.db = cfg, db
+
+    def set_plan(self, day: str, remaining: str) -> str:
+        if not self.cfg.quota.enabled:
+            raise ValueError("当前未启用额度限制。")
+        if not self.cfg.qq.app_id:
+            raise ValueError("设置额度需要 QQ_BOT_ID。")
+        app = budget.app_key(self.cfg.qq.app_id)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            now = int(time.time())
+            deadline, amount = budget.parse_plan(day, remaining, now)
+            changed = budget.assign(self.db, app, deadline, amount, now, HOLD)
+            plan = budget.planned(self.db, app, now, HOLD)
+            assert plan is not None
+            message = "已更新普通用户额度。" if changed else "日期和余额未变，未重复发放。"
+            return message + "\n" + plan.describe()
 
     def account(self, message: Message) -> Account | None:
         peer = message.peer
@@ -209,12 +276,13 @@ class Quotas:
             return "当前未启用额度限制。"
         account = self.account(message)
         now = int(time.time())
-        windows = account.windows(now) if account else None
+        bot = self.cfg.qq.app_id if message.peer.bot == "terminal" else message.peer.bot
+        app = budget.app_key(bot)
+        pool = budget.planned(self.db, app, now, HOLD)
+        windows = account._windows(now, pool) if account else None
         shared = self.cfg.quota.shared
-        pool = None
-        if shared:
-            bot = self.cfg.qq.app_id if message.peer.bot == "terminal" else message.peer.bot
-            pool = budget.balance(self.db, budget.app_key(bot), shared, now, HOLD)
+        if not pool and shared:
+            pool = budget.balance(self.db, app, shared, now, HOLD)
         if not windows and not message.peer.group:
             reply = "你的账号没有 5 小时和 7 天额度限制。"
             if pool:
@@ -223,7 +291,9 @@ class Quotas:
         # Exempt callers consume none of either allowance. In groups use the
         # same public summary as an unused account, without names or prices.
         reply = "个人额度 · 所有群和私聊共享，逐笔恢复\n"
-        if windows:
+        if pool and not pool.period.usable:
+            reply += "5 小时剩余 0%\n7 天剩余 0%"
+        elif windows:
             reply += "\n".join(
                 window.describe(show_amount=not message.peer.group) for window in windows
             )

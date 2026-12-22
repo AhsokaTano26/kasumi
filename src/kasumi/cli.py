@@ -19,7 +19,7 @@ from kasumi.core import stickers
 from kasumi.core.background import deadline
 from kasumi.core.conversation import Peer
 from kasumi.core.engine import Engine
-from kasumi.core.sessions import Store
+from kasumi.core.sessions import Store, install_quota
 from kasumi.service import LAUNCH_ENV, Health, Restart, active_id, backup, image_worker_env, serve
 
 RESTART = 75
@@ -75,6 +75,7 @@ def qq_features(settings: Settings) -> str:
 
 def model_limits(settings: Settings) -> str:
     from kasumi.core.budget import Period
+    from kasumi.core.quota import inspect_plan
     from kasumi.runtime.cache import supported
 
     opts = settings.openai
@@ -84,7 +85,9 @@ def model_limits(settings: Settings) -> str:
         if quota.enabled
         else "关"
     )
-    if quota.enabled and quota.shared:
+    if (plan := inspect_plan(settings)) and plan.active is not None:
+        budget = "跨群和私聊共享 · 主人不限 · " + plan.describe()
+    elif quota.enabled and quota.shared:
         budget += " · " + Period.at(quota.shared, int(time.time())).summary()
     cache = "开" if supported(opts, opts.model) else "关" if not opts.prompt_cache else "常规输入"
     concise = "关"
@@ -267,12 +270,49 @@ def enqueue_wake(settings: Settings, user: str, after: str, prompt: str) -> str:
         raise ConfigError(str(exc)) from None
 
 
+def quota_command(settings: Settings, args: argparse.Namespace) -> str:
+    from kasumi.core import budget
+    from kasumi.core.quota import Quotas, inspect_plan
+
+    if not settings.qq.app_id:
+        raise ConfigError("查看或设置普通用户预算需要 QQ_BOT_ID。")
+    if not settings.quota.enabled:
+        raise ConfigError("当前未启用额度限制。")
+    if args.operation != "set":
+        if plan := inspect_plan(settings):
+            return plan.describe()
+        return model_limits(settings)
+    try:
+        now = int(time.time())
+        proposal = budget.parse_plan(args.deadline, args.remaining, now)
+        if args.check:
+            plan = inspect_plan(settings, proposal=proposal, now=now)
+            assert plan is not None
+            return "额度预览，未写入。\n" + plan.describe()
+        prepare_home(settings.home)
+        path = settings.database
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not path.exists():
+            path.touch(mode=0o600, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=3)) as db:
+            install_quota(db)
+            return Quotas(settings, db).set_plan(args.deadline, args.remaining)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="kasumi", description="Kasumi · QQ 官方机器人和 OpenAI")
     parser.add_argument("--config", type=Path, help="指定本地 TOML 配置文件")
     parser.add_argument("--check", action="store_true", help="离线检查配置和凭证是否齐全")
     actions = parser.add_subparsers(dest="action")
     stickers.commands(actions)
+    quota = actions.add_parser("quota", help="查看本机额度，按到期日及剩余美元自动分配")
+    changes = quota.add_subparsers(dest="operation")
+    changes.add_parser("status", help="查看有效额度及共享余量")
+    assign = changes.add_parser("set", help="填写普通用户到期日和当前剩余美元，立即更新")
+    assign.add_argument("deadline", metavar="YYYY-MM-DD", help="到期日，北京时间零点")
+    assign.add_argument("remaining", metavar="USD", help="当前剩余美元，不含主人和后台整理")
     save = actions.add_parser("backup", help="在线备份本机 SQLite 数据库，不覆盖旧备份")
     save.add_argument("destination", type=Path)
     health = actions.add_parser("health", help="读取本机 QQ 连接健康状态")
@@ -331,6 +371,9 @@ def main() -> int:
         logging.getLogger("kasumi").setLevel(level)
         for name in ("httpx", "httpcore", "openai", "websockets"):
             logging.getLogger(name).setLevel(external)
+        if args.action == "quota":
+            print(quota_command(settings, args))
+            return 0
         if args.action == "backup":
             try:
                 backup(settings, args.destination)

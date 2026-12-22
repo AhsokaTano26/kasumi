@@ -25,6 +25,32 @@ class Session(NamedTuple):
 type History = list[tuple[str, str]]
 
 
+def install_quota(db: sqlite3.Connection):
+    """The quota CLI only needs these four ledgers, never chat or memory tables."""
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS quota_usage(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, account BLOB NOT NULL,
+            ts INTEGER NOT NULL, amount INTEGER NOT NULL, pending INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS quota_by_account ON quota_usage(account,ts);
+        CREATE INDEX IF NOT EXISTS quota_by_time ON quota_usage(ts);
+        CREATE TABLE IF NOT EXISTS quota_links(
+            account BLOB PRIMARY KEY, association BLOB NOT NULL, ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS quota_by_link ON quota_links(association);
+        CREATE TABLE IF NOT EXISTS quota_pool(
+            reservation INTEGER PRIMARY KEY, app BLOB NOT NULL, ts INTEGER NOT NULL,
+            amount INTEGER NOT NULL, pending INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS quota_pool_period ON quota_pool(app,ts);
+        CREATE TABLE IF NOT EXISTS quota_plans(
+            app BLOB PRIMARY KEY, created INTEGER NOT NULL, deadline INTEGER NOT NULL,
+            amount INTEGER NOT NULL, active INTEGER NOT NULL,
+            since INTEGER NOT NULL, opening INTEGER NOT NULL
+        );
+    """)
+
+
 class Store:
     def __init__(self, path: Path, turns: int, chars: int):
         self.turns, self.chars = turns, chars
@@ -71,22 +97,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS bubble_preferences(
                 peer TEXT PRIMARY KEY, style TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS quota_usage(
-                id INTEGER PRIMARY KEY AUTOINCREMENT, account BLOB NOT NULL,
-                ts INTEGER NOT NULL, amount INTEGER NOT NULL, pending INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS quota_by_account ON quota_usage(account,ts);
-            CREATE INDEX IF NOT EXISTS quota_by_time ON quota_usage(ts);
-            CREATE TABLE IF NOT EXISTS quota_links(
-                account BLOB PRIMARY KEY, association BLOB NOT NULL, ts INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS quota_by_link ON quota_links(association);
-            CREATE TABLE IF NOT EXISTS quota_pool(
-                reservation INTEGER PRIMARY KEY, app BLOB NOT NULL, ts INTEGER NOT NULL,
-                amount INTEGER NOT NULL, pending INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS quota_pool_period ON quota_pool(app,ts);
         """)
+        install_quota(self.db)
         self.memory = Notebook(self.db)
         self.background = Queue(self.db)
         self.next_cleanup = 0
@@ -107,7 +119,13 @@ class Store:
                 self.db.execute("DELETE FROM quota_usage WHERE ts <= ?", (now - 7 * 86400,))
                 self.db.execute("DELETE FROM quota_links WHERE ts <= ?", (now - 7 * 86400,))
                 # No sender or chat identifiers in this independent billing ledger.
-                self.db.execute("DELETE FROM quota_pool WHERE ts <= ?", (now - 32 * 86400,))
+                self.db.execute(
+                    """DELETE FROM quota_pool WHERE ts<=? AND NOT EXISTS(
+                         SELECT 1 FROM quota_plans p WHERE p.app=quota_pool.app
+                         AND p.deadline>? AND quota_pool.ts>=p.since
+                    )""",
+                    (now - 32 * 86400, now),
+                )
                 self.next_cleanup = now + 3600
             result = self.db.execute(
                 "INSERT OR IGNORE INTO received VALUES (?,?,?)", (peer, message_id, now)
