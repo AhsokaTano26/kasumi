@@ -39,7 +39,8 @@
 | `/a memory [关键词]` | 列出或搜索笔记。用 `/a memory page 2` 翻页 |
 | `/a forget 编号` | 删除自己的笔记。`/a forget all confirm` 清空全部私聊笔记 |
 | `/a profile` | 查看本人在当前聊天的画像和自述来源。群内回复公开可见 |
-| `/a profile forget #编号` | 移除本人画像中来自该条消息的自述，保留历史 |
+| `/a profile status #编号` | 提交者或当事人在原群查询[画像补充](configuration.md#把引用交给整理模型)的进度 |
+| `/a profile forget #编号` | 移除本人自述，或撤销本人提交或收到的本群补充。保留历史原文 |
 | `/a profile clear confirm` | 单独清除本人的当前画像，后续发言重新积累 |
 | `/a clear confirm` | 清除本人在当前聊天的会话、归档、画像、摘要、任务记录、私聊笔记和模型选择，保留手写的 Markdown 文件和跨聊天额度记录 |
 
