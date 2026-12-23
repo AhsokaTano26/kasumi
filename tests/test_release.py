@@ -20,17 +20,24 @@ class TestHost:
     def __init__(self):
         self.actions = []
         self.broken = set()
+        self.incompatible = {"invalid"}
         self.busy = False
         self.active = ""
 
     def check(self, version):
         self.actions.append(("check", version.name))
-        if version.name == "invalid":
+        if version.name in self.incompatible:
             raise release.Failure("bad config")
 
     def require_stopped(self, version):
         if self.active:
             raise release.Failure("already running")
+
+    def prepare_switch(self):
+        pass
+
+    def config_files(self):
+        return ()
 
     def wait_idle(self, version, *, allow_offline=False):
         self.actions.append(("idle", version.name))
@@ -76,19 +83,49 @@ def test_switch_and_rollback_preserves_installations_and_checks_health(releases)
     manager, host = releases
     manager.activate("one")
     manager.activate("two")
-    assert [cmd for cmd, _ in host.actions[-6:]] == [
-        "check",
-        "idle",
-        "backup",
-        "stop",
-        "start",
-        "health",
+    assert host.actions[-7:] == [
+        ("check", "two"),
+        ("check", "one"),
+        ("idle", "one"),
+        ("backup", "one"),
+        ("stop", "one"),
+        ("start", "two"),
+        ("health", "two"),
     ]
     assert manager.link("current").name == "two" and manager.link("previous").name == "one"
     manager.rollback()
+    assert host.actions[-7:-5] == [("check", "one"), ("check", "two")]
     assert manager.link("current").name == "one" and manager.link("previous").name == "two"
     assert host.active == "one"
     assert (manager.root / "releases/two/bin/kasumi").is_file()
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_incompatible_recovery_release_keeps_the_live_worker_and_both_links(releases, manual):
+    manager, host = releases
+    manager.activate("one")
+    manager.activate("two")
+    host.incompatible.add("two")
+    host.actions.clear()
+    with pytest.raises(release.Failure, match="当前版本.*two.*恢复"):
+        if manual:
+            manager.rollback()
+        else:
+            manager.activate("one")
+    assert host.actions == [("check", "one"), ("check", "two")]
+    assert manager.link("current").name == host.active == "two"
+    assert manager.link("previous").name == "one"
+
+
+def test_stopped_broken_installation_does_not_block_a_repair(releases):
+    manager, host = releases
+    manager.activate("one")
+    manager.activate("two")
+    host.stop()
+    host.incompatible.add("two")
+    manager.restore_running = False
+    manager.rollback()
+    assert manager.link("current").name == host.active == "one"
 
 
 def test_restart_verifies_the_same_release_without_replacing_rollback_target(releases):

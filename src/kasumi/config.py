@@ -535,8 +535,8 @@ def initialize(home: Path) -> None:
             continue
 
 
-def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> Settings:
-    """Read .env only from the working directory. Never search parent projects."""
+def _sources(path: Path | None, env: Mapping[str, str] | None):
+    """Resolve configuration sources exactly once for both loading and release checks."""
     local = dotenv_values(".env", interpolate=False)
     values = {
         k: v.strip() for k, v in {**local, **(os.environ if env is None else env)}.items() if v
@@ -550,6 +550,24 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         path = Path(values["KASUMI_CONFIG"])
     if path is None:
         path = next((p for p in (Path("kasumi.toml"), home / "kasumi.toml") if p.is_file()), None)
+    return values, home, path
+
+
+def config_files(path: Path | None) -> tuple[Path, ...]:
+    """Include the selected files themselves, even if an env override masks a field."""
+    values, _, path = _sources(path, None)
+    files = [Path(".env")]
+    if path is not None:
+        files.append(path.expanduser())
+    for key in ("KASUMI_QUOTA_FILE", "KASUMI_OBSERVER_FILE"):
+        if value := values.get(key):
+            files.append(Path(value).expanduser())
+    return tuple(files)
+
+
+def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> Settings:
+    """Read .env only from the working directory. Never search parent projects."""
+    values, home, path = _sources(path, env)
     if values.get("QQ_USE_WEBSOCKET", "true").lower() not in {"true", "yes", "1", "on"}:
         raise ConfigError("本程序使用 QQ WebSocket，请移除 QQ_USE_WEBSOCKET 或设置为 true")
     try:

@@ -140,6 +140,31 @@ def test_only_local_env_is_read_and_process_values_win(tmp_path):
     assert config.load(home / "kasumi.toml", env={}).openai.model == "home"
 
 
+def test_release_checks_watch_the_same_files_as_load(tmp_path, monkeypatch):
+    for key in ("KASUMI_CONFIG", "KASUMI_HOME", "KASUMI_QUOTA_FILE", "KASUMI_OBSERVER_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    env = Path(".env")
+    assert config.config_files(None) == (env,)
+    config.initialize(tmp_path / ".kasumi")
+    assert config.config_files(None) == (env, tmp_path / ".kasumi/kasumi.toml")
+    project = Path("kasumi.toml")
+    project.touch()
+    assert config.config_files(None) == (env, project)
+    env.write_text(
+        "KASUMI_CONFIG=custom.toml\nKASUMI_QUOTA_FILE=~/budget.toml\n"
+        "KASUMI_OBSERVER_FILE=memory.toml\n"
+    )
+    extras = (tmp_path / "budget.toml", Path("memory.toml"))
+    assert config.config_files(None) == (env, Path("custom.toml"), *extras)
+    monkeypatch.setenv("KASUMI_CONFIG", "process.toml")
+    assert config.config_files(None) == (env, Path("process.toml"), *extras)
+    assert config.config_files(Path("~/override.toml")) == (
+        env,
+        tmp_path / "override.toml",
+        *extras,
+    )
+
+
 def test_init_creates_private_templates_without_overwriting(tmp_path):
     home = tmp_path / "kasumi"
     config.initialize(home)

@@ -1,6 +1,7 @@
 """Isolated builds, atomic release links and health-gated rollback for local services."""
 
 import fcntl
+import hashlib
 import os
 import re
 import signal
@@ -206,6 +207,43 @@ class Manager:
         (dest / ".complete").touch(mode=0o600, exist_ok=False)
         print("已构建", dest, flush=True)
 
+    def _config_revision(self):
+        # Moving a setting from .env into TOML can keep its effective value
+        # identical while making an older, strict parser reject the whole file.
+        files = {}
+        for path in self.host.config_files():
+            try:
+                with path.open("rb") as source:
+                    files[path] = hashlib.file_digest(source, "sha256").digest()
+            except FileNotFoundError:
+                files[path] = None
+        return files
+
+    def check_versions(self, new: Path, old: Path | None, *, rollback: bool = False):
+        """Test the actual executables, including the one required for recovery."""
+        revision = self._config_revision()
+        targets = [("上一版本" if rollback else "候选版本", new)]
+        if old and old != new and self.restore_running:
+            targets.append(("当前版本", old))
+        for label, version in targets:
+            try:
+                self.host.check(version)
+            except PanelClosed:
+                raise
+            except (Failure, OSError, subprocess.SubprocessError) as exc:
+                reason = str(exc) if isinstance(exc, Failure) else type(exc).__name__
+                risk = "，无法保证失败后恢复" if version != new else ""
+                raise Failure(
+                    f"{label} {version.name} 离线检查失败{risk}，未切换。{reason}"
+                ) from exc
+
+        def verify():
+            if revision != self._config_revision():
+                raise Failure("离线检查期间配置已变更，未切换。请重新检查。")
+
+        verify()
+        return verify
+
     def activate(
         self, name: str, *, rollback: bool = False, restart: bool = False, before_switch=None
     ):
@@ -215,7 +253,8 @@ class Manager:
         if old == new and not restart:
             raise Failure("该版本已是当前版本。")
         self.phase("check")
-        self.host.check(new)
+        verify_config = self.check_versions(new, old, rollback=rollback)
+        self.host.prepare_switch()
         if old:
             self.phase("drain")
             self.host.wait_idle(old, allow_offline=rollback)
@@ -227,7 +266,8 @@ class Manager:
         with _switch_window() as checkpoint:
             if before_switch:
                 before_switch()
-                checkpoint()
+            verify_config()
+            checkpoint()
             self._switch_and_verify(old, new, checkpoint)
         print("已切换并确认 QQ 连接", new.name)
 
@@ -268,8 +308,11 @@ class Manager:
             cause = str(original) if isinstance(original, Failure) else type(original).__name__
             raise Failure(f"{result} 原因 · {cause}") from original
 
-    def rollback(self):
+    def rollback_target(self) -> Path:
         previous = self.link("previous")
         if not previous:
             raise Failure("没有可用的上一版本。")
-        self.activate(previous.name, rollback=True)
+        return previous
+
+    def rollback(self):
+        self.activate(self.rollback_target().name, rollback=True)

@@ -71,9 +71,8 @@ def verify(tmp: Path):
     config.write_text(
         '[access]\nowners=["alice"]\n[history]\nrecord_all=true\n[qq]\nmax_image_bytes=10_000_000\n'
     )
-    (source / ".env").write_text(
-        "QQ_BOT_ID=123\nQQ_BOT_SECRET=offline-only\nOPENAI_API_KEY=offline-only\n"
-    )
+    credentials = "QQ_BOT_ID=123\nQQ_BOT_SECRET=offline-only\nOPENAI_API_KEY=offline-only\n"
+    (source / ".env").write_text(credentials + "KASUMI_UNLIMITED_USERS=friend-17\n")
     env = {
         k: v
         for k, v in os.environ.items()
@@ -82,8 +81,11 @@ def verify(tmp: Path):
     env["UV_OFFLINE"] = "1"
     env["UV_PYTHON"] = sys.executable
 
-    def invoke(action, status=0):
-        cmd = ["uv", "run", "--locked", "kasumi", "--config", config.name, action]
+    def invoke(action, status=0, *, check=False):
+        cmd = ["uv", "run", "--locked", "kasumi", "--config", config.name]
+        if check:
+            cmd.append("--check")
+        cmd.append(action)
         if action == "up":
             cmd.append("--detach")
         result = subprocess.run(
@@ -222,6 +224,14 @@ def verify(tmp: Path):
         two = (links / "current").resolve(strict=True)
         assert one != two and (links / "previous").resolve(strict=True) == one
         assert started() == ["one", "one", "two"], started()
+        migrated = config.read_text().replace("[access]", '[access]\nunlimited_users=["friend-17"]')
+        config.write_text(migrated)
+        (source / ".env").write_text(credentials)
+        original_instance = state()["instance"]
+        check = invoke("rollback", check=True)
+        assert "回滚配置检查通过" in check.stdout and "免额度成员 1 人" in check.stdout
+        assert "friend-17" not in check.stdout + check.stderr
+        assert state()["instance"] == original_instance
         update("broken")
         request("rollback", "⚠ Kasumi 新版本启动失败，已恢复原版本。", "two")
         assert (links / "current").resolve(strict=True) == two
@@ -229,6 +239,8 @@ def verify(tmp: Path):
         assert started()[-2:] == ["broken", "two"]
         invoke("rollback")
         assert started()[-1] == "one" and (links / "current").resolve(strict=True) == one
+        assert config.read_text() == migrated and (source / ".env").read_text() == credentials
+        assert "免额度成员 1 人" in invoke("rollback", check=True).stdout
         assert len((source / "ack").read_text().splitlines()) == 6
         assert not list((home / "state").glob(".restart-*.json"))
         assert "offline-only" not in (links / "kasumi.log").read_text()

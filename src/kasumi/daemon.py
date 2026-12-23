@@ -12,7 +12,7 @@ import time
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
-from kasumi.config import Settings
+from kasumi.config import Settings, config_files
 from kasumi.dashboard import Screen
 from kasumi.metrics import cache_label
 from kasumi.release import Failure, Manager, PanelClosed, release_name, run_step
@@ -92,7 +92,7 @@ class Daemon:
             env["KASUMI_LOG_LEVEL"] = self.level
         return env
 
-    def command(self, version: Path, *args: str) -> int:
+    def _probe(self, version: Path, *args: str) -> subprocess.CompletedProcess:
         return run_step(
             self.argv(version, *args),
             guard=self.check_panel if self.panel else None,
@@ -100,12 +100,35 @@ class Daemon:
             timeout=self.seconds,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode
+            stderr=subprocess.PIPE,
+        )
+
+    def command(self, version: Path, *args: str) -> int:
+        return self._probe(version, *args).returncode
+
+    def config_files(self) -> tuple[Path, ...]:
+        return config_files(self.config)
 
     def check(self, version: Path):
-        if self.command(version, "--check"):
-            raise Failure("候选版本离线配置检查失败，未切换。")
+        result = self._probe(version, "--check")
+        if result.returncode:
+            # Older strict parsers report the dotted path. Only repeat names in
+            # our schema, never arbitrary validation messages, IDs or values.
+            fields = set()
+            for section, name in re.findall(
+                r"^([a-z_]+)\.([a-z_0-9]+): Extra inputs are not permitted$",
+                result.stderr.decode("utf-8", "replace"),
+                re.MULTILINE,
+            ):
+                if section in Settings.model_fields and name in getattr(
+                    type(getattr(self.settings, section)), "model_fields", {}
+                ):
+                    fields.add(f"{section}.{name}")
+            if fields:
+                raise Failure("不支持配置项 " + "、".join(sorted(fields)) + "。")
+            raise Failure("请用该版本执行 --check 核对配置。")
+
+    def prepare_switch(self):
         with self._open_log():
             pass
 
@@ -335,6 +358,18 @@ def execute(settings: Settings, args) -> int:
     host = Daemon(settings, args.config, args.timeout, getattr(args, "log_level", None))
     manager = Manager(settings.home.resolve(), host, directory="background")
     try:
+        if args.action == "rollback" and getattr(args, "check", False):
+            if active_id(host.root / "release.lock") is not None:
+                raise Failure("已有发布任务正在执行，请稍后重新检查。")
+            previous = manager.rollback_target()
+            current = manager.link("current")
+            if not current or current == previous:
+                raise Failure("缺少独立的当前版本和上一版本。")
+            manager.check_versions(previous, current, rollback=True)
+            if manager.link("current") != current or manager.link("previous") != previous:
+                raise Failure("检查期间版本已切换，请重新检查。")
+            print(f"回滚配置检查通过 · 当前版本 {current.name} · 上一版本 {previous.name}")
+            return 0
         if args.action == "status":
             for key, title in (("current", "当前版本"), ("previous", "上一版本")):
                 version = manager.link(key)

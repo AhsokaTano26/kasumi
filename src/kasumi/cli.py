@@ -337,7 +337,7 @@ def main() -> int:
         "up": "原子启动或更新，在当前终端显示运行面板，按 Ctrl+C 收尾并停止",
         "down": "收尾并停止由 up 启动的服务",
         "status": "查看当前版本、日志位置和 QQ 健康状态",
-        "rollback": "切回上一版本并检查 QQ 连接",
+        "rollback": "切回上一版本并检查 QQ 连接，使用 --check 只离线核对两个版本的配置",
     }
     log_options = [parser, serve_qq]
     for name, description in background.items():
@@ -350,6 +350,13 @@ def main() -> int:
             )
         if name in ("up", "rollback"):
             log_options.append(action)
+        if name == "rollback":
+            action.add_argument(
+                "--check",
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help="只离线验证当前版本和上一版本能否加载配置",
+            )
         if name == "up":
             action.add_argument(
                 "--detach", "-d", action="store_true", help="在后台运行，关闭终端后继续在线"
@@ -420,6 +427,13 @@ def main() -> int:
             if missing := settings.missing(terminal=terminal):
                 raise ConfigError("缺少环境变量 " + "、".join(missing) + "。请参考 .env.example。")
         if args.check:
+            if args.action == "rollback":
+                if os.name != "posix":
+                    raise ConfigError("后台版本管理需要 macOS 或 Linux。")
+                from kasumi.daemon import execute
+
+                if code := execute(settings, args):
+                    return code
             channel = "终端" if terminal else "QQ WebSocket"
             opts = settings.openai
             effort = opts.reasoning_effort_by_model.get(opts.model, "默认")

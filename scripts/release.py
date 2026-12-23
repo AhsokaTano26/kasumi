@@ -56,14 +56,20 @@ class LaunchAgent:
             cwd=self.home,
             env=self.env(),
             stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL if args == ("--check",) else None,
             timeout=self.seconds,
         ).returncode
 
+    def config_files(self):
+        return self.home / ".env", self.home / "kasumi.toml"
+
     def check(self, version: Path):
+        if self.command(version, "--check"):
+            raise Failure("请用该版本执行 --check 核对配置。")
+
+    def prepare_switch(self):
         if self.plist_file.is_symlink() or self.plist_file.exists():
             self._owned()
-        if self.command(version, "--check"):
-            raise Failure("新版本离线配置检查失败。")
 
     def require_stopped(self, version: Path):
         if self.command(version, "health", "--stopped"):
@@ -182,6 +188,7 @@ def main():
             if args.action == "build":
                 manager.build(args.version)
             elif args.action == "check":
+                host.prepare_switch()
                 host.check(manager.version(args.version))
                 print("离线检查通过。")
             elif args.action == "rollback":

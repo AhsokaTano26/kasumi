@@ -37,6 +37,13 @@ service.HEARTBEAT_SECONDS = 0.25
 version = Path(__file__).resolve().parents[1].name
 if version == 'invalid' and '--check' in sys.argv:
     sys.exit(2)
+if version == 'legacy':
+    import tomllib
+    path = Path(sys.argv[sys.argv.index('--config') + 1] if '--config' in sys.argv else 'kasumi.toml')
+    if 'unlimited_users' in tomllib.loads(path.read_text()).get('access', {}):
+        print('access.unlimited_users: Extra inputs are not permitted', file=sys.stderr)
+        print('private diagnostics: must-not-escape', file=sys.stderr)
+        sys.exit(2)
 if version == 'blocked' and 'run' in sys.argv:
     time.sleep(30)
 
@@ -148,6 +155,106 @@ def test_cli_status_and_check_do_not_create_a_service_or_mutate_links(tmp_path):
     assert not (tmp_path / "state").exists()
     assert cli(tmp_path, "up", "--timeout", "0", env=ENV).returncode == 2
     assert cli(tmp_path, "up").returncode == 2
+
+
+def test_check_rollback_requires_a_pair_without_creating_missing_home(tmp_path):
+    for args in [("--check", "rollback"), ("rollback", "--check")]:
+        result = cli(tmp_path, *args, env=ENV)
+        assert result.returncode != 0 and "上一版本" in result.stderr
+    assert not (tmp_path / "state").exists()
+
+
+def test_check_rollback_runs_both_installed_parsers_without_opening_service_files(
+    deployment, tmp_path
+):
+    manager, host = deployment
+    host.config.write_text('[access]\nowners=["alice"]\nunlimited_users=["friend-17"]\n')
+    manager.switch("current", manager.version("two"))
+    manager.switch("previous", manager.version("one"))
+    legacy = install(manager, "legacy")
+
+    def check():
+        result = cli(tmp_path, "--config", host.config.name, "--check", "rollback", env=ENV)
+        assert not any(
+            word in result.stdout + result.stderr
+            for word in [
+                "must-not-escape",
+                "friend-17",
+                ENV["QQ_BOT_SECRET"],
+                ENV["OPENAI_API_KEY"],
+            ]
+        )
+        assert not host.log.exists() and not host.lock.exists()
+        assert not (manager.root / "release.lock").exists()
+        assert not (host.settings.home / "backups").exists()
+        assert not host.settings.database.exists()
+        return result
+
+    result = check()
+    assert result.returncode == 0 and "免额度成员 1 人" in result.stdout
+    assert "当前版本 two" in result.stdout and "上一版本 one" in result.stdout
+    for key, label in [("previous", "上一版本"), ("current", "当前版本")]:
+        original = manager.link(key)
+        manager.switch(key, legacy)
+        result = check()
+        assert result.returncode != 0 and f"{label} legacy" in result.stderr
+        assert "access.unlimited_users" in result.stderr
+        assert manager.link(key) == legacy
+        manager.switch(key, original)
+
+
+def test_legacy_worker_does_not_get_stranded_when_moving_exemption_into_toml(deployment, tmp_path):
+    manager, host = deployment
+    legacy = install(manager, "legacy")
+    env = tmp_path / ".env"
+    env.write_text("KASUMI_UNLIMITED_USERS=friend-17\n")
+    host.settings = load(host.config)
+    with manager.locked():
+        manager.activate(legacy.name)
+        first = host.running()
+        # Same effective settings for the controller, different schema on disk.
+        host.config.write_text('[access]\nowners=["alice"]\nunlimited_users=["friend-17"]\n')
+        env.write_text("")
+        assert load(host.config) == host.settings
+        with pytest.raises(Failure, match="当前版本.*legacy.*access.unlimited_users"):
+            manager.activate("two")
+        assert host.running() == first and host.health.check(launch=first)[0] == 0
+        assert manager.link("current") == legacy and not manager.link("previous")
+        assert not (host.settings.home / "backups").exists()
+
+
+def test_same_effective_settings_cannot_change_format_between_check_and_stop(
+    deployment, tmp_path, monkeypatch
+):
+    manager, host = deployment
+    legacy = install(manager, "legacy")
+    env = tmp_path / ".env"
+    env.write_text("KASUMI_UNLIMITED_USERS=friend-17\n")
+    host.settings = load(host.config)
+    with manager.locked():
+        manager.activate(legacy.name)
+        original = host.running()
+
+        def migrate(version):
+            host.config.write_text('[access]\nowners=["alice"]\nunlimited_users=["friend-17"]\n')
+            env.write_text("")
+            assert load(host.config) == host.settings
+
+        monkeypatch.setattr(host, "backup", migrate)
+        with pytest.raises(Failure, match="配置已变更"):
+            manager.activate("two")
+        assert manager.link("current") == legacy and host.running() == original
+        assert host.health.check(launch=original)[0] == 0
+
+
+def test_rollback_probe_refuses_a_concurrent_switch(deployment, tmp_path):
+    manager, host = deployment
+    manager.switch("current", manager.version("two"))
+    manager.switch("previous", manager.version("one"))
+    with manager.locked():
+        result = cli(tmp_path, "--config", host.config.name, "--check", "rollback", env=ENV)
+        assert result.returncode != 0 and "已有发布任务" in result.stderr
+    assert not host.log.exists() and not host.lock.exists()
 
 
 def action(host, *, detach=False):
