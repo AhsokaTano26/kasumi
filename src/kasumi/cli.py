@@ -91,6 +91,8 @@ def model_limits(settings: Settings) -> str:
         budget = "跨群和私聊共享 · 主人不限 · " + plan.describe()
     elif quota.enabled and quota.shared:
         budget += " · " + Period.at(quota.shared, int(time.time())).summary()
+    if unlimited := set(settings.access.unlimited_users).difference(settings.access.owners):
+        budget += f" · 免额度成员 {len(unlimited)} 人"
     cache = "开" if supported(opts, opts.model) else "关" if not opts.prompt_cache else "常规输入"
     concise = "关"
     if settings.chat.concise_replies:
@@ -314,7 +316,9 @@ def main() -> int:
     changes.add_parser("status", help="查看有效额度及共享余量")
     assign = changes.add_parser("set", help="填写普通用户到期日和当前剩余美元，立即更新")
     assign.add_argument("deadline", metavar="YYYY-MM-DD", help="到期日，北京时间零点")
-    assign.add_argument("remaining", metavar="USD", help="当前剩余美元，不含主人和后台整理")
+    assign.add_argument(
+        "remaining", metavar="USD", help="普通用户可用美元，不含主人、免额度成员和后台整理"
+    )
     save = actions.add_parser("backup", help="在线备份本机 SQLite 数据库，不覆盖旧备份")
     save.add_argument("destination", type=Path)
     health = actions.add_parser("health", help="读取本机 QQ 连接健康状态")

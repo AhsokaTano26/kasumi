@@ -63,6 +63,7 @@ router_timeout_seconds = 5
 # QQ 官方 OpenID 为字符串，可用 /a id 查询。空白名单允许所有人。
 # 管理命令限主人私聊。主人也能在群内直接 @ 重启，或在启用改码后逐条授权。请填写用户 OpenID。
 owners = []
+unlimited_users = [] # 免额度成员的用户 OpenID，普通权限和每分钟频率限制仍生效
 # owner_name = "" # 仅有一位主人时可设固定称呼，群内不公开身份
 allowed_users = []  # 仅限制私聊
 allowed_groups = []
@@ -71,7 +72,7 @@ private = true
 groups = true
 
 [quota]
-# 同一 QQ 账号的所有群和私聊共享。按模型用量估算美元成本，主人免限额。
+# 同一 QQ 账号的所有群和私聊共享。按模型用量估算美元成本，主人和免额度成员单独计费。
 # 主人私聊 /a quota set 到期日 剩余美元 可自动分配。到期后恢复这里的手动设置。
 enabled = true
 five_hour_usd = 0.50 # 最近 5 小时

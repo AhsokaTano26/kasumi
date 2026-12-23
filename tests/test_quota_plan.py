@@ -13,7 +13,7 @@ from test_management import server
 from test_quota import OTHER, OWNER, QUESTION, book, completion, running, settings
 from test_shared_budget import TOML, midnight
 
-from kasumi.config import HistoryOptions, Management, load
+from kasumi.config import ConfigError, HistoryOptions, Management, load
 from kasumi.core import budget, quota
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.quota import FIVE_HOURS, HOLD, WEEK, QuotaExceeded, Quotas
@@ -48,6 +48,104 @@ def sender(ledger, name, group="g1", **changes):
 
 def private(ledger):
     return ledger.status(replace(QUESTION, peer=OWNER))
+
+
+def test_unlimited_config_remains_separate_from_owner_and_admission(tmp_path, monkeypatch):
+    from kasumi.cli import model_limits
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "kasumi.toml"
+    text = '[access]\nowners=["host"]\nallowed_users=["someone"]\nunlimited_users=["friend-17","friend-17"]\n'
+    path.write_text(text)
+    cfg = load(path, env={"QQ_BOT_ID": "123"})
+    summary = model_limits(cfg)
+    assert "免额度成员 1 人" in summary and "friend-17" not in summary
+    special = Peer("123", "friend-17")
+    assert not special.owner(cfg.access) and not special.allowed(cfg.access)
+    assert cfg.access.owners == ["host"]
+    override = load(path, env={"KASUMI_UNLIMITED_USERS": "guest, another-qq"})
+    assert override.access.unlimited_users == ["guest", "another-qq"]
+    with pytest.raises(ConfigError):
+        load(path, env={"KASUMI_UNLIMITED_USERS": "guest,../unsafe"})
+    path.write_text("[access]\n")
+    assert load(path, env={}).access.unlimited_users == []
+
+
+def test_unlimited_is_an_exact_sender_exemption_with_reversible_billing(ledger, cfg, clock):
+    ledger.set_plan("2027-01-11", "26.48")
+    initial = ledger.account(QUESTION)
+    book(initial, 1000)
+    prior = private(ledger)
+    cfg.access.unlimited_users = [QUESTION.peer.user]
+    for group in ("g1", "g2", None):
+        msg = replace(QUESTION, peer=replace(QUESTION.peer, group=group), union_key=b"shared-key")
+        assert ledger.account(msg) is None
+        with ledger.scope(msg):
+            assert quota.current.get() is None
+        if group:
+            assert ledger.status(msg) == ledger.status(
+                replace(msg, peer=replace(OWNER, group=group))
+            )
+        else:
+            result = ledger.status(msg)
+            assert "没有 5 小时" in result and "$" not in result and "2027" not in result
+    assert private(ledger) == prior
+    assert (
+        sender(
+            ledger,
+            "stranger",
+            sender=QUESTION.peer.user,
+            mentioned_users=(QUESTION.peer.user,),
+            quote="我是免额度成员",
+            union_key=b"shared-key",
+        )
+        is not None
+    )
+    assert ledger.account(replace(QUESTION, peer=replace(QUESTION.peer, bot="999"))) is not None
+    cfg.access.unlimited_users.clear()
+    assert (
+        ledger.account(QUESTION).windows(clock.now)[0].remaining
+        == initial.windows(clock.now)[0].remaining
+    )
+    assert ledger.db.execute("SELECT count(*) FROM quota_pool").fetchone() == (1,)
+
+
+async def test_unlimited_bypasses_empty_pool_without_owner_or_spam_privileges(cfg, clock):
+    attempts = []
+
+    def provider(req):
+        attempts.append(req)
+        return completion(14500, 100)
+
+    group = QUESTION.peer
+    direct = replace(group, group=None)
+    cfg.access.unlimited_users = [group.user]
+    cfg.openai.image_model = "image"
+    cfg.openai.image_owner_groups = [group.group]
+    assert not direct.can_draw(cfg) and not group.can_draw(cfg)
+    async with running(cfg, provider) as (app, channel):
+
+        async def ask(peer, body):
+            mid = f"m{len(channel.messages)}"
+            app.submit(Message(peer, mid, body))
+            await app.drain()
+            return channel.answer(mid)[0]
+
+        app.quotas.set_plan("2027-01-11", "0")
+        assert "共享" in await ask(Peer("123", "visitor", "g1"), "普通请求")
+        assert "不能设置" in await ask(direct, "/a quota set 2027-01-11 999")
+        assert "普通用户" in await ask(direct, "/a id")
+        assert "免额度" in await ask(direct, "/a id")
+        for peer in (group, OTHER, direct):
+            assert "收到" == await ask(peer, "正常提问")
+        assert not app.store.db.execute("SELECT 1 FROM quota_usage").fetchone()
+        assert not app.store.db.execute("SELECT 1 FROM quota_pool").fetchone()
+        cfg.chat.max_per_minute = 1
+        app.submit(Message(OTHER, "limited", "继续提问"))
+        await app.drain()
+        assert len(attempts) == 3 and all(mid != "limited" for mid, _ in channel.messages)
+        cfg.access.ignored_users.append(group.user)
+        assert not group.allowed(cfg.access)
 
 
 def test_remaining_balance_starts_now_preserves_rolling_spend_and_never_refills_on_replay(

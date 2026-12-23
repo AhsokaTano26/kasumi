@@ -42,7 +42,7 @@ from kasumi.core.harness import AgentHarness, AgentTurn
 from kasumi.core.image_errors import ImageFailure, image_notice
 from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
-from kasumi.core.quota import QuotaExceeded, Quotas, exempt
+from kasumi.core.quota import QuotaExceeded, Quotas, exempt, rate_exempt
 from kasumi.core.sessions import Store
 from kasumi.core.turns import (
     Job,
@@ -261,7 +261,7 @@ class Engine:
         if self.admin and self.admin.skip_greeting(message, command is not None):
             return filtered("好友自动问候")
         stop_only = command in (("stop", ""), ("stop", "current")) and not message.has_media
-        if not stop_only and not exempt(peer, self.config) and not self._within_rate(peer):
+        if not stop_only and not rate_exempt(peer, self.config) and not self._within_rate(peer):
             return filtered("达到每分钟频率上限")
         if self.admin:
             legacy = self.admin.observe(message, command is not None)
@@ -578,6 +578,8 @@ class Engine:
                     reply += f"\n群 OpenID {peer.group}"
                 elif peer.owner(self.config.access):
                     reply += "\n身份：主人"
+                elif exempt(peer, self.config):
+                    reply += "\n身份：普通用户（免额度）"
                 else:
                     reply += "\n身份：普通用户"
             case "status" | "jobs":

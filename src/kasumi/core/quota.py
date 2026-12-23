@@ -182,10 +182,17 @@ class Account:
                 )
 
 
-def exempt(peer: Peer, cfg: Settings) -> bool:
+def rate_exempt(peer: Peer, cfg: Settings) -> bool:
     # Peer.owner() intentionally only grants private-chat privileges. A group
     # exemption must check the outer sender, never an alias or the quoted author.
     return peer.bot == "terminal" or (peer.bot == cfg.qq.app_id and peer.user in cfg.access.owners)
+
+
+def exempt(peer: Peer, cfg: Settings) -> bool:
+    """Skip spending limits only. Neither new privileges nor a linked account exemption."""
+    return rate_exempt(peer, cfg) or (
+        peer.bot == cfg.qq.app_id and peer.user in cfg.access.unlimited_users
+    )
 
 
 def inspect_plan(
@@ -285,13 +292,15 @@ class Quotas:
             pool = budget.balance(self.db, app, shared, now, HOLD)
         if not windows and not message.peer.group:
             reply = "你的账号没有 5 小时和 7 天额度限制。"
+            if not message.peer.owner(self.cfg.access):
+                return reply + "你的调用不占用普通用户的共享额度。"
             if pool:
                 reply += "你的调用单独计算。\n" + pool.describe()
             return reply
         # Exempt callers consume none of either allowance. In groups use the
         # same public summary as an unused account, without names or prices.
         reply = "个人额度 · 所有群和私聊共享，逐笔恢复\n"
-        if pool and not pool.period.usable:
+        if windows and pool and not pool.period.usable:
             reply += "5 小时剩余 0%\n7 天剩余 0%"
         elif windows:
             reply += "\n".join(

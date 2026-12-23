@@ -169,6 +169,8 @@ class OpenAI(Options):
 
 class Access(Options):
     owners: list[OpenID] = []
+    # Billing only. This is deliberately independent of owners and chat admission.
+    unlimited_users: list[OpenID] = []
     owner_name: str = Field("", max_length=32, pattern=r"^[\p{L}\p{N}_.· -]*$")
     allowed_users: list[OpenID] = []
     allowed_groups: list[OpenID] = []
@@ -627,6 +629,8 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             raw["openai"][field] = [group.strip() for group in groups.split(",")]
     if groups := values.get("KASUMI_HISTORY_SEARCH_GROUPS"):
         raw["history"]["model_search_groups"] = [group.strip() for group in groups.split(",")]
+    if users := values.get("KASUMI_UNLIMITED_USERS"):
+        raw["access"]["unlimited_users"] = [user.strip() for user in users.split(",")]
     if groups := values.get("KASUMI_GROUP_FILE_GROUPS"):
         raw["qq"]["group_file_groups"] = [group.strip() for group in groups.split(",")]
     try:
