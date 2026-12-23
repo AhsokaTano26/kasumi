@@ -12,6 +12,7 @@ from kasumi.management.authorship import outer_text, personal_text
 from kasumi.management.evidence import INDIRECT, PRIVATE_TIES, safe_text
 from kasumi.management.portraits import TOPICS, statements
 from kasumi.management.recall_query import Plan, Query
+from kasumi.management.temporal import turning_point
 
 _CATEGORIES = {
     **{k: v for k, v in TOPICS.items() if k not in {"学习", "编程"}},
@@ -47,6 +48,9 @@ class Month:
     topics: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
     examples: dict[str, tuple[int, int, int, str]] = field(default_factory=dict, repr=False)
     highlights: list[tuple[int, int, str]] = field(default_factory=list, repr=False)
+    turns: dict[str, list[tuple[int, int, str]]] = field(
+        default_factory=lambda: defaultdict(list), repr=False
+    )
 
     def add(self, n: int, day: int, raw: str, highlighted: bool):
         self.count += 1
@@ -54,6 +58,13 @@ class Month:
         text = outer_text(raw)
         if "@" in text:
             self.mentions += 1
+        if kind := turning_point(text):
+            points = self.turns[kind]
+            points.append((day, n, safe_text(text)))
+            # Keep the earliest anchor and most recent changes even in a busy month.
+            if len(points) > 5:
+                points.sort()
+                del points[1]
         if len(text) < 4 or text.startswith(("[", "/")) or not personal_text(text):
             return
         topics = {m.lastgroup for m in _TOPIC.finditer(text)}
@@ -132,31 +143,58 @@ def render(db: sqlite3.Connection, q: Query, request: Plan, budget: int) -> str:
         months[dates[day]].add(n, day, body, n in highlights)
         first = day if first is None else min(first, day)
         last = day if last is None else max(last, day)
-    if len(months) < 2:
+    if not months or (len(months) < 2 and not any(m.turns.get("变动") for m in months.values())):
         return ""
     start, end = (_EPOCH + timedelta(days=x) for x in (first, last))
     header = (
         f"[本群所指成员的时间线，{start} 至 {end} 北京时间。每月记录数含媒体、发言天数、含 @ 的发言数、多日提及话题。"
-        "按时间比较当时的自述和可见行为，日期是发言时间，区分回忆、计划与结果。记录可能不全，不由频率推断情绪、健康或关系。]"
+        "按发言日比较当时的自述和可见行为。计划不代表结果，短句可能另有所指，勿凭顺序合并事项。记录可能不全，不由频率推断情绪、健康或关系。]"
     )
     keys = sorted(months)
-    size = min(len(keys), max(2, (budget - len(header)) // 49))
+    changes = [key for key in keys if months[key].turns.get("变动")]
+    reserve = min(120, budget // 4) if changes else 0
+    size = min(len(keys), max(2, (budget - len(header) - reserve) // 49))
     if size < len(keys):
-        keys = [keys[round(i * (len(keys) - 1) / (size - 1))] for i in range(size)]
+        spread = [keys[round(i * (len(keys) - 1) / (size - 1))] for i in range(size)]
+        priority = [keys[0], keys[-1], *changes[-max(1, size // 3) :], *spread]
+        keys = sorted(list(dict.fromkeys(priority))[:size])
         header += "（抽样月份）"
     lines = [months[key].summary(key) for key in keys]
     left = budget - len(header) - sum(len(line) + 1 for line in lines)
-    # Prefer reviewed evidence across months before optional automatic samples.
+    samples = defaultdict(dict)
+
+    def keep(i, point, tag="", *, cap=None):
+        nonlocal left
+        day, n, text = point
+        if (day, n) in samples[i]:
+            return
+        mark = f" · {(_EPOCH + timedelta(days=day)).day}日#{n} {tag}"
+        available = min(left, cap if cap is not None else left) - len(mark)
+        # Never truncate a denial or correction into a positive statement.
+        if len(text) > available:
+            if tag or available < 10 or cap is None:
+                return
+            text = text[: available - 1] + "…"
+        samples[i][day, n] = mark + text
+        left -= len(mark) + len(text)
+
+    # Spend the first slots on the latest changes, including very short ones.
+    for i in reversed(range(len(keys))):
+        if points := months[keys[i]].turns.get("变动"):
+            keep(i, max(points), "〔变动线索〕")
+        if sum(map(len, samples.values())) >= 3:
+            break
     for rank in (0, 1):
         for i, key in enumerate(keys):
             marks = months[key].highlights
             if len(marks) <= rank:
                 continue
-            day, n, text = sorted(marks)[rank]
-            extra = f" · {(_EPOCH + timedelta(days=day)).day}日#{n} {text}"
-            if len(extra) <= left:
-                lines[i] += extra
-                left -= len(extra)
+            keep(i, sorted(marks)[rank])
+    for i, key in enumerate(keys):
+        if changes and (points := months[key].turns.get("计划或进展")):
+            keep(i, min(points), "〔当时〕")
+        if points := months[key].turns.get("变动"):
+            keep(i, min(points), "〔变动线索〕")
     last_topic = ""
     for i, key in enumerate(keys):
         month = months[key]
@@ -171,12 +209,8 @@ def render(db: sqlite3.Connection, q: Query, request: Plan, budget: int) -> str:
         _, day, n, text = month.examples[topic]
         if month.examples[topic][0] < 8:
             continue
-        mark = f" · {(_EPOCH + timedelta(days=day)).day}日#{n} "
-        room_left = allowance - len(mark)
-        if room_left < 10:
-            continue
-        extra = mark + (text[: room_left - 1] + "…" if len(text) > room_left else text)
-        lines[i] += extra
-        left -= len(extra)
+        keep(i, (day, n, text), cap=allowance)
         last_topic = topic
+    for i, entries in samples.items():
+        lines[i] += "".join(entries[k] for k in sorted(entries))
     return "\n".join([header, *lines])[:budget]

@@ -98,7 +98,7 @@ audio_ids = []
 | 以前几次排练地点的变化 | `recall 排练 场地 地点` |
 | 本次改期的前因后果 | `thread #123`，按同一聊天内的 QQ 引用双向查找，最多 4 层、10 条 |
 | 哪个方案已被取代，哪个还没决定 | `timeline 场地`，查看[已整理的变化](configuration.md#后台记忆整理)；可用 `timeline from=me` 查看当前发言者的个人记录 |
-| 某位群友的状态变化、兴趣和互动 | `timeline name=小夏` 或 `timeline from=mentioned`，跨月记录会带上分月发言量和有日期的本人表述 |
+| 某位群友的状态变化、兴趣和互动 | `timeline name=小夏` 或 `timeline from=mentioned`，[跨月时间线](long-term-memory.md)会带上分月发言量、本人表述、简短改口和来源编号 |
 | 一句群内惯用语是怎样用起来的 | `timeline 蓝灯落幕` 查整理结果，按其中的原文编号用 `show` 核对语境 |
 | 一段时间里提到吉他的频率 | `stats 吉他 after=2026-12-01 before=2027-01-01`，按可见用户正文统计匹配条数、总条数和涉及人数 |
 | 当前发言者上个月的计划 | `recall from=me after=2026-11-01 before=2026-12-01 计划` |

@@ -16,6 +16,7 @@ from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
 from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants, visible_sources
 from kasumi.management.recall_query import Plan, Query
+from kasumi.management.temporal import HISTORY, calendar_day, stale
 
 type State = Literal[
     "event",
@@ -88,8 +89,10 @@ class Version:
     replaced: bool
     other: str
     other_label: str
+    recorded_at: int = 0
+    score: int = 0
 
-    def render(self, peer: Peer, today: str) -> str:
+    def render(self, peer: Peer, today: str, *, audit: bool = False) -> str:
         def display(user, label):
             return (
                 "当前发言者"
@@ -112,8 +115,12 @@ class Version:
             flag += "，已取代"
         if self.until:
             flag += "，已过期" if self.until < today else "，有效至" + self.until
-        when = time.strftime("%Y-%m-%d", time.localtime(self.stamp))
+        elif not self.replaced and stale(self.state, self.stamp, self.until, today):
+            flag += "，历史记录，现状待核实"
+        when = calendar_day(self.stamp).isoformat()
         support = " ".join(f"#{n}" for n in self.sources)
+        if audit and self.recorded_at:
+            support += f"，整理于 {calendar_day(self.recorded_at)}"
         return f"{when} {who}{self.topic}〔{flag}〕{self.detail}（据 {support}）"
 
 
@@ -149,6 +156,13 @@ class Journal:
             );
             CREATE INDEX IF NOT EXISTS memory_room ON memory_versions(bot,room,through_n);
             CREATE INDEX IF NOT EXISTS memory_series ON memory_versions(series,id);
+            CREATE TABLE IF NOT EXISTS memory_recorded(
+                note INTEGER PRIMARY KEY REFERENCES memory_versions(id) ON DELETE CASCADE,
+                recorded_at INTEGER NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS memory_record_time AFTER INSERT ON memory_versions BEGIN
+                INSERT INTO memory_recorded VALUES(new.id,CAST(strftime('%s','now') AS INTEGER));
+            END;
             CREATE TABLE IF NOT EXISTS memory_traits(
                 note INTEGER PRIMARY KEY REFERENCES memory_versions(id) ON DELETE CASCADE,
                 kind TEXT NOT NULL, partner TEXT NOT NULL DEFAULT ''
@@ -296,10 +310,15 @@ def versions(
     prefer: tuple[str, ...] = (),
     interactions_only: bool = False,
     personal: bool = False,
+    history: bool = False,
+    window: tuple[int, int] | None = None,
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
     args: list = [peer.bot, room(peer), before]
+    if window:
+        filters.append("v.stamp>=? AND v.stamp<?")
+        args.extend(window)
     if interactions_only:
         filters.append("t.kind='interaction'")
         if actors and len(actors) == 2:
@@ -326,10 +345,10 @@ def versions(
         if request.phrase:
             # Return the entire sequence even if a later correction used a new name.
             filters.append("""EXISTS (SELECT 1 FROM memory_versions x WHERE x.series=v.series
-                AND x.through_n<? AND instr(lower(x.topic||' '||x.detail),lower(?))>0)""")
-            args.extend([before, request.phrase])
+                AND x.through_n<? AND x.stamp<? AND instr(lower(x.topic||' '||x.detail),lower(?))>0)""")
+            args.extend([before, request.end, request.phrase])
     changes = """EXISTS(SELECT 1 FROM memory_versions x WHERE x.series=v.series AND x.id>v.id AND x.through_n<?)"""
-    if not request:
+    if not request and not history:
         filters.append("NOT " + changes)
         args.append(before)
     # Match topics and people before applying the row bound. A busy week of
@@ -346,15 +365,17 @@ def versions(
     if prefer:
         order += "(coalesce(t.kind,v.state) IN (" + ",".join("?" for _ in prefer) + ")) DESC,"
         args.extend(prefer)
+    score = "0"
     if cues:
-        order += (
-            " + ".join(
-                f"CASE WHEN instr(lower(v.topic||' '||v.detail),?) THEN {min(len(k), 6)} ELSE 0 END"
+        score = (
+            "(SELECT max("
+            + " + ".join(
+                f"CASE WHEN instr(lower(prev.topic||' '||prev.detail),?) THEN {min(len(k), 6)} ELSE 0 END"
                 for k in cues
             )
-            + " DESC,"
+            + ") FROM memory_versions prev WHERE prev.series=v.series AND prev.id<=v.id)"
         )
-        args.extend(cues)
+        order += "relevance DESC,"
     if actors:
         order += "(v.author<>'') DESC,(v.state IN ('open','decided','proposed','disputed')) DESC,"
     rows = db.execute(
@@ -364,13 +385,16 @@ def versions(
         (SELECT group_concat(s.n) FROM memory_support s WHERE s.note=v.id),"""
         + changes
         + """,coalesce(t.partner,''), (SELECT h.label FROM memory_support s JOIN qq_history h
-               ON s.n=h.n WHERE s.note=v.id AND h.sender=t.partner ORDER BY h.n DESC LIMIT 1)
-               FROM memory_versions v LEFT JOIN memory_traits t ON t.note=v.id WHERE """
+               ON s.n=h.n WHERE s.note=v.id AND h.sender=t.partner ORDER BY h.n DESC LIMIT 1),
+               coalesce(r.recorded_at,0),"""
+        + score
+        + """ AS relevance FROM memory_versions v
+               LEFT JOIN memory_traits t ON t.note=v.id LEFT JOIN memory_recorded r ON r.note=v.id WHERE """
         + " AND ".join(filters)
         + " ORDER BY "
         + order
-        + "v.through_n DESC,v.id DESC LIMIT ?",
-        (before, *args, limit),
+        + "v.stamp DESC,v.id DESC LIMIT ?",
+        (before, *cues, *args, limit),
     )
     # Revalidate even pre-upgrade notes. A summary's author column alone cannot
     # establish ownership, and an interaction must still have two real parties.
@@ -413,7 +437,8 @@ def render(
     if not size:
         return ""
     now = int(time.time())
-    today = date.fromtimestamp(now).isoformat()
+    today = calendar_day(now).isoformat()
+    compare = not request and bool(HISTORY.search(q.text))
     keys = ()
     actors = None
     prefer = focus_kinds(q.text) if not request else ()
@@ -448,7 +473,7 @@ def render(
             group_pairs = True
             actors = None
     choices = []
-    for v in versions(
+    notes = versions(
         db,
         q.peer,
         q.before,
@@ -459,13 +484,26 @@ def render(
         prefer=prefer,
         interactions_only=group_pairs or bool(pair),
         personal=bool(focus and focus.personal),
-    ):
+        history=compare,
+        window=(focus.start, focus.end) if focus and focus.start else None,
+    )
+    # Match an old title but carry the current conclusion. Never show a
+    # previous version without its correction in an automatic summary.
+    matches = {}
+    for v in notes:
+        matches[v.series] = max(matches.get(v.series, 0), v.score)
+    edited = {v.series for v in notes if v.replaced}
+    for v in notes:
         if request:
-            choices.append((v.id, v))
+            choices.append(((v.stamp, v.id), v))
             continue
         age = (now - v.stamp) // 86400
-        score = sum(len(k) for k in keys if k in (v.topic + " " + v.detail).casefold())
+        score = matches.get(v.series, 0)
         if pair and {v.author, v.other} != pair:
+            continue
+        if compare:
+            if score or (focus and focus.sender) or pair:
+                choices.append(((score, v.series in edited, not v.replaced, v.stamp, v.id), v))
             continue
         if (
             v.state in ("phrase", "interaction", "interest", "pattern")
@@ -473,16 +511,20 @@ def render(
             and v.state not in prefer
         ):
             continue
-        if not score and v.until and v.until < today:
+        if not score and stale(v.state, v.stamp, v.until, today):
             continue
         # Old anecdotes require a cue. Keep ongoing items and self preferences
         # in view even when people continue with '那怎么办' or change vocabulary.
         if not score and not v.until and v.state not in prefer:
             if v.state == "event" and not v.author:
                 continue
-            ttl = {"event": 1, "cancelled": 7, "resolved": 7, "pattern": 30, "preference": 365}.get(
-                v.state, 30
-            )
+            ttl = {
+                "event": 1,
+                "cancelled": 7,
+                "resolved": 7,
+                "pattern": 30,
+                "preference": float("inf"),
+            }.get(v.state, 30)
             if age > ttl:
                 continue
         weight = (
@@ -496,7 +538,7 @@ def render(
         choices.append((weight, v))
     header = (
         "[本聊天的变化记录，已取代和过期内容只作历史]"
-        if request
+        if request or compare
         else "[当前聊天近况 · 依据原话整理，推测与提议未确认，以新消息为准]"
     )
     lines = []
@@ -541,15 +583,21 @@ def render(
                 left -= len(line) + 1
             if len(lines) >= 2:
                 break
+    selected = []
+    current = set()
     for _, v in sorted(choices, key=lambda pair: pair[0], reverse=True):
-        line = v.render(q.peer, today)
+        if compare and v.replaced and v.series not in current:
+            continue
+        line = v.render(q.peer, today, audit=bool(request))
         if len(line) + 1 <= left:
-            lines.append(line)
+            selected.append((v.stamp, v.id, line))
+            current.add(v.series)
             left -= len(line) + 1
-            if not request and len(lines) >= 6:
+            if not request and len(lines) + len(selected) >= 6:
                 break
+    if request or compare:
+        selected.sort()
+    lines.extend(line for _, _, line in selected)
     if not lines:
         return ""
-    if request:
-        lines.reverse()
     return "\n".join([header, *lines])

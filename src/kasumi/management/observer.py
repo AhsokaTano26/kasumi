@@ -22,6 +22,7 @@ from kasumi.management.associations import Candidate, balanced, related
 from kasumi.management.evidence import ALIAS, SOCIAL, Source, by_id, read
 from kasumi.management.observations import Journal, Observation, permitted, versions
 from kasumi.management.recall_query import terms
+from kasumi.management.temporal import calendar_day
 from kasumi.runtime import Backend, pricing
 
 log = logging.getLogger(__name__)
@@ -203,7 +204,7 @@ def compose(
     def prepare(s):
         result = dict(
             id=s.n,
-            time=time.strftime("%Y-%m-%d %H:%M", time.localtime(s.stamp)),
+            time=datetime.fromtimestamp(s.stamp, BEIJING).strftime("%Y-%m-%d %H:%M"),
             speaker=alias(s.user),
             text=s.text,
         )
@@ -271,7 +272,7 @@ def compose(
                 subject=alias(v.author),
                 partner=alias(v.other),
                 until=v.until,
-                day=time.strftime("%Y-%m-%d", time.localtime(v.stamp)),
+                day=calendar_day(v.stamp).isoformat(),
             )
         )
         if len(data["current"]) >= 12:
@@ -319,7 +320,7 @@ def _attach_revision(item: Observation, data: dict, speakers: dict[int, str]) ->
         if len(matches) == 1:
             item.revises = matches[0]["id"]
         return
-    if item.revises or item.state not in ("open", "disputed"):
+    if item.revises or item.state not in ("open", "disputed", "cancelled", "resolved", "decided"):
         return
     owned = {
         m["reply"]
@@ -334,8 +335,18 @@ def _attach_revision(item: Observation, data: dict, speakers: dict[int, str]) ->
         for v in data["current"]
         if owned.intersection(v["linked"])
         and v["topic"] == item.topic
-        and v["state"] in ("resolved", "decided")
-        and v["subject"] in ("", speakers.get(item.subject))
+        and (
+            (
+                item.state in ("open", "disputed")
+                and v["state"] in ("resolved", "decided")
+                and v["subject"] in ("", speakers.get(item.subject))
+            )
+            or (
+                item.state in ("cancelled", "resolved", "decided")
+                and v["state"] in ("open", "decided", "proposed", "disputed")
+                and v["subject"] == speakers.get(item.subject, "")
+            )
+        )
     ]
     if len(candidates) == 1:
         prior = candidates[0]

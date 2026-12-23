@@ -30,7 +30,7 @@ _FOLLOW = re.compile(
 _HISTORY = re.compile(
     r"上次|最早|更早|以前|之前|后来|当时|从前|过去|曾经|平时|回顾|历史|记得|说过|聊过|提过|一直以来|昨天|前天|上周|上星期|上个?月"
 )
-_PERIOD = re.compile(r"(昨天|前天|上周|上星期|上个?月)(?!之前|以后|以来|起)")
+_PERIOD = re.compile(r"(昨天|(?<![以之从])前天|上周|上星期|上个?月)(?!之前|以后|以来|起)")
 # Match the original text, including variation selectors and joined emoji.
 # Never strip characters or compare an emoji prefix to another account's name.
 _LABEL = (
