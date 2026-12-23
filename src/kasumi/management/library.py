@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
-from kasumi.management import chronicle, memory_files
+from kasumi.management import chronicle, community, memory_files
 from kasumi.management.archive import room
 from kasumi.management.evidence import SENSITIVE
 from kasumi.management.observations import permitted, versions
@@ -131,13 +131,26 @@ def refresh(cfg: Settings) -> tuple[int, int]:
         # A large import can cover hundreds of people. Release the read lock
         # between statements on installations using SQLite's rollback journal.
         cards = people(db, cfg)
+        groups = {
+            memory_files.group_id(cfg.qq.app_id, r[2:]): community.pages(db, cfg, r[2:])
+            for r in chronicle.targets(cfg)
+            if r.startswith("g:")
+            and db.execute(
+                "SELECT 1 FROM memory_signals WHERE bot=? AND room=? LIMIT 1", (cfg.qq.app_id, r)
+            ).fetchone()
+        }
     written = 0
-    for ident, card in cards.items():
-        try:
-            written += memory_files.publish(cfg.home, cfg.qq.app_id, "people", ident, card.pages())
-        except (OSError, ValueError) as exc:
-            log.warning("人物档案目录不可写 类型=%s", type(exc).__name__)
-    removed = memory_files.prune(cfg.home, cfg.qq.app_id, "people", set(cards))
+    removed = 0
+    for section, documents in (
+        ("people", {k: v.pages() for k, v in cards.items()}),
+        ("groups", groups),
+    ):
+        for ident, pages in documents.items():
+            try:
+                written += memory_files.publish(cfg.home, cfg.qq.app_id, section, ident, pages)
+            except (OSError, ValueError) as exc:
+                log.warning("记忆档案目录不可写 类型=%s", type(exc).__name__)
+        removed += memory_files.prune(cfg.home, cfg.qq.app_id, section, set(documents))
     return written, removed
 
 

@@ -157,16 +157,22 @@ class Console:
                 if not permitted() or subject in self.cfg.access.ignored_users:
                     raise ValueError
                 action, _, argument = query.partition(" ")
-                if action == "digest":
-                    action, _, argument = argument.partition(" ")
-                    if action not in ("day", "week", "month") or not self.cfg.history.profiles:
-                        raise ValueError
-                elif action in ("day", "week", "month"):
-                    raise ValueError
-                if (
-                    action in {"recall", "stats", "thread", "timeline", "day", "week", "month"}
-                    and self.archive.history.record_all
-                ):
+                structured = action in {"recall", "stats", "thread", "timeline"}
+                if action in ("community", "digest") and argument:
+                    mode, _, tail = argument.partition(" ")
+                    valid_modes = (
+                        ("culture", "relations", "events")
+                        if action == "community"
+                        else ("day", "week", "month")
+                    )
+                    if mode in valid_modes:
+                        if not self.cfg.history.profiles or (
+                            action == "community" and not peer.group
+                        ):
+                            raise ValueError
+                        structured = True
+                        action, argument = mode, tail
+                if structured and self.archive.history.record_all:
                     return await self.recall.search(
                         RecallQuery(
                             peer,
@@ -199,6 +205,7 @@ class Console:
                 "用 thread #编号 沿引用读讨论前因后果。timeline [原词] 看事件变化、偏好、兴趣、群内用语与互动，"
                 "timeline name=完整昵称 或 timeline from=mentioned 按月看此人的自述、话题与活跃变化。"
                 "已整理的日、周、月回顾用 digest day、digest week、digest month，支持发言者和日期条件。"
+                "群内用语、共同事项、公开互动依次用 community culture、community events、community relations，互动可加发言人。"
                 "查频率用 stats [原词]，可加同样的作者、日期条件，"
                 "不要从几个片段猜频率。延续旧话题或资料不足时换词查，不能只看最近几条。"
                 if self.archive.history.record_all

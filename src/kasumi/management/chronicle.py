@@ -17,6 +17,8 @@ from kasumi.management.temporal import calendar_day
 
 
 def install(db: sqlite3.Connection):
+    from kasumi.management import community
+
     db.executescript("""
         CREATE TABLE IF NOT EXISTS memory_scan(
             bot TEXT,room TEXT,through_n INTEGER NOT NULL,
@@ -54,6 +56,7 @@ def install(db: sqlite3.Connection):
     """)
 
     digests.install(db)
+    community.install(db)
 
 
 def targets(cfg: Settings) -> list[str]:
@@ -81,6 +84,8 @@ class Advance:
 
 def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) -> Advance:
     """Do the expensive work outside the writer lock and check the snapshot at commit."""
+    from kasumi.management import community
+
     if room not in targets(cfg):
         return Advance()
     bot = cfg.qq.app_id
@@ -97,6 +102,7 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         return Advance()
     group = room[2:] if room.startswith("g:") else None
     result = []
+    samples = []
     for n, uid, key, stamp, body, kind, hidden in rows:
         if hidden or kind not in {"import", "ambient", "message"} or not valid(uid) or uid == "bot":
             continue
@@ -106,6 +112,8 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         day = calendar_day(stamp).isoformat()
         info = signal(body)
         imported = int(kind == "import")
+        if group:
+            samples.append((n, community.group_tag(bot, room, body, day), imported))
         result.append(
             (
                 n,
@@ -134,6 +142,7 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         if not written.rowcount:
             return Advance()
         db.executemany("INSERT OR IGNORE INTO memory_signals VALUES(?,?,?,?,?,?,?,?,?,?,?)", result)
+        community.index(db, bot, room, samples)
         digests.enqueue(db, {(bot, room, x[4]) for x in result})
     return Advance(len(rows), len(result), sum(x[-2] for x in result))
 

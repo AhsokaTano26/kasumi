@@ -328,10 +328,17 @@ def versions(
     personal: bool = False,
     history: bool = False,
     window: tuple[int, int] | None = None,
+    category: str = "",
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
     args: list = [peer.bot, room(peer), before]
+    if category == "culture":
+        filters.append("t.kind='phrase'")
+    elif category == "events":
+        filters.append(
+            "v.author='' AND t.kind IS NULL AND v.state IN ('open','decided','event','cancelled','resolved','proposed','disputed')"
+        )
     if window:
         filters.append("v.stamp>=? AND v.stamp<?")
         args.extend(window)
@@ -452,7 +459,7 @@ def focus_kinds(text: str) -> tuple[str, ...]:
         kinds.extend(("preference", "interest", "pattern"))
     if re.search(r"梗|黑话|惯用|常说|常用|口头禅|群语|暗号|流行语", text):
         kinds.append("phrase")
-    if re.search(r"互动|搭档|合作|协作|关系|一起|跟谁|和谁|帮过|谁和谁|谁跟谁", text):
+    if re.search(r"互动|搭档|合作|协作|关系|一起|跟谁|和谁|帮过|谁和谁|谁跟谁|直接回复", text):
         kinds.append("interaction")
     return tuple(kinds)
 

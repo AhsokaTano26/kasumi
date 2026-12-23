@@ -17,7 +17,7 @@ from kasumi.config import Settings
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
-from kasumi.management import digests, observations, periods
+from kasumi.management import community, digests, observations, periods
 from kasumi.management.archive import Archive, room
 from kasumi.management.authorship import personal_text
 from kasumi.management.history_query import positive
@@ -480,10 +480,23 @@ def read(path: Path, q: Query) -> Result:
             if not q.peer.group:
                 return Result("[没有找到对应的私聊记录。]")
             pair = observations.render(db, q) if not q.manual and len(q.mentioned) == 2 else ""
+            if (
+                q.community
+                and not q.manual
+                and len(q.mentioned) == 2
+                and community.mode(q) == "relations"
+            ):
+                pair = community.render(db, replace(q, budget=q.state_chars), "relations") or pair
             return Result(
                 pair or "[当前聊天无法唯一确定发言者，请只 @ 一位群友或引用原消息。]", subject=""
             )
         subject = request.sender if request and request.personal else None
+        if q.community and (mode := community.mode(q)):
+            local = community.render(
+                db, q if q.manual else replace(q, budget=q.state_chars), mode, request
+            )
+            if local or q.manual:
+                return Result(local, local.count("#"), subject=subject)
         if request and (grain := grain_for(q)):
             report = digests.render(db, q, request, grain)
             if report or q.manual:
@@ -537,8 +550,13 @@ class Recall:
         scoped = (
             query.operation == "timeline"
             or query.operation in digests.GRAINS
+            or query.operation in community.PAGES
             or query.state_chars > 0
         )
+        if query.operation in community.PAGES and not (
+            query.peer.group and self.cfg.history.profiles
+        ):
+            return replace(unavailable, text="当前未开启群内整理。")
         if grain_for(query) and not self.cfg.history.profiles:
             return replace(unavailable, text="当前未开启时段整理。")
         if scoped and not observations.permitted(self.cfg, query.peer):
@@ -549,7 +567,9 @@ class Recall:
                 return frozenset(self.cfg.access.owners).difference(self.cfg.access.ignored_users)
             return frozenset()
 
-        query = replace(query, profile_owners=profile_owners())
+        query = replace(
+            query, profile_owners=profile_owners(), community=scoped and self.cfg.history.profiles
+        )
         start = time.monotonic()
         revision = self.archive.revision
         try:
@@ -561,6 +581,7 @@ class Recall:
             not self.enabled(query.peer)
             or (scoped and not observations.permitted(self.cfg, query.peer))
             or (grain_for(query) and not self.cfg.history.profiles)
+            or (query.community and not self.cfg.history.profiles)
             or revision != self.archive.revision
             or query.profile_owners != profile_owners()
             or frozenset(self.cfg.access.ignored_users) != query.ignored

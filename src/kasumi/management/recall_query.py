@@ -154,6 +154,7 @@ class Query:
     # Internal QQ identity, never an argument accepted from the model.
     bound: str | None = None
     after_person: bool = False
+    community: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -348,6 +349,13 @@ def _reference(q: Query, text: str) -> tuple[str, bool]:
         return "alias", True
     if q.peer.group:
         if re.match(r"^(?:本群|群[里内]|群友|大家)(?:有)?谁", text):
+            return "", False
+        if not q.reference and re.match(
+            r"^(?:请|总结|说说|回顾|聊聊|看看|一下|我们|咱们){0,4}(?:本群|群[里内]|群友|大家|我们|咱们)"
+            r"(?:的|有过?|什么|哪些|最近|曾经|以前|过去|都|一起|这段时间|参与过){0,5}"
+            r"(?:共同经历|大事记|群活动|集体活动|一起经历|共同参与|惯用语|群内用语|常用的梗)",
+            text,
+        ):
             return "", False
         if re.fullmatch(r"(?:那|换成|再说说|再聊聊)?我(?:自己)?呢[？?。!！]*", text):
             return "from=me", True
