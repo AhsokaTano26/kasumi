@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import unicodedata
 
@@ -107,3 +108,126 @@ def test_noninteractive_stream_is_plain_and_does_not_spam():
             screen.draw(SAMPLE, "one", "two", None)
     assert "\x1b" not in out.getvalue()
     assert out.getvalue().count("Ctrl+C") == 1 and "QQ" in out.getvalue()
+
+
+def entry(body, level="INFO", module="core.engine"):
+    return f"2026-12-01 13:52:25,312 {level} kasumi.{module} {body}\n".encode()
+
+
+def terminal(monkeypatch, width=80, height=24):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(dashboard.shutil, "get_terminal_size", lambda: (width, height))
+    monkeypatch.setattr(dashboard.time, "time", lambda: 10000)
+    return Terminal()
+
+
+def last_frame(out):
+    return re.sub(r"\x1b\[[KJ]", "", out.getvalue().rsplit("\x1b[H", 1)[-1]).replace("\r", "")
+
+
+def log_file(tmp_path):
+    path = tmp_path / "kasumi.log"
+    path.touch(mode=0o600)
+    return path
+
+
+def test_live_log_keeps_dashboard_and_footer_above_latest_complete_lines(monkeypatch, tmp_path):
+    out = terminal(monkeypatch)
+    path = log_file(tmp_path)
+    path.write_bytes(entry("旧进程不重播"))
+    with dashboard.Screen(out, log=path) as screen:
+        screen.draw(SAMPLE, "one", "two", None)
+        assert "旧进程" not in last_frame(out)
+        with path.open("ab") as stream:
+            stream.write(b"".join(entry(f"收到消息 #{n} 群聊 直接 @") for n in range(20)))
+            stream.write(entry("读取图片", "WARNING")[:-2])
+        screen.draw(SAMPLE, "one", "two", None)
+        current = last_frame(out)
+        assert "QQ WebSocket" in current and "Ctrl+C" in current
+        assert current.index("Ctrl+C") < current.index("实时日志") < current.index("#19")
+        assert "13:52:25" in current and "#0 " not in current
+        assert "旧进程" not in current and "读取图" not in current
+        assert len(current.splitlines()) <= 24
+        with path.open("ab") as stream:
+            stream.write(entry("读取图片", "WARNING")[-2:])
+        screen.draw(SAMPLE, "one", "two", None)
+        current = last_frame(out)
+        assert "读取图片" in current and "WARN" in current and "�" not in current
+        previous = out.tell()
+        screen.draw(SAMPLE, "one", "two", None)
+        assert out.tell() == previous
+
+
+def test_log_survives_missing_replacement_and_copy_truncation(monkeypatch, tmp_path):
+    out = terminal(monkeypatch)
+    path = tmp_path / "kasumi.log"
+    with dashboard.Screen(out, log=path) as screen:
+
+        def draw():
+            screen.draw(SAMPLE, "one", "two", None)
+            return last_frame(out)
+
+        assert "Ctrl+C" in draw()
+        log_file(tmp_path).write_bytes(entry("第一条消息"))
+        assert "第一条消息" in draw()
+        path.write_bytes(entry("文件已截断重写，超过原长度"))
+        assert "已截断" in draw() and "第一条" not in last_frame(out)
+        path.rename(tmp_path / "old")
+        log_file(tmp_path).write_bytes(entry("新进程连接"))
+        assert "新进程连接" in draw() and "已截断" not in last_frame(out)
+        path.chmod(0o644)
+        assert "新进程连接" not in draw()
+        path.unlink()
+        path.symlink_to(tmp_path / "old")
+        assert "已截断" not in draw()
+        path.unlink()
+        os.mkfifo(path, mode=0o600)
+        assert "Ctrl+C" in draw()
+
+
+def test_log_visibility_controls_and_bounded_model_summary(monkeypatch, tmp_path):
+    out = terminal(monkeypatch, 95, 30)
+    path = log_file(tmp_path)
+    with dashboard.Screen(out, log=path) as screen:
+        path.write_bytes(
+            b"Traceback raw_secret\n"
+            + b"2026-12-01 12:00:00,000 ERROR httpx raw_secret\n"
+            + entry("授权 Authorization: Bearer raw_secret")
+            + entry("重试 https://cdn.invalid/?sig=raw_secret")
+            + entry("连接 \x1b[2J\x1b]52;c;raw_secret\x07")
+            + entry("查询 " + "abcde123" * 4)
+            + entry(
+                "#7 生成完成 model=mini 模型耗时=3858ms 轮次=1 用量返回=1/1 input_tokens=4420 "
+                "output_tokens=72 total_tokens=4492 cached_tokens=2310 web_search_calls=0",
+                module="runtime.usage",
+            )
+        )
+        screen.draw(SAMPLE, "one", "two", None)
+        frame = last_frame(out)
+        assert not any(key in frame for key in ("raw_secret", "abcde123", "cdn.invalid", "\x1b"))
+        assert all(key in frame for key in ("#7 生成完成", "3858ms", "4420", "72", "2310"))
+
+
+@pytest.mark.parametrize("size", [(84, 21), (80, 24), (57, 15), (36, 9), (16, 5), (12, 3)])
+def test_log_frame_respects_actual_terminal_size(tmp_path, monkeypatch, size):
+    width, height = size
+    path = log_file(tmp_path)
+    out = terminal(monkeypatch, *size)
+    with dashboard.Screen(out, log=path) as screen:
+        path.write_bytes(entry("模型输入 #3 " + "发言" * 512) * 500)
+        screen.draw(SAMPLE, "one", "two", "verify")
+        frame = last_frame(out)
+        assert len(frame.splitlines()) <= height and "Ctrl+C" in frame and "QQ" in frame
+        assert all(dashboard._width(line) < width for line in frame.splitlines())
+        if width >= 36:
+            assert "模型输入" in frame
+
+
+def test_redirected_output_does_not_replay_private_log(tmp_path):
+    out = io.StringIO()
+    path = log_file(tmp_path)
+    with dashboard.Screen(out, log=path) as screen:
+        path.write_bytes(entry("不要重定向给外部工具"))
+        screen.draw(SAMPLE, "one", "two", None)
+    assert "实时日志" not in out.getvalue() and "不要重定向" not in out.getvalue()

@@ -1,5 +1,6 @@
 """Exercise the detached process boundary with temporary homes and no network."""
 
+import io
 import os
 import signal
 import stat
@@ -40,6 +41,8 @@ if version == 'blocked' and 'run' in sys.argv:
     time.sleep(30)
 
 async def local_gateway(self):
+    import logging
+    logging.getLogger("kasumi.channels.gateway").info("QQ WebSocket 已就绪 · 模拟网关")
     if version == 'exit':
         sys.exit(4)
     self.ready = version != 'offline'
@@ -95,6 +98,25 @@ def test_worker_and_rollback_keep_the_controllers_home(tmp_path, monkeypatch):
     env = host.env(tmp_path / "version")
     assert env["KASUMI_HOME"] == str(tmp_path / ".kasumi")
     assert load(env=env).database == settings.database
+
+
+def test_foreground_follows_the_workers_private_log_across_replacement(deployment, monkeypatch):
+    manager, host = deployment
+    stream = io.StringIO()
+    monkeypatch.setattr(stream, "isatty", lambda: True)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(dashboard.shutil, "get_terminal_size", lambda: (94, 36))
+    monkeypatch.setattr(sys, "stdout", stream)
+    panel = daemon.Foreground(host, manager)
+    with panel.screen:
+        for name in ("one", "two"):
+            with manager.locked():
+                manager.activate(name)
+            panel.draw(None)
+            frame = stream.getvalue().rsplit("\x1b[H", 1)[1]
+            assert "Ctrl+C" in frame and name in frame and "实时日志" in frame
+            assert frame.count("模拟网关") == (1 if name == "one" else 2)
+            assert not any(secret in frame for secret in ("test-qq-value", "test-ai-value"))
 
 
 def test_cli_refuses_to_take_over_manual_gateway_before_build_or_backup(tmp_path):

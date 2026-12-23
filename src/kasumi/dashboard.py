@@ -1,12 +1,14 @@
-"""A terminal view of public status labels and numeric counters. No log replay."""
+"""Fixed terminal status with a bounded live log below the controls."""
 
 import os
 import shutil
 import time
 import unicodedata
+from pathlib import Path
 from typing import TextIO
 
 from kasumi.metrics import cache_label
+from kasumi.panel_log import LogFeed
 
 LOGO = (
     r" _  __    _    ____  _   _ __  __ ___      .       + ",
@@ -130,11 +132,38 @@ def render(
     return "\n".join([*rows[: height - 1], foot])
 
 
+def _log_rows(
+    records: tuple[tuple[str, str, str], ...], width: int, space: int, color: bool
+) -> list[str]:
+    columns = max(1, min(width - 1, 144))
+    inset = "  " if columns >= 50 else ""
+    room = columns - 2 * len(inset)
+    rows = []
+    if space >= 2:
+        title = "实时日志 "
+        rows.append(inset + _clip(title + "─" * max(0, min(room, 80) - _width(title)), room))
+    if not records:
+        rows.append(inset + _clip("等待本次运行的日志…", room))
+        return rows
+    for stamp, level, body in records[-(space - len(rows)) :]:
+        tag = {"DEBUG": "DBG", "WARNING": "WARN", "ERROR": "ERR", "CRITICAL": "CRIT"}.get(
+            level, level
+        ).ljust(4)
+        prefix = f"{stamp} {tag}  " if room >= 32 else (f"{tag} " if room >= 18 else "")
+        text = _clip(prefix + body, room)
+        if color:
+            tone = {"DEBUG": 244, "INFO": 252, "WARNING": 221, "ERROR": 203, "CRITICAL": 196}[level]
+            text = f"\x1b[38;5;{tone}m{text}\x1b[0m"
+        rows.append(inset + text)
+    return rows
+
+
 class Screen:
-    def __init__(self, stream: TextIO):
+    def __init__(self, stream: TextIO, *, log: Path | None = None):
         self.stream = stream
         self.tty = stream.isatty() and os.environ.get("TERM") != "dumb"
         self.color = self.tty and "NO_COLOR" not in os.environ
+        self.feed = LogFeed(log) if self.tty and log is not None else None
         self.last = None
 
     def _write(self, text: str):
@@ -154,7 +183,8 @@ class Screen:
         now = int(time.time())
         width, height = shutil.get_terminal_size() if self.tty else (80, 24)
         state = (current, previous, phase, data.get("status"))
-        signature = (state, width, height, now) if self.tty else state
+        records = self.feed.latest() if self.feed else ()
+        signature = (state, width, height, now, records) if self.tty else state
         if signature == self.last:
             return
         plain_update = self.last is not None and not self.tty
@@ -165,16 +195,24 @@ class Screen:
                 f"Kasumi · QQ {status} · {current or '–'} · {PHASES.get(phase, '运行中')}\n"
             )
             return
+        # Keep the status and stop hint pinned above a scrolling log window.
+        logs = self.feed is not None and height >= 5
+        panel_height = height
+        if logs and height < 20:
+            panel_height = height - (3 if height >= 8 else 2)
         content = render(
             data,
             current=current,
             previous=previous,
             phase=phase,
             width=width,
-            height=height,
+            height=panel_height,
             now=now,
             color=self.color,
         )
+        if logs:
+            space = height - content.count("\n") - 1
+            content += "\n" + "\n".join(_log_rows(records, width, space, self.color))
         if self.tty:
             self._write("\x1b[H" + content.replace("\n", "\x1b[K\r\n") + "\x1b[J")
         else:

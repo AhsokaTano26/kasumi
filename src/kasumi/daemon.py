@@ -256,7 +256,7 @@ class Daemon:
 class Foreground:
     def __init__(self, host: Daemon, manager: Manager):
         self.host, self.manager = host, manager
-        self.screen = Screen(sys.stdout)
+        self.screen = Screen(sys.stdout, log=host.log)
         self.attached = False
 
     def draw(self, phase: str | None):
