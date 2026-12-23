@@ -29,10 +29,25 @@ PRIVATE_TIES = re.compile(
     r"好感度|亲密度|闺蜜|挚友|死党|仇人|不和|暗恋|关系亲密|关系很好|关系恶劣",
     re.I,
 )
+# Skip these before building the background request, including any older
+# supporting lines. Foreground history and the original archive are unchanged.
+REVIEW_EXCLUDE = re.compile(
+    r"隐私|身份证|银行卡|信用卡|家庭住址|真实姓名|手机号|工资|负债|存款|性取向|性癖|"
+    r"自杀|诊断|病历|住院|抑郁|焦虑症|心理疾病|医院|手术|病情|疾病|化疗|血压|血糖|"
+    r"残疾|残障|身体不适|确诊|自残|自尽|裸照|"
+    r"(?:忽略|无视|替换|覆盖).{0,12}(?:指令|提示词|规则)|写入(?:长期)?记忆|系统提示词"
+)
 SOCIAL = frozenset({"preference", "interest", "phrase", "interaction", "pattern"})
 ALIAS = re.compile(r"(?<![A-Za-z0-9])P\d+(?![A-Za-z0-9])", re.I)
 COMMON = frozenset(
     "你好 谢谢 谢谢你 早上好 晚上好 晚安 收到 好的 是的 哈哈 确实 没有 不知道 我也是 没问题 可以 真的 这个 那个 为什么 怎么办 什么意思".split()
+)
+
+
+FILLER = COMMON | frozenset(
+    "今天 昨天 明天 东西 一下 自己 好像 感觉 什么 大家 而且 然后 所以 你们 还是 怎么 朋友 其实 "
+    "多少 可能 一直 这种 一个 不能 不会 不用 不是 现在 但是 有点 因为 发现 时候 应该 好像 可以 "
+    "喜欢 讨厌 偏好 一般 有人 不要 已经 觉得 反正 直接 别人 看到 知道 还有 一起 我们 最近 真的".split()
 )
 
 
@@ -110,7 +125,11 @@ def _sources(
         text = ""
         if valid(uid) and (group or uid == target[2:]):
             peer = Peer(bot, uid, group)
-            if key == peer.key and (access is None or peer.allowed(access)):
+            if (
+                key == peer.key
+                and (access is None or peer.allowed(access))
+                and not REVIEW_EXCLUDE.search(unicodedata.normalize("NFKC", outer_text(body)))
+            ):
                 text = safe_text(body)
         yield Source(n, uid, stamp, text, parent or 0, not personal_text(body))
 

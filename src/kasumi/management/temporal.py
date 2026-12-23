@@ -1,6 +1,8 @@
 """Time semantics for verified versions and conservative, unlinked speech samples."""
 
 import re
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Iterator
 from datetime import date, datetime
 
 from kasumi.core.budget import BEIJING
@@ -29,6 +31,36 @@ HISTORY = re.compile(
 
 def calendar_day(stamp: int) -> date:
     return datetime.fromtimestamp(stamp, BEIJING).date()
+
+
+def spread(size: int) -> Iterator[int]:
+    """Visit both ends, then bisect gaps. The prefix works even for a tiny text budget."""
+    if size:
+        yield size - 1
+    if size > 1:
+        yield 0
+    gaps = deque([(0, size - 1)])
+    while gaps:
+        low, high = gaps.popleft()
+        if high - low > 1:
+            mid = (low + high) // 2
+            yield mid
+            gaps.extend(((mid, high), (low, mid)))
+
+
+def across_months[T](items: Iterable[T], stamp: Callable[[T], int]) -> Iterator[T]:
+    """Take one ranked item per active Beijing month before drawing seconds."""
+    buckets = defaultdict(deque)
+    for item in items:
+        day = calendar_day(stamp(item))
+        buckets[day.year, day.month].append(item)
+    keys = sorted(buckets)
+    pending = deque(buckets[keys[i]] for i in spread(len(keys)))
+    while pending:
+        bucket = pending.popleft()
+        yield bucket.popleft()
+        if bucket:
+            pending.append(bucket)
 
 
 def stale(state: str, stamp: int, until: str, today: str) -> bool:

@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
 from kasumi.management import digests, semantic
-from kasumi.management.periods import signal
 from kasumi.management.records import valid
+from kasumi.management.signals import MAX_BODY, signal
 from kasumi.management.temporal import calendar_day
 
 
@@ -55,6 +55,19 @@ def install(db: sqlite3.Connection):
         END;
     """)
 
+    # Existing imports may already have received a separate, one-off review.
+    # Rebuild their local cues in small steps, without enrolling old rows in
+    # paid review. The cutoff survives invalidation of individual signals.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='memory_import_cutoff'"
+        ).fetchone():
+            db.execute("""CREATE TABLE memory_import_cutoff(
+                bot TEXT,room TEXT,through_n INTEGER NOT NULL,PRIMARY KEY(bot,room))""")
+            db.execute("""INSERT INTO memory_import_cutoff
+                SELECT bot,room,max(n) FROM memory_signals WHERE imported=1 GROUP BY bot,room""")
+            db.execute("UPDATE memory_scan SET through_n=0")
     digests.install(db)
     community.install(db)
     semantic.install(db)
@@ -94,7 +107,11 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         "SELECT through_n FROM memory_scan WHERE bot=? AND room=?", (bot, room)
     ).fetchone()
     cursor = current[0] if current else 0
-    sql = """SELECT h.n,h.sender,h.peer,h.stamp,substr(h.body,1,161),m.kind,m.hidden
+    prior = db.execute(
+        "SELECT through_n FROM memory_import_cutoff WHERE bot=? AND room=?", (bot, room)
+    ).fetchone()
+    cutoff = prior[0] if prior else 0
+    sql = f"""SELECT h.n,h.sender,h.peer,h.stamp,substr(h.body,1,{MAX_BODY + 1}),m.kind,m.hidden
             FROM qq_history h JOIN qq_history_meta m USING(n)
             WHERE h.bot=? AND h.room=? AND h.n>? ORDER BY h.n LIMIT ?"""
     args = (bot, room, cursor, min(max(1, limit), 512))
@@ -114,11 +131,10 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         day = calendar_day(stamp).isoformat()
         if len(body) <= 160:
             tags.extend((n, bot, room, tag) for tag in semantic.tags(body))
-        body = body[:160]
         info = signal(body)
         imported = int(kind == "import")
         if group:
-            samples.append((n, community.group_tag(bot, room, body, day), imported))
+            samples.append((n, community.group_tag(bot, room, body[:160], day), imported))
         result.append(
             (
                 n,
@@ -131,7 +147,7 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
                 info.point,
                 info.score,
                 imported,
-                int(imported and info.eligible),
+                int(imported and info.eligible and n > cutoff),
             )
         )
     with db:
@@ -146,7 +162,12 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         )
         if not written.rowcount:
             return Advance()
-        db.executemany("INSERT OR IGNORE INTO memory_signals VALUES(?,?,?,?,?,?,?,?,?,?,?)", result)
+        db.executemany(
+            """INSERT INTO memory_signals VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(n) DO UPDATE SET addressed=excluded.addressed,topics=excluded.topics,
+            point=excluded.point,score=excluded.score""",
+            result,
+        )
         db.executemany("INSERT OR IGNORE INTO memory_concepts VALUES(?,?,?,?)", tags)
         community.index(db, bot, room, samples)
         digests.enqueue(db, {(bot, room, x[4]) for x in result})

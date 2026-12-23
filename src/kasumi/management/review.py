@@ -89,7 +89,7 @@ def _plan_room(j: Journal, target: str, through: int) -> list[Plan]:
             break
         sources.update((s.n, s) for s in page if s.text)
         last = page[-1].n
-    proposals = suggest(list(sources.values()), 0, group=target.startswith("g:"))
+    proposals = suggest(list(sources.values()), 0, group=target.startswith("g:"), daily=False)
     plans = []
     used = set()
     selected = []

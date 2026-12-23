@@ -15,9 +15,9 @@ from kasumi.config import Settings
 from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import room
-from kasumi.management.associations import FILLER
 from kasumi.management.authorship import personal_text
 from kasumi.management.evidence import (
+    FILLER,
     PRIVATE_TIES,
     SENSITIVE,
     normalized,

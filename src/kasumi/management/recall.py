@@ -29,6 +29,7 @@ from kasumi.management.recall_query import (
     fallback_subject,
     following,
     grain_for,
+    overview,
     plan,
     wants_periods,
 )
@@ -75,6 +76,7 @@ class Result:
     # None = ordinary conversation, "" = unresolved person, otherwise the
     # verified author. This never goes in prompt text or tool arguments.
     subject: str | None = None
+    longitudinal: bool = False
 
 
 def _spread[T](items: Sequence[T], count: int) -> list[T]:
@@ -386,14 +388,12 @@ def _read(db: sqlite3.Connection, q: Query, request: Plan | None) -> Result:
     if not request:
         return Result()
     if wants_periods(q) and request.sender and (not q.manual or not request.phrase):
-        timeline = periods.render(db, q, request, q.budget)
+        prior = ""
+        if q.manual:
+            prior = observations.render(db, replace(q, budget=q.budget // 2), request=request)
+        timeline = periods.render(db, q, request, q.budget - len(prior) - bool(prior))
         if timeline:
-            left = q.budget - len(timeline) - 1
-            if q.manual and left >= 160:
-                prior = observations.render(db, replace(q, budget=left), request=request)
-                if prior:
-                    timeline += "\n" + prior
-            return Result(timeline, timeline.count("日#"))
+            return Result("\n".join(filter(None, (prior, timeline))), timeline.count("日#"))
     if q.operation == "timeline":
         return Result(observations.render(db, q, request=request))
     sender, keys, floor = request.sender, request.keys, request.floor
@@ -548,15 +548,25 @@ def read(path: Path, q: Query) -> Result:
             # The unverified conversation window will be omitted, so don't
             # deduplicate against it or the original evidence can disappear.
             q = replace(q, bound=subject, seen="")
-        state = observations.render(
-            db,
-            replace(q, state_chars=min(q.state_chars, 320)) if wants_periods(q) else q,
-            focus=request,
+        state_chars = q.state_chars
+        if wants_periods(q):
+            state_chars = min(q.state_chars, q.budget // 2 if subject and overview(q) else 320)
+        state = (
+            ""
+            if q.manual
+            else observations.render(
+                db,
+                replace(q, state_chars=state_chars),
+                focus=request,
+            )
         )
         rest = q.budget - len(state) - bool(state)
         evidence = _read(db, replace(q, budget=rest), request) if rest >= 160 else Result()
         return replace(
-            evidence, text="\n".join(filter(None, [state, evidence.text])), subject=subject
+            evidence,
+            text="\n".join(filter(None, [state, evidence.text])),
+            subject=subject,
+            longitudinal=bool(subject and not q.manual and overview(q)),
         )
 
 

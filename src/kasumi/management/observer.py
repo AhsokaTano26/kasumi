@@ -22,6 +22,7 @@ from kasumi.management.associations import Candidate, balanced, related
 from kasumi.management.evidence import ALIAS, SOCIAL, Source, by_id, read
 from kasumi.management.observations import Journal, Observation, permitted, versions
 from kasumi.management.recall_query import terms
+from kasumi.management.signals import supported_history
 from kasumi.management.temporal import calendar_day
 from kasumi.runtime import Backend, pricing
 
@@ -33,6 +34,9 @@ linked 是旧版本被引用的原文 id，reply 是已核对的回复对象。s
 
 先逐人看偏好和长期兴趣，再看多人重复使用的原话、成对回复，最后核对事件和改口。日常闲聊中也有有用信息，
 不要求必须有任务或明确的状态变化。优先保留能帮助下次自然接话的新信息，不要凑数。
+• change 和 period 提醒核对转折、回忆、当时的日常活动。adjacent 的第二条是同一人前后相邻的短句，只能结合第一条核实。
+  省略主语时，只有上下文能确认是本人经历才记。话题相似不代表同一件事，单纯提及不能算兴趣。
+  区分曾经、打算、尝试、改口和实际结果。回忆写明是过去，不能据此覆盖当前状态或把发言日当成事发日。
 • preference 本人明确表达的稳定喜恶、称呼、口味、回复风格或选择，一条就可记录。保留否定和适用条件。
   例如“拿铁我一直点半糖”可记，“今天凑单买了一杯”不能推断偏好。转述、玩笑、假设、提问都不作自述。
 • interest 同一人至少两天实际参与、练习或持续研究同一主题。pattern 用于其他反复发生的本人习惯。
@@ -121,10 +125,16 @@ async def _pending(j: Journal, target: str, now: int) -> Batch | None:
     fresh = []
     size = 0
     through = cursor
+    seen = set()
+    parents = {s.reply for s in rows if s.reply}
     for s in rows:
-        if size + len(s.text) > 5600:
-            break
-        if s.text:
+        # Preserve separate days, authors and verified reply edges. Skipping
+        # an identical line here never deletes it or changes the archive ID.
+        key = s.user, s.day, s.text
+        if s.text and (key not in seen or s.n in parents or s.reply):
+            if size + len(s.text) > 5600:
+                break
+            seen.add(key)
             size += len(s.text)
             fresh.append(s)
         through = s.n
@@ -621,10 +631,24 @@ def accept(
     speakers = {m["id"]: m["speaker"] for m in batch.data["context"] + batch.data["messages"]}
     offered = {v["id"] for v in batch.data["current"]}
     kept = Counter()
+    anchors = {}
+    for hint in batch.data["signals"]:
+        if hint["kind"] == "adjacent":
+            anchor, fragment = hint["ids"]
+            anchors.setdefault(fragment, set()).add(anchor)
+    historical_text = {m["id"]: m["text"] for m in batch.data["messages"]} if historical else {}
     for entry in entries:
         try:
             item = Observation.model_validate(entry)
             if not fresh.intersection(item.sources):
+                continue
+            if item.subject and any(
+                n in anchors and anchors[n].isdisjoint(item.sources) for n in item.sources
+            ):
+                continue
+            if historical and not supported_history(
+                [historical_text.get(n, "") for n in item.sources], item.state, item.detail
+            ):
                 continue
             if item.subject in speakers and item.subject not in item.sources:
                 # The model may point at a different turn by this same

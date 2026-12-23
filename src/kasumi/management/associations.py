@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kasumi.config import Settings
-from kasumi.management.evidence import COMMON, INDIRECT, Source, by_id, normalized, read
+from kasumi.management.evidence import COMMON, FILLER, INDIRECT, Source, by_id, normalized, read
 from kasumi.management.recall_query import terms
+from kasumi.management.semantic import concepts
+from kasumi.management.signals import adjacent, signal, themes
 
 RECENT = 12_000
 PREFERENCE = re.compile(
@@ -25,11 +27,6 @@ ACTION = re.compile(
     r"我|每天|周末|经常|平时|又去|在学|最近|习惯|继续|练习|尝试|打卡|研究|坚持|这次"
 )
 EXPLAINS = re.compile(r"表示|意思|特指|我们说|代表|用来|代称|叫作|指的是|叫做|意思是")
-FILLER = COMMON | frozenset(
-    "今天 昨天 明天 东西 一下 自己 好像 感觉 什么 大家 而且 然后 所以 你们 还是 怎么 朋友 其实 "
-    "多少 可能 一直 这种 一个 不能 不会 不用 不是 现在 但是 有点 因为 发现 时候 应该 好像 可以 "
-    "喜欢 讨厌 偏好 一般 有人 不要 已经 觉得 反正 直接 别人 看到 知道 还有 一起 我们 最近 真的".split()
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,13 +97,86 @@ def _exchanges(replies: list[Source], originals: dict[int, Source], after: int):
     return _sample(replies), 0
 
 
-def suggest(rows: list[Source], after: int, *, group: bool) -> list[Candidate]:
+def personal_hints(rows: list[Source], after: int, *, semantic: bool = True) -> Iterable[Candidate]:
+    """Surface earlier stages of the same speaker's activity in the existing batch."""
+    anchors = {}
+    wanted = defaultdict(set)
+    seen = set()
+    by_number = {}
+    for s in rows:
+        by_number[s.n] = s
+        if s.n <= after or s.reported:
+            continue
+        info = signal(s.text)
+        key = (s.user, normalized(s.text))
+        if not info.direct or key in seen:
+            continue
+        seen.add(key)
+        tags = themes(s.text, semantic=semantic)
+        anchors[s.n] = info, tags
+        wanted[s.user].update(tags)
+
+    previous = defaultdict(list)
+    for s in rows:
+        if s.reported or s.user not in wanted:
+            continue
+        if s.n in anchors:
+            info, tags = anchors[s.n]
+            if info.score >= 9:
+                for n in (s.n - 1, s.n + 1):
+                    other = by_number.get(n)
+                    if (
+                        other
+                        and n not in anchors
+                        and adjacent(s, other)
+                        and not signal(other.text).direct
+                        and normalized(s.text) != normalized(other.text)
+                    ):
+                        # The first ID is the anchor, regardless of speech order.
+                        yield Candidate("adjacent", (s.n, n), info.score)
+            linked = {}
+            for tag in tags:
+                for old in previous[s.user, tag]:
+                    if (
+                        old.day != s.day
+                        and old.stamp < s.stamp
+                        and normalized(old.text) != normalized(s.text)
+                    ):
+                        linked[old.n] = old
+            kind = info.kind if info.kind in ("change", "preference") else "period"
+            if linked:
+                ordered = sorted(linked.values(), key=lambda r: (r.stamp, r.n))
+                # Keep the first and latest different days, not a cluster from yesterday.
+                chosen = [ordered[-1]]
+                if ordered[0].day != ordered[-1].day:
+                    chosen.insert(0, ordered[0])
+                ids = tuple(row.n for row in chosen) + (s.n,)
+                yield Candidate(kind if kind != "period" else "interest", ids, info.score + 8)
+            elif info.score >= 8:
+                yield Candidate(kind, (s.n,), info.score)
+        elif s.n <= after:
+            tags = wanted[s.user].intersection(themes(s.text, semantic=semantic))
+            if not tags or not signal(s.text).direct:
+                continue
+        else:
+            continue
+        for tag in tags:
+            previous[s.user, tag].append(s)
+
+
+def suggest(
+    rows: list[Source], after: int, *, group: bool, daily: bool = True, semantic: bool = True
+) -> list[Candidate]:
     """Use stable room-local senders, real dates, and unambiguous reply edges."""
     by_number = {s.n: s for s in rows}
     interests = defaultdict(list)
     sayings = defaultdict(list)
     exchanges = defaultdict(list)
-    results = {}
+    results = (
+        {(c.kind, c.ids): c for c in personal_hints(rows, after, semantic=semantic)}
+        if daily
+        else {}
+    )
 
     def add(kind: str, used: list[Source], score: int):
         ids = tuple(sorted({s.n for s in used}))
@@ -181,7 +251,15 @@ def balanced(candidates: Iterable[Candidate]) -> Iterable[Candidate]:
     for c in candidates:
         buckets[c.kind].append(c)
     for idx in range(max(map(len, buckets.values()), default=0)):
-        for kind in ("preference", "interest", "phrase", "interaction"):
+        for kind in (
+            "change",
+            "preference",
+            "interest",
+            "phrase",
+            "interaction",
+            "adjacent",
+            "period",
+        ):
             if idx < len(buckets[kind]):
                 yield buckets[kind][idx]
 
@@ -216,12 +294,40 @@ def _older_matches(
     return by_id(db, cfg, target, {n for (n,) in rows})
 
 
+def _older_activities(db, cfg, target, before, fresh):
+    """Bridge long silences using the existing exact-author, room-local index."""
+    if not cfg.history.semantic_search or not cfg.history.profiles:
+        return {}
+    pairs = {}
+    for s in fresh:
+        if s.reported or not signal(s.text).direct:
+            continue
+        for tag in sorted(concepts(s.text)):
+            pairs.setdefault((s.user, tag), None)
+    ids = set()
+    for uid, tag in list(pairs)[:16]:
+        for order in ("ASC", "DESC"):
+            hits = db.execute(
+                """SELECT c.n FROM memory_concepts c CROSS JOIN memory_signals a ON a.n=c.n
+                   WHERE c.bot=? AND c.room=? AND c.tag=? AND c.n<? AND a.imported=0
+                   AND a.author=? AND a.bot=c.bot AND a.room=c.room
+                   ORDER BY c.n """
+                + order
+                + " LIMIT 3",
+                (cfg.qq.app_id, target, tag, before, uid),
+            )
+            ids.update(n for (n,) in hits)
+    return by_id(db, cfg, target, ids)
+
+
 def related(
     path: Path, cfg: Settings, target: str, cursor: int, fresh: list[Source]
 ) -> list[Candidate]:
     """Bound the local scan, including older days of speakers in very busy chats."""
     if not cursor:
-        return suggest(fresh, 0, group=target.startswith("g:"))[:24]
+        return suggest(
+            fresh, 0, group=target.startswith("g:"), semantic=cfg.history.semantic_search
+        )
     with closing(
         sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
     ) as db:
@@ -240,6 +346,7 @@ def related(
             end = page[-1].n - 1
         if scanned == RECENT:
             old.update(_older_matches(db, cfg, target, end + 1, fresh))
+            old.update(_older_activities(db, cfg, target, end + 1, fresh))
             # Also sample older messages of active authors via archive_author.
             for user in list(dict.fromkeys(s.user for s in fresh))[:20]:
                 peer = f"{cfg.qq.app_id}:{target[2:] if target.startswith('g:') else ''}:{user}"
@@ -262,5 +369,8 @@ def related(
             )
         )
     return suggest(
-        sorted(old.values(), key=lambda s: s.n) + fresh, cursor, group=target.startswith("g:")
+        sorted(old.values(), key=lambda s: s.n) + fresh,
+        cursor,
+        group=target.startswith("g:"),
+        semantic=cfg.history.semantic_search,
     )

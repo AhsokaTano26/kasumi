@@ -12,9 +12,8 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from kasumi.management.archive import room
-from kasumi.management.associations import FILLER
 from kasumi.management.authorship import personal_text
-from kasumi.management.evidence import PRIVATE_TIES, SENSITIVE, safe_text
+from kasumi.management.evidence import FILLER, PRIVATE_TIES, SENSITIVE, safe_text
 from kasumi.management.observations import versions
 from kasumi.management.recall_query import MENTION, Plan, Query
 from kasumi.management.temporal import calendar_day, stale

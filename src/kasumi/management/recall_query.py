@@ -32,6 +32,7 @@ _HISTORY = re.compile(
     r"上次|最早|更早|以前|之前|后来|当时|从前|过去|曾经|平时|回顾|历史|记得|说过|聊过|提过|一直以来|昨天|前天|上周|上星期|上个?月"
 )
 _PERIOD = re.compile(r"(昨天|(?<![以之从])前天|上周|上星期|上个?月)(?!之前|以后|以来|起)")
+_TODAY = re.compile(r"(?<![到至从])(今天|今日)(?!之前|以后|以来|起)")
 # Match the original text, including variation selectors and joined emoji.
 # Never strip characters or compare an emoji prefix to another account's name.
 _LABEL = (
@@ -41,11 +42,18 @@ _NAMED = re.compile(rf"^(?:关于|请问|说说|聊聊)?{_LABEL}\s*(?={_HISTORY.
 _CHANGE = re.compile(
     r"时间线|时间轴|变迁|转变|变[化换]|阶段|前后对比|活跃|近况|状态|经历|画像|演变"
 )
+_OVERVIEW = re.compile(
+    r"画像|人设|(?:什么|怎)样的?人|这人怎么样|如何评价|怎么评价|评价一下|"
+    r"历程|一路走来|这些年|一直以来|时间线|时间轴|变迁|转变|变[化换]|阶段|前后对比|经历|演变|"
+    r"以前.{0,5}现在|现在.{0,5}以前|从.{0,12}到现在|长期的?状态|长期以来"
+)
+_LONG = r"长期(?:以来)?|历年|这几年|这些年|一路走来|一直以来|从(?:进群|入群|最初|以前|前)到现在"
+_ANALYZE = r"分析(?:一下|下)?|总结(?:一下|下)?|回顾|梳理|详细|介绍"
 _NAMED_CHANGE = re.compile(
-    r"^(?:(?:请你?|帮我|能否|能不能|可以|给我|一下|分析|回顾|介绍|总结|梳理|说说|看看|聊聊|关于|群里|对比|你觉得|结合历史)\s*){0,8}"
-    rf"{_LABEL}\s*(?=(?:的|最近|这段时间|这个人|过去|以前|一直以来|从前|近来|这[一两半]年|"
+    rf"^(?:(?:请你?|帮我|能否|能不能|可以|给我|一下|{_ANALYZE}|说说|看看|聊聊|关于|群里的?|对比|你觉得|结合历史)\s*){{0,8}}"
+    rf"{_LABEL}\s*(?=(?:的|最近|这段时间|这个人|过去|以前|{_LONG}|从前|近来|这[一两半]年|"
     r"现在[和跟与]以前|以前[和跟与]现在|有(?:什么|哪些|何)){0,4}"
-    r"(?:活跃|状态|变化|变换|时间线|时间轴|近况|经历|变迁|转变|各阶段|画像|从.+到))"
+    r"(?:活跃|状态|变化|变换|时间线|时间轴|近况|经历|变迁|转变|各阶段|画像|从.+到|不同))"
 )
 _NAMED_SOCIAL = re.compile(
     rf"^(?:关于|请问|说说|聊聊|群里的)?{_LABEL}(?=的?(?:偏好|口味|喜欢|爱好|习惯|"
@@ -53,21 +61,21 @@ _NAMED_SOCIAL = re.compile(
     r"言论|风格|语录|(?:的[\w]{1,4})(?:风格|言论|用语|语录|梗)))"
 )
 _PERSON = re.compile(
-    r"画像|人设|为人|什么样的?人|喜欢什么|爱好|偏好|兴趣|经历|近况|人物|性格|印象|"
+    r"画像|人设|为人|(?:什么|怎)样的?人|这个人|喜欢什么|爱好|偏好|兴趣|经历|近况|人物|性格|印象|"
     r"特长|口味|职业|做什么工作|是干什么的|如何评价|怎么评价|评价一下|吐槽一下|是谁|状态(?:如何|变[化换])|"
     r"(?i:\broast\b|everything you know about|what do you know about|personalit(?:y|ies))"
 )
 _PERSON_NAME = re.compile(
-    r"^(?:(?:请你?|帮我|给我|一下|分析|做一?个|总结|看看|画个|评价|描述|聊聊|了解|说说|说一下|关于|"
+    rf"^(?:(?:请你?|帮我?|给我|一下|{_ANALYZE}|做一?个|看看|画个|评价|描述|聊聊|了解|说说|说一下|关于|群里的?|"
     r"讲讲|回顾|详细|如何|怎么|你对|你觉得|你眼中的|你认识|你记得|你了解|你知道|介绍|给|为|那|"
     r"(?:根据|结合|从)(?:历史|过往|之前|以往|群聊|聊天|记录|你对){1,4}[，,]?)\s*){0,9}+"
-    rf"{_LABEL}\s*(?=(?:的|这个人|有(?:没有)?(?:什么|哪些)|是个?|最近|"
-    r"平时|以前|之前|过去|曾经|最|都|个人|人物|做个|做一个){0,4}"
+    rf"{_LABEL}\s*(?=(?:的|这个人|有(?:没有)?(?:什么|哪些)|是个?|最近|{_LONG}|"
+    r"平时|以前|之前|过去|曾经|最|都|个人|人物|做个|做一个|做一下){0,4}"
     r"(?:画像|性格|人设|(?:什么|怎)样的?人|喜欢|爱好|偏好|喜好|兴趣|经历|近况|印象|特长|口味|职业|"
     r"做什么工作|干什么的|[做干][过了]什么|状态|时间线|是谁|了解[，,]))"
 )
 _DIRECT_PERSON = re.compile(
-    r"^(?:请你?|帮我|给我|再|你觉得|能不能|如何|怎么){0,4}(?:评价|吐槽|锐评|介绍|分析|描述|聊聊|说说|讲讲)"
+    r"^(?:请你?|帮我|给我|再|你觉得|能不能|如何|怎么){0,4}(?:评价|吐槽|锐评|介绍|分析|总结|描述|聊聊|说说|讲讲)"
     rf"(?:一下|下)?\s*{_LABEL}(?:这个人|这位群友)?[？?。.！!]*$|"
     rf"^{_LABEL}(?:这个人|最近|这人)(?:怎么样|如何|过得怎么?样|在忙什么)[？?。.！!]*$|"
     rf"^那{_LABEL}呢[？?。.！!]*$"
@@ -206,12 +214,38 @@ def wants_periods(q: Query) -> bool:
         return False
     if q.manual:
         return q.operation == "timeline"
-    return bool(_CHANGE.search(q.text))
+    return bool(_CHANGE.search(q.text) or overview(q))
+
+
+def overview(q: Query) -> bool:
+    """A broad portrait needs dates even if no search term or month was supplied."""
+    if q.manual:
+        return q.operation == "timeline"
+    # QQ may keep or remove the rendered @label. This replacement only
+    # recognizes intent. The actual author must still resolve independently.
+    intent = "".join(MENTION.sub("成员", q.text).split())
+    return bool(
+        q.peer.group
+        and not (_TODAY.search(q.text) or _PERIOD.search(q.text))
+        and (
+            _OVERVIEW.search(q.text)
+            or (
+                _DIRECT_PERSON.fullmatch(intent)
+                or (q.mentioned or q.reference)
+                and re.fullmatch(
+                    r"(?:请|帮我)?(?:介绍|评价|分析|总结|描述|聊聊|说说|讲讲|锐评)(?:一下|下)?[？！。!?]*",
+                    intent,
+                )
+            )
+            and not re.search(r"近况|喜欢|兴趣|偏好|最近|现在|平时|这周|本月|本周", q.text)
+            and re.search(r"介绍|评价|分析|总结|描述|聊聊|说说|讲讲|锐评|这个人", q.text)
+        )
+    )
 
 
 def _period(text: str, stamp: int, *, beijing: bool = False) -> tuple[str, int, int]:
     """Interpret a single unambiguous past period using the archive's local clock."""
-    periods = _PERIOD.findall(text)
+    periods = _PERIOD.findall(text) + _TODAY.findall(text)
     if len(periods) != 1:
         return text, 0, 2**62
     which = periods[0]
@@ -219,7 +253,9 @@ def _period(text: str, stamp: int, *, beijing: bool = False) -> tuple[str, int, 
         hour=0, minute=0, second=0, microsecond=0
     )
     day = timedelta(days=1)
-    if which.endswith("月"):
+    if which in {"今天", "今日"}:
+        start, end = today, today + day
+    elif which.endswith("月"):
         end = today.replace(day=1)
         start = (end - day).replace(day=1)
     elif which in ("上周", "上星期"):
@@ -413,13 +449,15 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
             prior = q.previous.partition("[引用的聊天内容]")[0][:160]
             if not (q.peer.group and (MENTION.search(prior) or _PERSON.search(prior))):
                 text += " " + prior
-    if not q.manual and _PERIOD.search(text):
+    if not q.manual and (_PERIOD.search(text) or (source or q.bound) and _TODAY.search(text)):
         anchor = db.execute(
             "SELECT stamp FROM qq_history WHERE bot=? AND room=? AND n=?",
             (q.peer.bot, room(q.peer), q.before),
         ).fetchone()
         text, start, end = _period(
-            text, anchor[0] if anchor else int(time.time()), beijing=bool(grain_for(q))
+            text,
+            anchor[0] if anchor else int(time.time()),
+            beijing=bool(grain_for(q) or _TODAY.search(text)),
         )
     sender = ""
     if source:

@@ -6,6 +6,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import date
+from itertools import islice
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -15,8 +16,8 @@ from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
 from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants, visible_sources
-from kasumi.management.recall_query import Plan, Query
-from kasumi.management.temporal import HISTORY, calendar_day, stale, turning_point
+from kasumi.management.recall_query import Plan, Query, overview
+from kasumi.management.temporal import HISTORY, across_months, calendar_day, stale, turning_point
 
 type State = Literal[
     "event",
@@ -365,6 +366,7 @@ def versions(
     history: bool = False,
     window: tuple[int, int] | None = None,
     category: str = "",
+    span: bool = False,
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
@@ -421,6 +423,24 @@ def versions(
         shared = "" if personal else "v.author='' OR "
         filters.append(f"({shared}v.author IN ({mark}) OR t.partner IN ({mark}))")
         args.extend(sorted(actors) * 2)
+    if span:
+        # Rank cheap metadata first. Import order and a busy recent month must
+        # not determine which evidence reaches the bounded validation query.
+        rows = db.execute(
+            """SELECT v.id,v.stamp FROM memory_versions v
+               LEFT JOIN memory_traits t ON t.note=v.id
+               LEFT JOIN memory_historical a ON a.note=v.id WHERE """
+            + " AND ".join(filters)
+            + """ ORDER BY (v.id<>v.series) DESC,
+                  (v.state IN ('resolved','cancelled','decided','disputed')) DESC,
+                  v.stamp DESC,v.id DESC""",
+            args,
+        )
+        pool = [key for key, _ in islice(across_months(rows, lambda r: r[1]), limit)]
+        if not pool:
+            return []
+        filters.append("v.id IN (" + ",".join("?" for _ in pool) + ")")
+        args.extend(pool)
     args.extend(links)
     if prefer:
         order += "(coalesce(t.kind,v.state) IN (" + ",".join("?" for _ in prefer) + ")) DESC,"
@@ -500,6 +520,30 @@ def focus_kinds(text: str) -> tuple[str, ...]:
     return tuple(kinds)
 
 
+def _trajectory(ranked: list[Version], prefer: tuple[str, ...]) -> list[Version]:
+    """Prioritize a correction with its evidence, then distribute over the full span."""
+    ranked.sort(
+        key=lambda v: (
+            v.id != v.series,
+            v.state in ("resolved", "cancelled", "decided", "disputed"),
+            v.score,
+            v.state in prefer,
+        ),
+        reverse=True,
+    )
+    prior = {}
+    for v in ranked:
+        if v.replaced:
+            prior.setdefault(v.series, v)
+    ordered = []
+    for v in across_months((v for v in ranked if not v.replaced), lambda v: v.stamp):
+        ordered.append(v)
+        if v.series in prior:
+            ordered.append(prior.pop(v.series))
+    used = {v.id for v in ordered}
+    return ordered + [v for v in ranked if v.id not in used]
+
+
 def render(
     db: sqlite3.Connection, q: Query, *, request: Plan | None = None, focus: Plan | None = None
 ) -> str:
@@ -509,7 +553,9 @@ def render(
         return ""
     now = int(time.time())
     today = calendar_day(now).isoformat()
-    compare = not request and bool(HISTORY.search(q.text))
+    subject = request.sender if request else focus.sender if focus else ""
+    span = bool(subject and overview(q) and not (request and request.phrase))
+    compare = not request and (span or bool(HISTORY.search(q.text)))
     keys = ()
     actors = None
     prefer = focus_kinds(q.text) if not request else ()
@@ -557,6 +603,7 @@ def render(
         personal=bool(focus and focus.personal),
         history=compare,
         window=(focus.start, focus.end) if focus and focus.start else None,
+        span=span,
     )
     # Match an old title but carry the current conclusion. Never show a
     # previous version without its correction in an automatic summary.
@@ -614,7 +661,6 @@ def render(
     )
     lines = []
     left = size - len(header)
-    subject = request.sender if request else focus.sender if focus else ""
     if (
         q.profile_owners
         and subject
@@ -649,14 +695,17 @@ def render(
             ):
                 continue
             line = f"所指群友〔本群补充 · 他人转述待核实，不能作为本人自述〕{summary}（据 #{n}）"
-            if len(line) + 1 <= left:
+            if len(line) + 1 <= left - (size * 2 // 3 if span and choices else 0):
                 lines.append(line)
                 left -= len(line) + 1
             if len(lines) >= 2:
                 break
     selected = []
     current = set()
-    for _, v in sorted(choices, key=lambda pair: pair[0], reverse=True):
+    ranked = [v for _, v in sorted(choices, key=lambda pair: pair[0], reverse=True)]
+    if span:
+        ranked = _trajectory(ranked, prefer)
+    for v in ranked:
         if compare and v.replaced and v.series not in current:
             continue
         line = v.render(q.peer, today, audit=bool(request))
@@ -664,7 +713,7 @@ def render(
             selected.append((v.stamp, v.id, line))
             current.add(v.series)
             left -= len(line) + 1
-            if not request and len(lines) + len(selected) >= 6:
+            if not request and len(lines) + len(selected) >= (10 if span else 6):
                 break
     if request or compare:
         selected.sort()
