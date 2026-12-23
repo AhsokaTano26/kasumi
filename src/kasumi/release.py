@@ -193,6 +193,9 @@ class Manager:
                 "--no-dev",
                 "--no-editable",
                 "--no-sources",
+                # Source inspection rejects hard links, including links into uv's cache.
+                "--link-mode",
+                "copy",
                 "--reinstall-package",
                 "kasumi",
             ],

@@ -136,6 +136,8 @@ def verify(root: Path):
     env.update(
         UV_OFFLINE="1",
         UV_PYTHON=sys.executable,
+        # A shared uv cache must not cause the release's verified sources to be rejected.
+        UV_LINK_MODE="hardlink",
         EDIT_OFFLINE="yes",
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -201,6 +203,14 @@ def verify(root: Path):
     cli = ("uv", "run", "--locked", "kasumi")
     try:
         run(*cli, "up", "--detach")
+        links = run(
+            log.parent / "current/bin/python",
+            "-I",
+            "-B",
+            "-c",
+            "import os, kasumi.core.bubbles as b; print(os.stat(b.__file__).st_nlink)",
+        )
+        assert links.stdout.strip() == "1", "release source is hard-linked to the uv cache"
         send("denied", "guest", "/a diagnose 工具")
         assert "不能使用" in wait("denied")
         original = (root / TARGET).read_bytes()
