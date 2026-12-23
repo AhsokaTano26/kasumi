@@ -13,6 +13,7 @@ from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.sessions import Store
 from kasumi.management.archive import Archive
 from kasumi.management.directory import Members, number, query
+from kasumi.management.library import Library
 from kasumi.management.observations import Journal
 from kasumi.management.outbound import Outbound
 from kasumi.management.profiles import Profiles
@@ -78,6 +79,7 @@ class Console:
             self.opts, store.db, self.bot, history=cfg.history, access=cfg.access
         )
         self.journal = Journal(cfg, self.archive)
+        self.library = Library(cfg, self.archive.portraits)
         from kasumi.management.materials import profile
 
         self.archive.portraits.supplements = lambda peer, arg: profile(self.journal, peer, arg)
@@ -99,6 +101,7 @@ class Console:
             self.cleanup()
 
     def start(self):
+        self.library.start()
         if self.reviews.enabled and self.monitor is None:
             self.monitor = asyncio.create_task(self.reviews.run())
 
@@ -488,6 +491,7 @@ class Console:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
 
     async def close(self):
+        await self.library.close()
         if self.monitor:
             self.monitor.cancel()
             await asyncio.gather(self.monitor, return_exceptions=True)

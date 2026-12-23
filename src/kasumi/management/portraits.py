@@ -1,5 +1,6 @@
 """Bounded, evidence-linked speaker summaries. No extra model or directory requests."""
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -138,10 +139,20 @@ class SpeakerHints:
 
 
 class Portraits:
-    def __init__(self, db: sqlite3.Connection, opts: HistoryOptions, access: Access, bot: str):
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        opts: HistoryOptions,
+        access: Access,
+        bot: str,
+        *,
+        reader: bool = False,
+    ):
         self.db, self.opts, self.access, self.bot = db, opts, access, bot
         self.on_remove: Callable[[Peer, int | None], None] | None = None
         self.supplements: Callable[[Peer, str], str] | None = None
+        if reader:
+            return
         db.execute("""
             CREATE TABLE IF NOT EXISTS qq_portraits(
                 peer TEXT PRIMARY KEY, bot TEXT NOT NULL, grp TEXT NOT NULL, body TEXT NOT NULL,
@@ -226,31 +237,46 @@ class Portraits:
                     keys.add(key)
         return sources, keys
 
-    def _sources(self, peer: Peer) -> Iterator[tuple[Peer, Portrait]]:
-        if not self.opts.share_profiles:
-            if local := self._get(peer):
-                yield peer, local
-            return
+    def _identity(self, peer: Peer) -> tuple[bytes, list[tuple[Peer, str]]]:
+        """A union key must describe at most one account per QQ room."""
+        local = b"peer:" + peer.key.encode()
+        if not self.opts.share_profiles or peer.user.startswith("export_"):
+            return local, []
         direct, keys = self._by_user(peer.user)
         if b"" in keys or len(keys) > 1:
-            # Contradictory QQ identities: keep this conversation independent.
-            if local := self._get(peer):
-                yield peer, local
-            return
-        for source, body in direct:
-            yield source, Portrait(**json.loads(body))
+            return local, []
         if not keys:
-            return
+            return b"user:" + peer.user.encode(), direct
         (key,) = keys
+        rooms = {p.group for p, _ in direct}
         linked = self.db.execute(
             "SELECT DISTINCT uid FROM qq_portraits WHERE bot=? AND union_key=? AND uid<>?",
             (peer.bot, key, peer.user),
         )
         for (uid,) in linked:
-            sources, other_keys = self._by_user(uid)
-            if other_keys == keys:
-                for source, body in sources:
-                    yield source, Portrait(**json.loads(body))
+            sources, other = self._by_user(uid)
+            if other != keys or uid.startswith("export_"):
+                continue
+            if rooms.intersection(p.group for p, _ in sources):
+                return local, []
+            direct.extend(sources)
+            rooms.update(p.group for p, _ in sources)
+        return b"union:" + key, direct
+
+    def person_id(self, peer: Peer) -> str:
+        if not self.enabled(peer) or not self._get(peer):
+            return ""
+        identity, _ = self._identity(peer)
+        return hashlib.sha256(b"person\0" + peer.bot.encode() + b"\0" + identity).hexdigest()[:32]
+
+    def _sources(self, peer: Peer) -> Iterator[tuple[Peer, Portrait]]:
+        _, direct = self._identity(peer)
+        if not direct:
+            if local := self._get(peer):
+                yield peer, local
+            return
+        for source, body in direct:
+            yield source, Portrait(**json.loads(body))
 
     def _verify(self, peer: Peer, person: Portrait) -> None:
         """Recheck stored statements against their own visible source, including old imports."""
@@ -320,6 +346,21 @@ class Portraits:
 
     def context(self, peer: Peer) -> str:
         return self.speaker(peer).text
+
+    def local_reports(self, peer: Peer, before: int, available: int, seen: str) -> str:
+        """Other people's profile questions can only use this room's own verified statements."""
+        if available < 50 or not self.enabled(peer) or not (person := self._get(peer)):
+            return ""
+        self._verify(peer, person)
+        text = "[所指成员在本群的自述，按发言日核对，以后续更正为准]"
+        lines = []
+        for stamp, n, label in sorted(person.facts.values(), reverse=True):
+            if n >= before or label in seen or not label:
+                continue
+            line = f"{time.strftime('%Y-%m-%d', time.gmtime(stamp + 28800))} #{n} {label}"
+            if len(text) + len(line) + 2 + sum(len(s) + 1 for s in lines) <= min(available, 240):
+                lines.append(line)
+        return text + "\n" + "\n".join(lines) if lines else ""
 
     def command(self, peer: Peer, arg: str) -> str:
         if not self.enabled(peer):

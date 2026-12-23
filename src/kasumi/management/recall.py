@@ -553,6 +553,22 @@ class Recall:
             or (not query.manual and not self.cfg.memory.enabled)
         ):
             return unavailable
+        if (
+            scoped
+            and not query.manual
+            and query.peer.group
+            and result.subject
+            and query.peer.user != result.subject
+            and result.subject not in query.ignored
+            and re.search(r"画像|印象|喜欢|兴趣|偏好|怎么称呼|爱好", query.text)
+            and not re.search(r"昨天|前天|上周|上星期|上个?月", query.text)
+        ):
+            target = Peer(query.peer.bot, result.subject, query.peer.group)
+            hints = self.archive.portraits.local_reports(
+                target, query.before, query.budget - len(result.text) - 1, result.text
+            )
+            if hints:
+                result = replace(result, text="\n".join(filter(None, (result.text, hints))))
         if result.text or query.manual:
             log.info(
                 "历史召回 %s %s %s 片段=%d 活跃日=%d 跨度=%d天 字符=%d 耗时=%dms",

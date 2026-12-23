@@ -232,6 +232,9 @@ class AgentHarness:
             background = "\n".join(filter(None, (own, *turn.excerpts)))
         if evidence and evidence.text:
             background = "\n".join(filter(None, (background, evidence.text)))
+        if channel and subject in (None, peer.user):
+            if annotations := await channel.library.hints(peer):
+                background = "\n".join(filter(None, (background, annotations)))
         advance("生成回答")
         drawing = self._can_draw(turn)
         tools = (

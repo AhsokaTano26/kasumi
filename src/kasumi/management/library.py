@@ -1,0 +1,178 @@
+"""Local human-readable views of verified evidence. Never a source of model authority."""
+
+import asyncio
+import html
+import logging
+import re
+import sqlite3
+import time
+from collections import defaultdict
+from contextlib import closing
+from dataclasses import dataclass, field
+
+from kasumi.config import Settings
+from kasumi.core.conversation import Peer
+from kasumi.management import memory_files
+from kasumi.management.archive import room
+from kasumi.management.evidence import SENSITIVE
+from kasumi.management.observations import permitted, versions
+from kasumi.management.portraits import Portraits
+from kasumi.management.temporal import calendar_day, stale
+
+log = logging.getLogger(__name__)
+_END = 2**63 - 1
+
+
+def _plain(text: str) -> str:
+    text = " ".join(text.split())
+    # None of these pages should load remote images or contain clickable user markup.
+    if SENSITIVE.search(text):
+        return "已省略"
+    return html.escape(re.sub(r"[!\[\]()\x60*_\\|#]", " ", text))
+
+
+@dataclass
+class Person:
+    facts: list[str] = field(default_factory=list)
+    current: list[str] = field(default_factory=list)
+    timeline: list[tuple[int, int, str]] = field(default_factory=list)
+
+    def pages(self):
+        return {
+            "PROFILE.md": "# 本人明确表述\n\n" + "\n".join(self.facts) + "\n",
+            "CURRENT.md": "# 尚在有效期内的近况\n\n"
+            + ("\n".join(self.current) or "暂无可核实的近况。")
+            + "\n",
+            "TIMELINE.md": "# 经历与变化\n\n各聊天独立核对，按证据日期排序。原文编号只在本机有效。\n\n"
+            + (
+                "\n".join(line for _, _, line in sorted(self.timeline)[-120:])
+                or "暂无已整理的时间线。"
+            )
+            + "\n",
+        }
+
+
+def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
+    """Only materialize visible sources from currently authorized conversations."""
+    result = defaultdict(Person)
+    if not (cfg.memory.enabled and cfg.history.record_all and cfg.history.profiles):
+        return result
+    bot = cfg.qq.app_id
+    directory = Portraits(db, cfg.history, cfg.access, bot, reader=True)
+    today = calendar_day(int(time.time())).isoformat()
+    ignored = frozenset(cfg.access.ignored_users)
+    for uid, group in db.execute(
+        "SELECT uid,grp FROM qq_portraits WHERE bot=? ORDER BY grp,uid", (bot,)
+    ):
+        peer = Peer(bot, uid, group or None)
+        if not permitted(cfg, peer) or not (ident := directory.person_id(peer)):
+            continue
+        row = db.execute(
+            """SELECT h.label,h.stamp,h.n FROM qq_history h JOIN qq_history_meta m USING(n)
+            WHERE h.bot=? AND h.peer=? AND h.room=? AND h.sender=? AND m.hidden=0
+            AND m.kind IN ('message','ambient','import') ORDER BY h.n DESC LIMIT 1""",
+            (bot, peer.key, room(peer), uid),
+        ).fetchone()
+        if not row:
+            continue
+        profile = directory._get(peer)
+        directory._verify(peer, profile)
+        name = _plain(row[0][:40]) if row[0] and row[0] != uid else "未署名"
+        label = "群 " + memory_files.group_id(bot, group)[:8] if group else "私聊"
+        card = result[ident]
+        card.facts.append(f"\n## {label} · {name}\n")
+        for stamp, n, detail in sorted(profile.facts.values()):
+            card.facts.append(f"- {calendar_day(stamp)} {_plain(detail)}（#{n}）")
+        if not profile.facts:
+            card.facts.append("暂无可核实的称呼或偏好。")
+        items = versions(
+            db, peer, _END, ignored, actors={uid}, personal=True, history=True, limit=80
+        )
+        for v in items:
+            if v.author != uid or v.other:
+                continue
+            text = v.render(peer, today, audit=True)
+            # Keep machine-generated source numbers readable without trusting user Markdown.
+            line = f"- {label} · {html.escape(text).replace('[', '［').replace(']', '］')}"
+            card.timeline.append((v.stamp, v.id, line))
+            if (
+                not v.replaced
+                and not stale(v.state, v.stamp, v.until, today)
+                and v.state
+                in (
+                    "open",
+                    "proposed",
+                    "decided",
+                    "disputed",
+                    "event",
+                    "preference",
+                    "interest",
+                    "pattern",
+                )
+            ):
+                card.current.append(line)
+    return result
+
+
+def refresh(cfg: Settings) -> tuple[int, int]:
+    """A separate short read-only snapshot. Files are never opened by a QQ command."""
+    with closing(
+        sqlite3.connect(cfg.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
+    ) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        cards = people(db, cfg)
+    written = 0
+    for ident, card in cards.items():
+        try:
+            written += memory_files.publish(cfg.home, cfg.qq.app_id, "people", ident, card.pages())
+        except (OSError, ValueError) as exc:
+            log.warning("人物档案目录不可写 类型=%s", type(exc).__name__)
+    removed = memory_files.prune(cfg.home, cfg.qq.app_id, "people", set(cards))
+    return written, removed
+
+
+class Library:
+    """Only one background writer. Finish a started snapshot before shutdown."""
+
+    def __init__(self, cfg: Settings, portraits: Portraits):
+        self.cfg, self.portraits = cfg, portraits
+        self.stop = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    async def hints(self, peer: Peer) -> str:
+        cfg = self.cfg
+        if not cfg.memory.enabled or not permitted(cfg, peer):
+            return ""
+        ident = self.portraits.person_id(peer)
+        if not ident:
+            return ""
+        result = await asyncio.to_thread(
+            memory_files.notes, cfg.home, ident, not peer.group, cfg.memory.recall_chars
+        )
+        if not permitted(cfg, peer) or self.portraits.person_id(peer) != ident:
+            return ""
+        return result
+
+    def start(self):
+        if not self.task:
+            self.task = asyncio.create_task(self._run(), name="kasumi-local-memory")
+
+    async def _run(self):
+        while not self.stop.is_set():
+            try:
+                count, removed = await asyncio.to_thread(refresh, self.cfg.model_copy(deep=True))
+                if count or removed:
+                    log.info("本地记忆档案 更新=%d 撤销=%d", count, removed)
+            except Exception as exc:
+                log.warning("本地记忆档案刷新失败 类型=%s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self.stop.wait(), 60)
+            except TimeoutError:
+                pass
+
+    async def close(self):
+        self.stop.set()
+        if self.task:
+            await self.task
+            self.task = None
