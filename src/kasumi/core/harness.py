@@ -224,7 +224,12 @@ class AgentHarness:
             # Previous QA, shared group context, profiles of the requester and
             # cross-branch summaries may all describe a different person.
             offset, history = 0, []
-            background = "\n".join(turn.excerpts)
+            own = ""
+            if subject == peer.user and channel and cfg.memory.enabled:
+                own = channel.archive.portraits.speaker(
+                    peer, reports_before=msg.history_before
+                ).text
+            background = "\n".join(filter(None, (own, *turn.excerpts)))
         if evidence and evidence.text:
             background = "\n".join(filter(None, (background, evidence.text)))
         advance("生成回答")

@@ -2,7 +2,7 @@
 
 import pytest
 from test_discussions import lookup
-from test_engine import GROUP
+from test_engine import ALICE, GROUP
 from test_management import server
 from test_observations import capture, enable, item, save
 from test_recall import MEMBER, enabled, mentioned, record
@@ -285,3 +285,66 @@ async def test_name_lookup_from_a_topic_is_exact_and_does_not_leak_quoted_text(t
             text = await lookup(box, q)
             assert "画画" in text and "跳舞" not in text and "游泳" not in text
         assert "画画" not in await lookup(box, "游泳 name=小夏")
+
+
+@pytest.mark.parametrize("history_enabled", [True, False])
+async def test_asking_about_yourself_keeps_verified_shared_hints_but_not_other_chats(
+    tmp_path, history_enabled
+):
+    opts = enabled(profiles=True, model_search_groups=["g1"] if history_enabled else [])
+    async with server(tmp_path, Management(), history=opts) as (send, _, app, _, admin):
+        a = admin.archive
+        record(a, "我喜欢橘子", 1, peer=ALICE, quote="我喜欢牛奶")
+        record(a, "明天去仓库取音箱", 2, peer=ALICE)
+        record(a, "我喜欢海盐冰淇淋", 3)
+        await send("小夏喜欢什么？", GROUP)
+        assert "橘子" not in app.model.prompts[-1].context
+        await send("那我呢？", GROUP)
+        p = app.model.prompts[-1]
+        assert "喜欢橘子" in p.context
+        assert all(x not in p.context + str(p.history) for x in ("牛奶", "音箱", "海盐"))
+        opts.share_profiles = False
+        await send("我喜欢什么？", GROUP)
+        assert "橘子" not in app.model.prompts[-1].context
+
+
+async def test_switch_to_unknown_name_does_not_fall_back_to_previous_member(tmp_path):
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        record(admin.archive, "我喜欢玫瑰", 1)
+        record(admin.archive, "我听说小冬喜欢水仙", 2, peer=OTHER, sender="小雨")
+        await send("小夏喜欢什么？", GROUP)
+        await send("那小冬呢？", GROUP)
+        p = app.model.prompts[-1]
+        assert "无法唯一" in p.context
+        assert not p.history and all(x not in p.context for x in ("玫瑰", "水仙"))
+
+
+async def test_speaking_about_myself_in_a_normal_discussion_preserves_continuity(tmp_path):
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, _):
+        await send("今晚我们来选一款生日蛋糕。", GROUP)
+        await send("我喜欢抹茶。", GROUP)
+        assert "生日蛋糕" in str(app.model.prompts[-1].history)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "🌙🎹喜欢什么",
+        "说一下🌙🎹的经历",
+        "🌙🎹是个怎样的人",
+        "吐槽一下🌙🎹",
+        "🌙🎹最近过得怎么样",
+        "根据你对🌙🎹的了解，吐槽他",
+    ],
+)
+async def test_typed_emoji_names_use_one_exact_author_or_ask_for_a_mention(tmp_path, text):
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, admin):
+        record(admin.archive, "我在乐团拉大提琴", 1, sender="🌙🎹")
+        record(admin.archive, "我在乐团弹钢琴", 2, sender="🌙🎹老师", peer=OTHER)
+        await send(text, GROUP)
+        p = app.model.prompts[-1]
+        assert "大提琴" in p.context and "弹钢琴" not in p.context
+        record(admin.archive, "我也会弹钢琴", 3, sender="🌙🎹", peer=OTHER)
+        await send(text, GROUP)
+        p = app.model.prompts[-1]
+        assert "无法唯一" in p.context and "钢琴" not in p.context and not p.history

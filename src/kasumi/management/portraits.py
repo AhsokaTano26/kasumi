@@ -288,7 +288,7 @@ class Portraits:
             if (fact[1], fact[0], key, fact[2]) in valid
         }
 
-    def speaker(self, peer: Peer) -> SpeakerHints:
+    def speaker(self, peer: Peer, *, reports_before: int | None = None) -> SpeakerHints:
         if not self.enabled(peer):
             return SpeakerHints()
         combined = Portrait(first=0, last=0)
@@ -296,6 +296,11 @@ class Portraits:
         familiar = False
         for source, person in self._sources(peer):
             self._verify(source, person)
+            if reports_before is not None:
+                # A request about oneself may use authorized, verified hints.
+                # Topic counters and messages after this turn are not evidence.
+                person.topics.clear()
+                person.facts = {k: v for k, v in person.facts.items() if v[1] < reports_before}
             combined.include_hints(person)
             if source != peer and person.messages:
                 familiar = True

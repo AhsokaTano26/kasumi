@@ -12,6 +12,7 @@ from kasumi.core.conversation import Peer
 from kasumi.management.archive import room
 from kasumi.management.history_assets import digest
 from kasumi.management.history_query import timestamp
+from kasumi.management.portraits import statements
 from kasumi.management.records import valid
 
 # Split conversational glue, not domains or task names. Adjacent Chinese characters
@@ -30,18 +31,23 @@ _HISTORY = re.compile(
     r"上次|最早|更早|以前|之前|后来|当时|从前|过去|曾经|平时|回顾|历史|记得|说过|聊过|提过|一直以来|昨天|前天|上周|上星期|上个?月"
 )
 _PERIOD = re.compile(r"(昨天|前天|上周|上星期|上个?月)(?!之前|以后|以来|起)")
-_NAMED = re.compile(r"^(?:关于|请问)?([\w·-]{2,24}?)\s*(?=" + _HISTORY.pattern + r")")
+# Match the original text, including variation selectors and joined emoji.
+# Never strip characters or compare an emoji prefix to another account's name.
+_LABEL = (
+    r"(这个人|这位群友|这个群友|[\w·.\u200d\ufe0e\ufe0f\u2600-\u27bf\U0001f000-\U0001faff-]{1,40}?)"
+)
+_NAMED = re.compile(rf"^(?:关于|请问|说说|聊聊)?{_LABEL}\s*(?={_HISTORY.pattern})")
 _CHANGE = re.compile(
     r"时间线|时间轴|变迁|转变|变[化换]|阶段|前后对比|活跃|近况|状态|经历|画像|演变"
 )
 _NAMED_CHANGE = re.compile(
     r"^(?:(?:请你?|帮我|能否|能不能|可以|给我|一下|分析|回顾|介绍|总结|梳理|说说|看看|聊聊|关于|群里|对比|你觉得|结合历史)\s*){0,8}"
-    r"([\w·-]{1,24}?)\s*(?=(?:的|最近|这段时间|这个人|过去|以前|一直以来|从前|近来|这[一两半]年|"
+    rf"{_LABEL}\s*(?=(?:的|最近|这段时间|这个人|过去|以前|一直以来|从前|近来|这[一两半]年|"
     r"现在[和跟与]以前|以前[和跟与]现在|有(?:什么|哪些|何)){0,4}"
     r"(?:活跃|状态|变化|变换|时间线|时间轴|近况|经历|变迁|转变|各阶段|画像|从.+到))"
 )
 _NAMED_SOCIAL = re.compile(
-    r"^(?:关于|请问|说说|聊聊|群里的)?([\w·-]{2,24}?)(?=的?(?:偏好|口味|喜欢|爱好|习惯|"
+    rf"^(?:关于|请问|说说|聊聊|群里的)?{_LABEL}(?=的?(?:偏好|口味|喜欢|爱好|习惯|"
     r"(?:长期)?兴趣|擅长|经常|画像|印象|讨厌|跟谁|和谁|搭档|互动|口头禅|常用语|转述|"
     r"言论|风格|语录|(?:的[\w]{1,4})(?:风格|言论|用语|语录|梗)))"
 )
@@ -51,18 +57,19 @@ _PERSON = re.compile(
     r"(?i:\broast\b|everything you know about|what do you know about|personalit(?:y|ies))"
 )
 _PERSON_NAME = re.compile(
-    r"^(?:(?:请你?|帮我|给我|一下|分析|做一?个|总结|看看|画个|评价|描述|聊聊|了解|说说|关于|"
+    r"^(?:(?:请你?|帮我|给我|一下|分析|做一?个|总结|看看|画个|评价|描述|聊聊|了解|说说|说一下|关于|"
     r"讲讲|回顾|详细|如何|怎么|你对|你觉得|你眼中的|你认识|你记得|你了解|你知道|介绍|给|为|那|"
     r"(?:根据|结合|从)(?:历史|过往|之前|以往|群聊|聊天|记录|你对){1,4}[，,]?)\s*){0,9}+"
-    r"((?:这个人|这位群友|这个群友)|[\w·-]{1,40}?)\s*(?=(?:的|这个人|有(?:没有)?(?:什么|哪些)|是个?|最近|"
+    rf"{_LABEL}\s*(?=(?:的|这个人|有(?:没有)?(?:什么|哪些)|是个?|最近|"
     r"平时|以前|之前|过去|曾经|最|都|个人|人物|做个|做一个){0,4}"
-    r"(?:画像|性格|人设|什么样的?人|喜欢|爱好|偏好|喜好|兴趣|经历|近况|印象|特长|口味|职业|做什么工作|干什么的|状态|时间线|是谁))"
+    r"(?:画像|性格|人设|(?:什么|怎)样的?人|喜欢|爱好|偏好|喜好|兴趣|经历|近况|印象|特长|口味|职业|"
+    r"做什么工作|干什么的|[做干][过了]什么|状态|时间线|是谁|了解[，,]))"
 )
 _DIRECT_PERSON = re.compile(
     r"^(?:请你?|帮我|给我|再|你觉得|能不能|如何|怎么){0,4}(?:评价|吐槽|锐评|介绍|分析|描述|聊聊|说说|讲讲)"
-    r"(?:一下|下)?\s*([\w·-]{1,40}?)(?:这个人|这位群友)?[？?。.！!]*$|"
-    r"^([\w·-]{1,40}?)(?:这个人|最近|这人)(?:怎么样|如何|过得怎样|在忙什么)[？?。.！!]*$|"
-    r"^那([\w·-]{1,40}?)呢[？?。.！!]*$"
+    rf"(?:一下|下)?\s*{_LABEL}(?:这个人|这位群友)?[？?。.！!]*$|"
+    rf"^{_LABEL}(?:这个人|最近|这人)(?:怎么样|如何|过得怎么?样|在忙什么)[？?。.！!]*$|"
+    rf"^那{_LABEL}呢[？?。.！!]*$"
 )
 _FOLLOW_PERSON = re.compile(
     r"^(?:那|再|然后|还有|继续|详细|具体|后来|之前|现在|以前|所以|展开|说说)*"
@@ -145,6 +152,7 @@ class Query:
     profile_owners: frozenset[str] = frozenset()
     # Internal QQ identity, never an argument accepted from the model.
     bound: str | None = None
+    after_person: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -288,15 +296,19 @@ def following(text: str) -> bool:
     return len(text) <= 48 and bool(_FOLLOW_PERSON.search(text.strip()))
 
 
-def targeting(q: Query) -> bool:
+def fallback_subject(q: Query) -> str | None:
     """Conservative fallback if the archive is disabled or temporarily unavailable."""
-    if not q.peer.group:
-        return False
-    if q.bound is not None or q.mentioned or MENTION.search(q.text):
-        return True
-    return bool(
-        _PERSON.search(q.text) or _NAMED_SOCIAL.search(q.text) or _PERSON_NAME.search(q.text)
-    )
+    if not q.peer.group or q.manual:
+        return None
+    if q.bound is not None:
+        return ""
+    try:
+        source, required = _reference(q, q.text)
+    except UnknownAuthor:
+        return ""
+    if required and source == "from=me":
+        return q.peer.user
+    return "" if required or source.startswith("name=") else None
 
 
 def _reference(q: Query, text: str) -> tuple[str, bool]:
@@ -329,9 +341,10 @@ def _reference(q: Query, text: str) -> tuple[str, bool]:
             if label in _GENERAL:
                 return "", False
             if label in ("我", "我自己", "自己"):
-                return "from=me", True
+                # A new preference can be an answer in an ongoing discussion.
+                return "from=me", not any(statements(text))
             return "name=" + label, bool(
-                _PERSON.search(text) or name.re in (_NAMED_SOCIAL, _PERSON_NAME)
+                q.after_person or _PERSON.search(text) or name.re in (_NAMED_SOCIAL, _PERSON_NAME)
             )
         if wants_periods(q) and not q.reference and not _SELF.search(text):
             words = re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,31}", text)

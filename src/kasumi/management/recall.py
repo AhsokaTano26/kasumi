@@ -26,9 +26,9 @@ from kasumi.management.recall_query import (
     Plan,
     Query,
     UnknownAuthor,
+    fallback_subject,
     following,
     plan,
-    targeting,
     wants_periods,
 )
 from kasumi.management.records import valid
@@ -522,7 +522,7 @@ class Recall:
         return result.text or ("没有找到记录。" if query.manual else "")
 
     async def _result(self, query: Query, log_id: str) -> Result:
-        unavailable = Result(subject="" if targeting(query) else None)
+        unavailable = Result(subject=fallback_subject(query))
         if not self.enabled(query.peer) or not query.before:
             if query.manual:
                 raise ValueError
@@ -585,15 +585,13 @@ class Recall:
         )
         text = msg.text.strip()[:400]
         bound = None
+        prior = self._subjects.get((peer.key, sid)) if peer.group and history else None
         if (
-            peer.group
-            and history
+            prior
             and following(text)
             and not (msg.mentioned_users or MENTION.search(text) or msg.ref)
         ):
-            prior = self._subjects.get((peer.key, sid))
-            if prior:
-                bound = prior[0] if prior[1] == self.archive.revision else ""
+            bound = prior[0] if prior[1] == self.archive.revision else ""
         query = Query(
             peer,
             msg.history_before,
@@ -608,7 +606,8 @@ class Recall:
             if observations.permitted(self.cfg, peer)
             else 0,
             bound=bound,
+            after_person=bool(prior),
         )
         if not opts.enabled or opts.recall_chars < 160:
-            return Result(subject="" if targeting(query) else None)
+            return Result(subject=fallback_subject(query))
         return await self._result(query, msg.log_id)
