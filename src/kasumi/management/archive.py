@@ -11,6 +11,7 @@ from kasumi.config import Access, HistoryOptions, Management
 from kasumi.core.commands import parse_incoming
 from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.groups import plain
+from kasumi.management.authorship import personal_text
 from kasumi.management.history_assets import descriptions, digest, inventory, read_asset
 from kasumi.management.history_query import Query, positive, radius
 from kasumi.management.portraits import Portraits
@@ -366,12 +367,12 @@ class Archive:
         if not value:
             raise ValueError("消息标识无效。")
         field = "mid" if by_id else "idx"
-        match = self.db.execute(
+        matches = self.db.execute(
             "SELECT n FROM qq_history JOIN qq_history_refs USING(n) "
-            f"WHERE bot=? AND room=? AND stamp>=? AND {field}=? ORDER BY n DESC LIMIT 1",
+            f"WHERE bot=? AND room=? AND stamp>=? AND {field}=? LIMIT 2",
             (*scope, value),
-        ).fetchone()
-        return match[0] if match else 0
+        ).fetchall()
+        return matches[0][0] if len(matches) == 1 else 0
 
     def _resolve(self, scope: tuple, token: str, reference: str) -> int:
         if token in {"", "quoted"}:
@@ -426,7 +427,9 @@ class Archive:
             return read_asset(replace(msg, archive_number=num), source, prompt.strip())
         raise ValueError("附件不在当前聊天或临时链接已过期，请重新发送。")
 
-    def _show(self, select: str, params: tuple, row: tuple, page: int = 1) -> str:
+    def _show(
+        self, select: str, params: tuple, row: tuple, page: int = 1, *, personal: bool = False
+    ) -> str:
         if page > 1 or len(row[3]) > 1100:
             pages = (len(row[3]) + 1099) // 1100
             if page > pages:
@@ -435,6 +438,8 @@ class Archive:
             return f"第 {page}/{pages} 页\n" + self.render(
                 [(n, stamp, label, body[(page - 1) * 1100 :])], 1100
             )
+        if personal:
+            return self.render([row], 1100)
         detail = self.db.execute(
             "SELECT parent,files FROM qq_history_refs WHERE n=?", (row[0],)
         ).fetchone()
@@ -484,6 +489,7 @@ class Archive:
         read_only: bool = False,
         reference: str = "",
         before: int = 0,
+        subject: str | None = None,
     ) -> str:
         if read_only:
             if admin or not self.tool_enabled(peer):
@@ -492,6 +498,29 @@ class Archive:
             raise ValueError("未开启当前聊天的归档查询。")
         key, _, rest = arg.partition(" ")
         scope = (self.bot, room(peer), self.cutoff())
+        query = None
+        if arg and key not in {"show", "around", "clear", "status"}:
+            query = Query.parse(
+                arg,
+                fts=self.fts,
+                scope=scope,
+                requester=peer.user if read_only else "",
+                resolve_author=bool(read_only and peer.group and self.history.record_all),
+            )
+            if query.source:
+                from kasumi.management.recall_query import Query as RecallQuery
+                from kasumi.management.recall_query import author
+
+                ignored = frozenset(self.access.ignored_users)
+                target = author(
+                    self.db,
+                    RecallQuery(peer, before or 2**62, (), reference, ignored, "", 0),
+                    query.source,
+                    "",
+                )
+                if not target or target in ignored or (subject is not None and subject != target):
+                    return "当前聊天无法唯一确定这位发言者。"
+                subject = target
         params = scope
         where = (
             "FROM qq_history WHERE bot=? AND room=? AND stamp>=? "
@@ -515,6 +544,28 @@ class Archive:
                 ignored = self.access.ignored_users
                 where += "AND peer NOT IN (" + ",".join("?" for _ in ignored) + ") "
                 params = (*params, *(Peer(peer.bot, user, peer.group).key for user in ignored))
+            if subject is not None:
+                if not subject or not peer.group or subject in self.access.ignored_users:
+                    return "没有找到记录。"
+                where += "AND sender=? "
+                params = (*params, subject)
+                if subject != "bot":
+                    where += (
+                        "AND peer=? AND EXISTS (SELECT 1 FROM qq_history_meta m "
+                        "WHERE m.n=qq_history.n AND m.kind IN ('ambient','message','import')) "
+                    )
+                    params = (*params, Peer(peer.bot, subject, peer.group).key)
+        personal = bool(read_only and subject and subject != "bot")
+
+        def excerpts(rows, term=""):
+            # Strip embedded quotes before regex matching, snippet offsets or
+            # pagination. A hit in another author's quote is not a match.
+            for row in rows:
+                if not personal:
+                    yield row
+                elif (text := personal_text(row[3])) and term.casefold() in text.casefold():
+                    yield (*row[:3], text)
+
         select = f"SELECT n,stamp,{label},body " + where
         if key == "clear":
             if read_only or arg != "clear confirm":
@@ -528,25 +579,35 @@ class Archive:
         if key in {"show", "around"}:
             target, _, option = rest.partition(" ")
             n = self._resolve(scope, target, reference)
-            row = self.db.execute(select + "AND n=?", (*params, n)).fetchone()
+            row = next(excerpts(self.db.execute(select + "AND n=?", (*params, n))), None)
             if not row:
                 return "没有找到记录。"
             if key == "show":
                 return self._show(
-                    select, params, row, positive(option.removeprefix("page=")) if option else 1
+                    select,
+                    params,
+                    row,
+                    positive(option.removeprefix("page=")) if option else 1,
+                    personal=personal,
                 )
             count = radius(option.removeprefix("context=")) if option else 2
-            return self.render(self._window(select, params, row, count))
-        query = Query.parse(
-            arg, fts=self.fts, scope=scope, requester=peer.user if read_only else ""
-        )
+            return self.render(list(excerpts(self._window(select, params, row, count))))
+        if query is None:
+            raise ValueError("无效的查询。")
         if key == "files":
+            if personal:
+                return "附件名不作为个人经历的依据。"
             select = f"SELECT n,stamp,{label}," + query.filename_sql + " " + where
-        rows = query.rows(self.db.execute(select + query.where, (*params, *query.args)))
+        rows = query.rows(
+            excerpts(
+                self.db.execute(select + query.where, (*params, *query.args)),
+                "" if query.match else query.term,
+            )
+        )
         if query.context:
             unique = {row[0]: row for row in rows}
             for hit in rows:
-                for row in self._window(select, params, hit, query.context):
+                for row in excerpts(self._window(select, params, hit, query.context)):
                     unique.setdefault(row[0], row)
             rows = sorted(unique.values(), key=lambda r: (r[1], r[0]), reverse=not query.ascending)
         return self.render(rows)

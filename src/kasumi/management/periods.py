@@ -8,8 +8,9 @@ from datetime import date, timedelta
 
 from kasumi.core.conversation import Peer
 from kasumi.management.archive import room
+from kasumi.management.authorship import outer_text, personal_text
 from kasumi.management.evidence import INDIRECT, PRIVATE_TIES, safe_text
-from kasumi.management.portraits import TOPICS
+from kasumi.management.portraits import TOPICS, statements
 from kasumi.management.recall_query import Plan, Query
 
 _CATEGORIES = {
@@ -50,16 +51,19 @@ class Month:
     def add(self, n: int, day: int, raw: str, highlighted: bool):
         self.count += 1
         self.days.add(day)
-        text = raw.partition("\n[引用]\n")[0].partition(" [附件 ")[0].strip()
+        text = outer_text(raw)
         if "@" in text:
             self.mentions += 1
-        if len(text) < 4 or text.startswith(("[", "/", "转发", "引用", ">")):
+        if len(text) < 4 or text.startswith(("[", "/")) or not personal_text(text):
             return
         topics = {m.lastgroup for m in _TOPIC.finditer(text)}
         for topic in topics:
             self.topics[topic].add(day)
-        if not highlighted and not (
-            6 <= len(text) <= 100 and "我" in text and _REPORT.search(text)
+        explicit = any(key.startswith("interest:") for key, _ in statements(text))
+        if (
+            not highlighted
+            and not explicit
+            and not (6 <= len(text) <= 100 and "我" in text and _REPORT.search(text))
         ):
             return
         if _EXCLUDE.search(text) or INDIRECT.search(text) or PRIVATE_TIES.search(text):
@@ -68,10 +72,12 @@ class Month:
         if highlighted and clean:
             self.highlights.append((day, n, clean))
             return
-        if len(clean) < 6:
+        if not clean or (not explicit and len(clean) < 6):
             return
         score = (6 if topics else 0) + (5 if _SHIFT.search(clean) else 0)
         score += 2 * int(clean.startswith("我")) + 2 * int(12 <= len(clean) <= 48)
+        if explicit:
+            score = max(score, 8)
         sample = (score, day, n, clean)
         key = min(topics, default="近况")
         if key not in self.examples or sample > self.examples[key]:

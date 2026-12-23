@@ -45,6 +45,61 @@ _NAMED_SOCIAL = re.compile(
     r"(?:长期)?兴趣|擅长|经常|画像|印象|讨厌|跟谁|和谁|搭档|互动|口头禅|常用语|转述|"
     r"言论|风格|语录|(?:的[\w]{1,4})(?:风格|言论|用语|语录|梗)))"
 )
+_PERSON = re.compile(
+    r"画像|人设|为人|什么样的?人|喜欢什么|爱好|偏好|兴趣|经历|近况|人物|性格|印象|"
+    r"特长|口味|职业|做什么工作|是干什么的|如何评价|怎么评价|评价一下|吐槽一下|是谁|状态(?:如何|变[化换])|"
+    r"(?i:\broast\b|everything you know about|what do you know about|personalit(?:y|ies))"
+)
+_PERSON_NAME = re.compile(
+    r"^(?:(?:请你?|帮我|给我|一下|分析|做一?个|总结|看看|画个|评价|描述|聊聊|了解|说说|关于|"
+    r"讲讲|回顾|详细|如何|怎么|你对|你觉得|你眼中的|你认识|你记得|你了解|你知道|介绍|给|为|那|"
+    r"(?:根据|结合|从)(?:历史|过往|之前|以往|群聊|聊天|记录|你对){1,4}[，,]?)\s*){0,9}+"
+    r"((?:这个人|这位群友|这个群友)|[\w·-]{1,40}?)\s*(?=(?:的|这个人|有(?:没有)?(?:什么|哪些)|是个?|最近|"
+    r"平时|以前|之前|过去|曾经|最|都|个人|人物|做个|做一个){0,4}"
+    r"(?:画像|性格|人设|什么样的?人|喜欢|爱好|偏好|喜好|兴趣|经历|近况|印象|特长|口味|职业|做什么工作|干什么的|状态|时间线|是谁))"
+)
+_DIRECT_PERSON = re.compile(
+    r"^(?:请你?|帮我|给我|再|你觉得|能不能|如何|怎么){0,4}(?:评价|吐槽|锐评|介绍|分析|描述|聊聊|说说|讲讲)"
+    r"(?:一下|下)?\s*([\w·-]{1,40}?)(?:这个人|这位群友)?[？?。.！!]*$|"
+    r"^([\w·-]{1,40}?)(?:这个人|最近|这人)(?:怎么样|如何|过得怎样|在忙什么)[？?。.！!]*$|"
+    r"^那([\w·-]{1,40}?)呢[？?。.！!]*$"
+)
+_FOLLOW_PERSON = re.compile(
+    r"^(?:那|再|然后|还有|继续|详细|具体|后来|之前|现在|以前|所以|展开|说说)*"
+    r"(?:他|她|这人|这个人|这位|此人|那位|对方)(?:呢|的|有|是|说|还|在|喜欢|平时|以前|最近|现在|怎么|做|会|当|[？?，, ]|$)|"
+    r"^(?:再说说|再往前|还有吗|展开说说|继续|详细点|具体点|后来呢|然后呢|再详细点)[？?！!。.]*$"
+)
+_UNSPECIFIED = {
+    "这人",
+    "这个人",
+    "这位",
+    "那位",
+    "本人",
+    "此人",
+    "他",
+    "她",
+    "对方",
+    "这个群友",
+    "这位群友",
+}
+_GENERAL = {
+    "谁",
+    "你",
+    "大家",
+    "群里",
+    "群友",
+    "群内",
+    "本群",
+    "全群",
+    "他们",
+    "我们",
+    "人们",
+    "最近",
+    "今天",
+    "有人",
+    "有什么",
+    "那",
+}
 _SELF = re.compile(
     r"我(?:的|是|在|曾|平时|当时|之前|以前|上次|最近|都|还|说|提|聊|昨天|前天|上周|喜欢)|(?:对|关于|说说|聊聊|觉得|眼中(?:的)?)我"
 )
@@ -88,6 +143,8 @@ class Query:
     operation: str = "recall"
     state_chars: int = 0
     profile_owners: frozenset[str] = frozenset()
+    # Internal QQ identity, never an argument accepted from the model.
+    bound: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -100,6 +157,7 @@ class Plan:
     wide: bool
     floor: int
     phrase: str = ""
+    personal: bool = False
 
 
 class UnknownAuthor(ValueError):
@@ -161,7 +219,7 @@ def _manual(text: str) -> tuple[str, str, int, int]:
     return " ".join(words), source, start, end
 
 
-def _author(db: sqlite3.Connection, q: Query, source: str, text: str) -> str | None:
+def author(db: sqlite3.Connection, q: Query, source: str, text: str) -> str | None:
     """Never use a nickname to combine different accounts or resolve a different room."""
     if source == "from=me":
         return q.peer.user
@@ -171,13 +229,22 @@ def _author(db: sqlite3.Connection, q: Query, source: str, text: str) -> str | N
         return q.mentioned[0] if len(q.mentioned) == 1 and q.peer.group else None
     scope = (q.peer.bot, room(q.peer), q.before)
     if source == "from=quoted":
+        if not q.reference:
+            return None
         rows = db.execute(
-            "SELECT DISTINCT h.sender FROM qq_history_refs r JOIN qq_history h USING(n) "
-            "JOIN qq_history_meta m USING(n) WHERE r.idx=? AND h.bot=? AND h.room=? "
-            "AND h.n<? AND m.kind IN ('message','ambient','reply') LIMIT 2",
+            "SELECT h.sender,h.peer,m.kind,m.hidden FROM qq_history_refs r JOIN qq_history h USING(n) "
+            "LEFT JOIN qq_history_meta m USING(n) WHERE r.idx=? AND h.bot=? AND h.room=? "
+            "AND h.n<? LIMIT 2",
             (digest(q.reference), *scope),
         ).fetchall()
-        return rows[0][0] if len(rows) == 1 else None
+        if len(rows) != 1:
+            return None
+        uid, key, kind, hidden = rows[0]
+        if hidden or kind not in ("message", "ambient", "reply") or not valid(uid):
+            return None
+        if kind == "reply":
+            return "bot" if uid == "bot" else None
+        return uid if key == Peer(q.peer.bot, uid, q.peer.group).key else None
     if not q.peer.group:
         return None
     # Bind a typed name only if an exact room-local alias has one author.
@@ -201,6 +268,7 @@ def _author(db: sqlite3.Connection, q: Query, source: str, text: str) -> str | N
         for uid, label in db.execute(
             "SELECT DISTINCT h.sender,h.label FROM qq_history h JOIN qq_history_meta m USING(n) "
             f"WHERE h.bot=? AND h.room=? AND h.n<? AND m.kind IN {kinds} "
+            "AND m.hidden=0 AND h.peer=h.bot||':'||substr(h.room,3)||':'||h.sender "
             "AND h.label<>h.sender AND h.label<>'' AND " + clause,
             (*scope, explicit or text),
         ):
@@ -215,55 +283,122 @@ def _author(db: sqlite3.Connection, q: Query, source: str, text: str) -> str | N
     return next(iter(authors), "")
 
 
+def following(text: str) -> bool:
+    """Only explicit short continuations may reuse a committed member ID."""
+    return len(text) <= 48 and bool(_FOLLOW_PERSON.search(text.strip()))
+
+
+def targeting(q: Query) -> bool:
+    """Conservative fallback if the archive is disabled or temporarily unavailable."""
+    if not q.peer.group:
+        return False
+    if q.bound is not None or q.mentioned or MENTION.search(q.text):
+        return True
+    return bool(
+        _PERSON.search(q.text) or _NAMED_SOCIAL.search(q.text) or _PERSON_NAME.search(q.text)
+    )
+
+
+def _reference(q: Query, text: str) -> tuple[str, bool]:
+    """Select the current question's target before considering older conversational cues."""
+    if q.mentioned:
+        return "from=mentioned", True
+    if q.peer.group and MENTION.search(text):
+        return "alias", True
+    if q.peer.group:
+        if re.match(r"^(?:本群|群[里内]|群友|大家)(?:有)?谁", text):
+            return "", False
+        if re.fullmatch(r"(?:那|换成|再说说|再聊聊)?我(?:自己)?呢[？?。!！]*", text):
+            return "from=me", True
+        if re.match(
+            r"^(?:那)?(?:他|她|这人|这位|这个人|此人|对方)(?:呢|最近|喜欢|以前|之前|做过|怎么样)",
+            text,
+        ):
+            if q.reference:
+                return "from=quoted", True
+            raise UnknownAuthor
+        if re.search(r"^我(?:平时|之前|以前)?(?:跟谁|和谁|与谁)", text):
+            return "from=me", False
+        name = _PERSON_NAME.search(text) or _NAMED_CHANGE.search(text) or _NAMED_SOCIAL.search(text)
+        if name or (name := _DIRECT_PERSON.search(text)):
+            label = name[name.lastindex]
+            if label in _UNSPECIFIED:
+                if q.reference:
+                    return "from=quoted", True
+                raise UnknownAuthor
+            if label in _GENERAL:
+                return "", False
+            if label in ("我", "我自己", "自己"):
+                return "from=me", True
+            return "name=" + label, bool(
+                _PERSON.search(text) or name.re in (_NAMED_SOCIAL, _PERSON_NAME)
+            )
+        if wants_periods(q) and not q.reference and not _SELF.search(text):
+            words = re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,31}", text)
+            if len(words) == 1:
+                return "name=" + words[0], bool(_PERSON.search(text))
+    if _SELF.search(text):
+        return "from=me", bool(q.peer.group and _PERSON.search(text))
+    if q.reference:
+        return "from=quoted", bool(q.peer.group and _PERSON.search(text))
+    if q.peer.group and (name := _NAMED.search(text)):
+        return "name=" + name[1], bool(_PERSON.search(text))
+    return "", False
+
+
 def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
     text = q.text
-    source = ""
+    required = False
     start, end = 0, 2**62
     if q.manual:
         text, source, start, end = _manual(text)
+    elif q.bound is not None:
+        source = ""
     else:
-        if len(text) <= 24 and _FOLLOW.search(text) and q.previous:
-            text += " " + q.previous.partition("[引用的聊天内容]")[0][:160]
-        if q.mentioned:
-            source = "from=mentioned"
-        elif q.peer.group and MENTION.search(text):
-            source = "alias"
-        elif q.peer.group and wants_periods(q) and (name := _NAMED_CHANGE.search(text)):
-            source = "from=me" if name[1] == "我" else "name=" + name[1]
-        elif (
-            q.peer.group
-            and wants_periods(q)
-            and len(words := re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,31}", text)) == 1
-            and not q.reference
-            and not _SELF.search(text)
-        ):
-            source = "name=" + words[0]
-        elif _SELF.search(text):
-            source = "from=me"
-        elif q.reference:
-            source = "from=quoted"
-        elif q.peer.group and (name := _NAMED_SOCIAL.search(text) or _NAMED.search(text)):
-            source = "name=" + name[1]
-        if _PERIOD.search(text):
-            anchor = db.execute(
-                "SELECT stamp FROM qq_history WHERE bot=? AND room=? AND n=?",
-                (q.peer.bot, room(q.peer), q.before),
-            ).fetchone()
-            text, start, end = _period(text, anchor[0] if anchor else int(time.time()))
+        source, required = _reference(q, text)
+        # The preceding question can give a topic cue. Neither a pasted quote
+        # nor an old @ mention can select the subject of the present question.
+        if not source and len(text) <= 24 and _FOLLOW.search(text) and q.previous:
+            prior = q.previous.partition("[引用的聊天内容]")[0][:160]
+            if not (q.peer.group and (MENTION.search(prior) or _PERSON.search(prior))):
+                text += " " + prior
+    if not q.manual and _PERIOD.search(text):
+        anchor = db.execute(
+            "SELECT stamp FROM qq_history WHERE bot=? AND room=? AND n=?",
+            (q.peer.bot, room(q.peer), q.before),
+        ).fetchone()
+        text, start, end = _period(text, anchor[0] if anchor else int(time.time()))
     sender = ""
     if source:
-        sender = _author(db, q, "" if source == "alias" else source, text)
+        sender = author(db, q, "" if source == "alias" else source, text)
         if sender == "" and source.startswith("name=") and not q.manual and wants_periods(q):
             words = re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,31}", text)
             if len(words) == 1 and source != "name=" + words[0]:
                 source = "name=" + words[0]
-                sender = _author(db, q, source, text)
-        if sender == "" and source.startswith("name=") and not q.manual:
+                sender = author(db, q, source, text)
+        if sender == "" and source.startswith("name=") and not q.manual and not required:
             source = ""
-        elif not valid(sender) or sender in q.ignored:
-            if source == "from=quoted" and not q.manual:
+        elif not valid(sender) or sender in q.ignored or (required and sender == "bot"):
+            if source == "from=quoted" and not q.manual and not required:
                 return None
             raise UnknownAuthor
+    if q.bound is not None:
+        if (
+            not valid(q.bound)
+            or q.bound in q.ignored
+            or q.bound == "bot"
+            or not q.peer.group
+            or (sender and sender != q.bound)
+        ):
+            raise UnknownAuthor
+        sender = q.bound
+        source = source or ("from=me" if sender == q.peer.user else "bound")
+    personal = bool(
+        q.peer.group
+        and sender
+        and sender != "bot"
+        and (q.manual or q.bound is not None or required or source.startswith("name="))
+    )
     keys = terms(text, literal=q.manual)
     historical = bool(start or _HISTORY.search(text) or (sender and wants_periods(q)))
     wide = q.manual or bool(sender) or historical
@@ -273,6 +408,7 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
         q.manual
         or historical
         or q.mentioned
+        or personal
         or source == "alias"
         or (source == "from=me" and len(text) > 5)
     ):
@@ -284,6 +420,7 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
         and sender not in ("", "bot")
         and (
             historical
+            or personal
             or source in {"alias", "from=mentioned"}
             or (
                 source == "from=me" and re.search("对我|关于我|觉得我|说说我|聊聊我|眼中的我", text)
@@ -292,4 +429,4 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
         )
     )
     floor = 0 if broad or not keys else 3 if not wide and len(keys) > 1 else 1
-    return Plan(keys, source, sender, start, end, wide, floor, text)
+    return Plan(keys, source, sender, start, end, wide, floor, text, personal)

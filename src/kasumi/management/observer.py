@@ -44,7 +44,9 @@ linked 是旧版本被引用的原文 id，reply 是已核对的回复对象。s
   结合说话人、reply 与时间分辨并行话题。提议不等于确认，一个人缺席不等于取消整件事。保留分歧和条件。
 
 sources 为支撑本条的原文整数 id，至多 8 个，必须至少含一条 messages。个人条目的 subject 填本人在 sources 中的
-一条原文 id。phrase、interaction 和共同事项填 0。topic 使用具体稳定的短标题。detail 简明自足，日期以发言时间换算。
+一条原文 id，所有依据都要来自同一 speaker 的直接发言。引用者、被提及者、转述者的身份不能互换。
+个人经历、待办和偏好无法归属时跳过，不要放进共同事项。phrase、interaction 和真正的共同事项填 0。
+topic 使用具体稳定的短标题。detail 简明自足，日期以发言时间换算。
 更正同一人的同一偏好或推进同一件事，revises 填对应 current.id，沿用主体，最新明确改口优先。
 current 为空时 revises 必须填 0，不能用原文 id 当版本号。新旧原话有冲突时一并列入 sources。
 不同事件或并存事实填 0，重复的旧结论不再输出。until 仅有明确有效期时填最后有效日 YYYY-MM-DD，否则空串。

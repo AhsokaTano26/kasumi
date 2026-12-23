@@ -49,10 +49,17 @@ class Query:
     page: int = 1
     term: str = ""
     match: regex.Pattern | None = None
+    source: str = ""
 
     @classmethod
     def parse(
-        cls, arg: str, *, fts: bool, scope: tuple[str, str, int], requester: str = ""
+        cls,
+        arg: str,
+        *,
+        fts: bool,
+        scope: tuple[str, str, int],
+        requester: str = "",
+        resolve_author: bool = False,
     ) -> "Query":
         op, _, rest = arg.partition(" ")
         result = cls("", [])
@@ -63,6 +70,16 @@ class Query:
         words = []
         for word in arg.split():
             name, sep, value = word.partition("=")
+            if resolve_author and sep and name in {"from", "name"}:
+                if (
+                    result.source
+                    or not value
+                    or len(value) > 40
+                    or (name == "from" and value not in {"me", "bot"})
+                ):
+                    raise ValueError("请指定唯一完整昵称、from=me 或 from=bot。")
+                result.source = word
+                continue
             if sep and name == "from":
                 if requester:
                     if value not in {"me", "bot"}:

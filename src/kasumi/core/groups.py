@@ -158,7 +158,8 @@ class GroupContext:
             if msg.peer.group:
                 if room is None:
                     break
-                entry = next((line for line in reversed(room) if line.index == node.index), None)
+                matches = [line for line in room if line.index == node.index]
+                entry = matches[0] if len(matches) == 1 else None
             else:
                 entry = self.direct.get((msg.peer, node.index))
             if not entry or entry.at <= cutoff:
@@ -242,9 +243,10 @@ class GroupContext:
         visited = set()
         while ref and len(quoted) < 3 and ref not in visited:
             visited.add(ref)
-            parent = next((entry for entry in reversed(before) if entry.index == ref), None)
-            if parent is None:
+            matches = [entry for entry in before if entry.index == ref]
+            if len(matches) != 1:
                 break
+            parent = matches[0]
             body = parent.body if quoted or msg.quote else self._quoted_text(msg, parent)
             quoted.append(f"[引用 {len(quoted) + 1}] {parent.label} · {body}")
             ref = parent.ref

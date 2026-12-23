@@ -12,6 +12,7 @@ from kasumi.config import Access, HistoryOptions
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
+from kasumi.management.authorship import indirect, outer_text
 
 # Topic counts describe conversation, not a person's identity or opinions.
 TOPICS = {
@@ -48,7 +49,7 @@ REJECT = re.compile(
 
 def statements(text: str):
     """Conservative first-person clauses only. Never read quotes, model output or filenames."""
-    if any(
+    if indirect(text) or any(
         mark in text for mark in ("`", "\n>", "://", "转发", "引用", "举例", "原话", "他说", "她说")
     ):
         return
@@ -91,8 +92,8 @@ class Portrait:
         if stamp >= self.last and (name := msg.sender or msg.username):
             self.display = plain(name, 40)
         self.first, self.last = min(self.first, stamp), max(self.last, stamp)
-        text = unicodedata.normalize("NFKC", msg.text[:1000])
-        if parse(text) or msg.record_only == "unsupported":
+        text = unicodedata.normalize("NFKC", outer_text(msg.text[:1000]))
+        if parse(text) or indirect(text) or msg.record_only == "unsupported":
             return
         for topic, words in TOPICS.items():
             if re.search(words, text, re.I):
@@ -251,6 +252,42 @@ class Portraits:
                 for source, body in sources:
                     yield source, Portrait(**json.loads(body))
 
+    def _verify(self, peer: Peer, person: Portrait) -> None:
+        """Recheck stored statements against their own visible source, including old imports."""
+        if (
+            not person.facts
+            or not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='qq_history_meta'"
+            ).fetchone()
+        ):
+            # Standalone legacy profile stores have no message archive.
+            return
+        ids = {n for _, n, _ in person.facts.values()}
+        rows = self.db.execute(
+            "SELECT h.n,h.stamp,substr(h.body,1,1000) FROM qq_history h JOIN qq_history_meta m USING(n) "
+            "WHERE h.bot=? AND h.room=? AND h.peer=? AND h.sender=? AND m.hidden=0 "
+            "AND m.kind IN ('ambient','message','import') AND h.n IN ("
+            + ",".join("?" for _ in ids)
+            + ")",
+            (
+                peer.bot,
+                "g:" + peer.group if peer.group else "u:" + peer.user,
+                peer.key,
+                peer.user,
+                *ids,
+            ),
+        )
+        valid = {
+            (n, stamp, key, label)
+            for n, stamp, body in rows
+            for key, label in statements(unicodedata.normalize("NFKC", outer_text(body)))
+        }
+        person.facts = {
+            key: fact
+            for key, fact in person.facts.items()
+            if (fact[1], fact[0], key, fact[2]) in valid
+        }
+
     def speaker(self, peer: Peer) -> SpeakerHints:
         if not self.enabled(peer):
             return SpeakerHints()
@@ -258,6 +295,7 @@ class Portraits:
         linked_owner = False
         familiar = False
         for source, person in self._sources(peer):
+            self._verify(source, person)
             combined.include_hints(person)
             if source != peer and person.messages:
                 familiar = True
@@ -308,6 +346,7 @@ class Portraits:
         first = time.strftime("%Y-%m-%d", time.localtime(person.first))
         last = time.strftime("%Y-%m-%d", time.localtime(person.last))
         label = "本群画像" if peer.group else "私聊画像"
+        self._verify(peer, person)
         summary = person.summary(sources=True) or "还没有明确的偏好或常聊话题。"
         if reported:
             summary += "\n" + reported

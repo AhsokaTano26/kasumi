@@ -7,7 +7,7 @@ import sqlite3
 import time
 import unicodedata
 from array import array
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -19,8 +19,18 @@ from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
 from kasumi.management import observations, periods
 from kasumi.management.archive import Archive, room
+from kasumi.management.authorship import personal_text
 from kasumi.management.history_query import positive
-from kasumi.management.recall_query import MENTION, Query, UnknownAuthor, plan, wants_periods
+from kasumi.management.recall_query import (
+    MENTION,
+    Plan,
+    Query,
+    UnknownAuthor,
+    following,
+    plan,
+    targeting,
+    wants_periods,
+)
 from kasumi.management.records import valid
 
 log = logging.getLogger(__name__)
@@ -56,6 +66,9 @@ class Result:
     count: int = 0
     days: int = 0
     span: int = 0
+    # None = ordinary conversation, "" = unresolved person, otherwise the
+    # verified author. This never goes in prompt text or tool arguments.
+    subject: str | None = None
 
 
 def _spread[T](items: Sequence[T], count: int) -> list[T]:
@@ -100,7 +113,7 @@ def _select(
         title += " · 当前发言者"
     elif source == "from=quoted":
         title += " · 引用原作者"
-    elif source == "from=mentioned" or source == "alias" or source.startswith("name="):
+    elif source in ("from=mentioned", "alias", "bound") or source.startswith("name="):
         title += " · 所指群友的发言，名片可能有变化"
     remaining = budget - len(title) - 54
 
@@ -218,13 +231,20 @@ def _hit(
 ) -> Hit | None:
     n, stamp, user, label, raw, kind, peer = row
     reply = kind in {"reply", "import_bot"}
+    if q.bound is not None and (reply or user != q.bound or not personal_text(raw)):
+        return None
     if reply:
         if peer.rpartition(":")[2] in q.ignored:
             return None
     elif user in q.ignored or not valid(user) or peer != Peer(q.peer.bot, user, q.peer.group).key:
         return None
     body = _passage(db, n, raw, keys)
-    if not body or body in q.seen or (not q.manual and body == q.text):
+    if (
+        not body
+        or (q.bound and not personal_text(body))
+        or body in q.seen
+        or (not q.manual and body == q.text)
+    ):
         return None
     normalized = unicodedata.normalize("NFKC", body).casefold()
     matches = [(normalized.find(k), k) for k in keys if k in normalized]
@@ -343,15 +363,7 @@ def _thread(
     return list(items.values())
 
 
-def _read(db: sqlite3.Connection, q: Query) -> Result:
-    try:
-        request = plan(db, q)
-    except UnknownAuthor:
-        return Result(
-            "[当前聊天无法唯一确定发言者，请只 @ 一位群友或引用原消息。]"
-            if q.peer.group
-            else "[没有找到对应的私聊记录。]"
-        )
+def _read(db: sqlite3.Connection, q: Query, request: Plan | None) -> Result:
     if not request:
         return Result()
     if wants_periods(q) and request.sender and (not q.manual or not request.phrase):
@@ -447,6 +459,7 @@ def read(path: Path, q: Query) -> Result:
         sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
     ) as db:
         db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
         # A whole-room literal count and multi-term search both scan visible text.
         # Bound the extra allowance to large archives and explicit time series.
         large = db.execute(
@@ -458,34 +471,65 @@ def read(path: Path, q: Query) -> Result:
         )
         until = time.monotonic() + seconds
         db.set_progress_handler(lambda: time.monotonic() >= until, 2000)
-        if not q.state_chars:
-            return _read(db, q)
+        # Resolve once, then use the same identity and SQLite snapshot for
+        # working state, timeline, source excerpts and the caller's tool scope.
+        try:
+            request = plan(db, q)
+        except UnknownAuthor:
+            if not q.peer.group:
+                return Result("[没有找到对应的私聊记录。]")
+            pair = observations.render(db, q) if not q.manual and len(q.mentioned) == 2 else ""
+            return Result(
+                pair or "[当前聊天无法唯一确定发言者，请只 @ 一位群友或引用原消息。]", subject=""
+            )
+        subject = request.sender if request and request.personal else None
+        if subject:
+            # The unverified conversation window will be omitted, so don't
+            # deduplicate against it or the original evidence can disappear.
+            q = replace(q, bound=subject, seen="")
         state = observations.render(
-            db, replace(q, state_chars=min(q.state_chars, 320)) if wants_periods(q) else q
+            db,
+            replace(q, state_chars=min(q.state_chars, 320)) if wants_periods(q) else q,
+            focus=request,
         )
-        if not state:
-            return _read(db, q)
-        rest = q.budget - len(state) - 1
-        evidence = _read(db, replace(q, budget=rest)) if rest >= 160 else Result()
-        return replace(evidence, text="\n".join(filter(None, [state, evidence.text])))
+        rest = q.budget - len(state) - bool(state)
+        evidence = _read(db, replace(q, budget=rest), request) if rest >= 160 else Result()
+        return replace(
+            evidence, text="\n".join(filter(None, [state, evidence.text])), subject=subject
+        )
 
 
 class Recall:
     def __init__(self, cfg: Settings, archive: Archive):
         self.cfg, self.archive = cfg, archive
         self.path = Path(archive.db.execute("PRAGMA database_list").fetchone()[2])
+        self._subjects: OrderedDict[tuple[str, str], tuple[str, int]] = OrderedDict()
+
+    def commit(self, peer: Peer, sid: str, subject: str | None):
+        """Follow pronouns only within one speaker's last committed branch turn."""
+        key = (peer.key, sid)
+        self._subjects.pop(key, None)
+        if subject and self.enabled(peer):
+            self._subjects[key] = subject, self.archive.revision
+            if len(self._subjects) > 2048:
+                self._subjects.popitem(last=False)
 
     def enabled(self, peer: Peer) -> bool:
         return self.archive.history.record_all and self.archive.tool_enabled(peer)
 
     async def search(self, query: Query, log_id: str) -> str:
+        result = await self._result(query, log_id)
+        return result.text or ("没有找到记录。" if query.manual else "")
+
+    async def _result(self, query: Query, log_id: str) -> Result:
+        unavailable = Result(subject="" if targeting(query) else None)
         if not self.enabled(query.peer) or not query.before:
             if query.manual:
                 raise ValueError
-            return ""
+            return unavailable
         scoped = query.operation == "timeline" or query.state_chars > 0
         if scoped and not observations.permitted(self.cfg, query.peer):
-            return "当前聊天未开启近况整理。"
+            return replace(unavailable, text="当前聊天未开启近况整理。")
 
         def profile_owners():
             if scoped and query.peer.group and self.cfg.history.profiles:
@@ -499,7 +543,7 @@ class Recall:
             result = await asyncio.to_thread(read, self.path, query)
         except sqlite3.Error as exc:
             log.warning("历史召回 %s 数据库读取失败 类型=%s", log_id, type(exc).__name__)
-            return "本次历史检索未完成。" if query.manual else ""
+            return replace(unavailable, text="本次历史检索未完成。" if query.manual else "")
         if (
             not self.enabled(query.peer)
             or (scoped and not observations.permitted(self.cfg, query.peer))
@@ -508,7 +552,7 @@ class Recall:
             or frozenset(self.cfg.access.ignored_users) != query.ignored
             or (not query.manual and not self.cfg.memory.enabled)
         ):
-            return ""
+            return unavailable
         if result.text or query.manual:
             log.info(
                 "历史召回 %s %s %s 片段=%d 活跃日=%d 跨度=%d天 字符=%d 耗时=%dms",
@@ -521,29 +565,35 @@ class Recall:
                 len(result.text),
                 (time.monotonic() - start) * 1000,
             )
-        return result.text or ("没有找到记录。" if query.manual else "")
+        return result
 
-    async def context(self, msg: Message, history: list, background: str) -> str:
+    async def context(self, msg: Message, history: list, background: str, sid: str) -> Result:
         opts = self.cfg.memory
         peer = msg.peer
         if (
-            not opts.enabled
-            or opts.recall_chars < 160
-            or not msg.history_before
-            or not self.enabled(peer)
-            or msg.archive_number
+            msg.archive_number
             or msg.bare_mention
             or msg.record_only
             or not msg.text.strip()
             or msg.body_kind == "other"
         ):
-            return ""
+            return Result()
         # Cross-turn hints come from this same session. Never use quoted text,
         # media or model output to choose an author or construct a search.
         seen = "\n".join(
             [background[-12000:], *(part[:1000] for pair in history[-16:] for part in pair)]
         )
         text = msg.text.strip()[:400]
+        bound = None
+        if (
+            peer.group
+            and history
+            and following(text)
+            and not (msg.mentioned_users or MENTION.search(text) or msg.ref)
+        ):
+            prior = self._subjects.get((peer.key, sid))
+            if prior:
+                bound = prior[0] if prior[1] == self.archive.revision else ""
         query = Query(
             peer,
             msg.history_before,
@@ -557,5 +607,8 @@ class Recall:
             state_chars=min(opts.state_chars, opts.recall_chars // 2)
             if observations.permitted(self.cfg, peer)
             else 0,
+            bound=bound,
         )
-        return await self.search(query, msg.log_id)
+        if not opts.enabled or opts.recall_chars < 160:
+            return Result(subject="" if targeting(query) else None)
+        return await self._result(query, msg.log_id)

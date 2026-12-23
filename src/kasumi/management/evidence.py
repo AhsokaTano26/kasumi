@@ -7,9 +7,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
-from kasumi.config import Settings
+from kasumi.config import Access, Settings
 from kasumi.core.commands import material_subject, parse
 from kasumi.core.conversation import Peer
+from kasumi.management.authorship import outer_text, personal_text
 from kasumi.management.recall_query import MENTION
 from kasumi.management.records import valid
 
@@ -35,7 +36,7 @@ COMMON = frozenset(
 
 
 def safe_text(body: str, *, limit: int = 360) -> str:
-    text = body.partition("\n[引用]\n")[0].partition(" [附件 ")[0].strip()
+    text = outer_text(body)
     if (
         not text
         or text.startswith(("[附件", "[仅 @", "[空消息]", "[引用消息]", "[未解析", "/"))
@@ -60,6 +61,8 @@ class Source:
     stamp: int
     text: str
     reply: int
+    # Preserve the verdict before masking mentions and collapsing line breaks.
+    reported: bool = False
 
     @property
     def day(self) -> date:
@@ -85,15 +88,44 @@ def read(
     db: sqlite3.Connection, cfg: Settings, target: str, clause: str, params: tuple
 ) -> Iterator[Source]:
     """Only callers supply SQL clauses. Preserve row numbers even for skipped input."""
+    return _sources(db, cfg.qq.app_id, target, clause, params, cfg.access)
+
+
+def _sources(
+    db: sqlite3.Connection,
+    bot: str,
+    target: str,
+    clause: str,
+    params: tuple,
+    access: Access | None = None,
+) -> Iterator[Source]:
     group = target[2:] if target.startswith("g:") else None
-    bot = cfg.qq.app_id
     for n, uid, stamp, body, key, parent in db.execute(_SELECT + clause, (bot, target, *params)):
         text = ""
         if valid(uid) and (group or uid == target[2:]):
             peer = Peer(bot, uid, group)
-            if key == peer.key and peer.allowed(cfg.access):
+            if key == peer.key and (access is None or peer.allowed(access)):
                 text = safe_text(body)
-        yield Source(n, uid, stamp, text, parent or 0)
+        yield Source(n, uid, stamp, text, parent or 0, not personal_text(body))
+
+
+def visible_sources(
+    db: sqlite3.Connection,
+    bot: str,
+    target: str,
+    ids: set[int],
+    before: int,
+    ignored: frozenset[str],
+) -> dict[int, Source]:
+    """Re-read a bounded batch of evidence in the already authorized request snapshot."""
+    if not ids:
+        return {}
+    clause = "h.n<? AND h.n IN (" + ",".join("?" for _ in ids) + ")"
+    return {
+        s.n: s
+        for s in _sources(db, bot, target, clause, (before, *ids))
+        if s.text and s.user not in ignored
+    }
 
 
 def by_id(db: sqlite3.Connection, cfg: Settings, target: str, ids: set[int]) -> dict[int, Source]:
@@ -112,6 +144,10 @@ def participants(
 ) -> tuple[str, str]:
     """Bind both sides locally, never trusting anonymous model labels as identifiers."""
     author = refs[subject].user if subject else ""
+    if author and any(
+        s.user != author or s.reported or not personal_text(s.text) for s in refs.values()
+    ):
+        raise ValueError("个人经历和偏好只接受该成员本人的直接发言")
     if state not in SOCIAL:
         return author, ""
     if ALIAS.search(topic + " " + detail) or re.search(r"#\d+|(?:^|\s)@", topic + " " + detail):

@@ -14,8 +14,8 @@ from kasumi.config import Settings
 from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
-from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants
-from kasumi.management.recall_query import Plan, Query, UnknownAuthor, plan
+from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants, visible_sources
+from kasumi.management.recall_query import Plan, Query
 
 type State = Literal[
     "event",
@@ -84,7 +84,7 @@ class Version:
     stamp: int
     until: str
     label: str
-    support: str
+    sources: tuple[int, ...]
     replaced: bool
     other: str
     other_label: str
@@ -105,13 +105,16 @@ class Version:
             who = who + " 与 " + other if who != other else "两位同名群友"
         if who:
             who += " · "
+        elif peer.group:
+            who = "群内事项，未归个人 · "
         flag = STATE[self.state]
         if self.replaced:
             flag += "，已取代"
         if self.until:
             flag += "，已过期" if self.until < today else "，有效至" + self.until
         when = time.strftime("%Y-%m-%d", time.localtime(self.stamp))
-        return f"{when} {who}{self.topic}〔{flag}〕{self.detail}（据 {self.support}）"
+        support = " ".join(f"#{n}" for n in self.sources)
+        return f"{when} {who}{self.topic}〔{flag}〕{self.detail}（据 {support}）"
 
 
 def permitted(cfg: Settings, peer: Peer) -> bool:
@@ -292,6 +295,7 @@ def versions(
     links: tuple[int, ...] = (),
     prefer: tuple[str, ...] = (),
     interactions_only: bool = False,
+    personal: bool = False,
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
@@ -335,7 +339,8 @@ def versions(
         order += "(v.series IN (" + ",".join("?" for _ in links) + ")) DESC,"
     if actors:
         mark = ",".join("?" for _ in actors)
-        filters.append(f"(v.author='' OR v.author IN ({mark}) OR t.partner IN ({mark}))")
+        shared = "" if personal else "v.author='' OR "
+        filters.append(f"({shared}v.author IN ({mark}) OR t.partner IN ({mark}))")
         args.extend(sorted(actors) * 2)
     args.extend(links)
     if prefer:
@@ -356,7 +361,7 @@ def versions(
         """SELECT v.id,v.series,v.topic,coalesce(t.kind,v.state),v.detail,v.author,v.stamp,v.until_day,
         (SELECT h.label FROM memory_support s JOIN qq_history h ON s.n=h.n
          WHERE s.note=v.id AND h.sender=v.author ORDER BY h.n DESC LIMIT 1),
-        (SELECT group_concat('#'||s.n,' ') FROM memory_support s WHERE s.note=v.id),"""
+        (SELECT group_concat(s.n) FROM memory_support s WHERE s.note=v.id),"""
         + changes
         + """,coalesce(t.partner,''), (SELECT h.label FROM memory_support s JOIN qq_history h
                ON s.n=h.n WHERE s.note=v.id AND h.sender=t.partner ORDER BY h.n DESC LIMIT 1)
@@ -367,7 +372,26 @@ def versions(
         + "v.through_n DESC,v.id DESC LIMIT ?",
         (before, *args, limit),
     )
-    return [Version(*row) for row in rows]
+    # Revalidate even pre-upgrade notes. A summary's author column alone cannot
+    # establish ownership, and an interaction must still have two real parties.
+    notes = [
+        Version(*row[:9], tuple(map(int, row[9].split(","))), *row[10:]) for row in rows if row[9]
+    ]
+    ids = {n for v in notes for n in v.sources}
+    original = visible_sources(db, peer.bot, room(peer), ids, before, ignored)
+    accepted = []
+    for v in notes:
+        if not original.keys() >= set(v.sources):
+            continue
+        sources = {n: original[n] for n in v.sources}
+        subject = v.sources[0] if v.author and v.state != "interaction" else 0
+        try:
+            parties = participants(v.state, v.topic, v.detail, subject, sources, bool(peer.group))
+        except ValueError:
+            continue
+        if parties == (v.author, v.other):
+            accepted.append(v)
+    return accepted
 
 
 def focus_kinds(text: str) -> tuple[str, ...]:
@@ -381,7 +405,9 @@ def focus_kinds(text: str) -> tuple[str, ...]:
     return tuple(kinds)
 
 
-def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> str:
+def render(
+    db: sqlite3.Connection, q: Query, *, request: Plan | None = None, focus: Plan | None = None
+) -> str:
     """Carry a short working state without requiring a search word."""
     size = q.budget if request else q.state_chars
     if not size:
@@ -394,9 +420,7 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
     pair = set()
     group_pairs = False
     if not request:
-        try:
-            focus = plan(db, q)
-        except UnknownAuthor:
+        if len(q.mentioned) > 1:
             if (
                 "interaction" not in prefer
                 or len(set(q.mentioned)) != 2
@@ -404,7 +428,6 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
             ):
                 return ""
             pair = set(q.mentioned)
-            focus = None
         keys = focus.keys if focus else ()
         if (
             "interaction" in prefer
@@ -435,6 +458,7 @@ def render(db: sqlite3.Connection, q: Query, *, request: Plan | None = None) -> 
         actors=actors,
         prefer=prefer,
         interactions_only=group_pairs or bool(pair),
+        personal=bool(focus and focus.personal),
     ):
         if request:
             choices.append((v.id, v))

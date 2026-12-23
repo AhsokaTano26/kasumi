@@ -1062,6 +1062,8 @@ class Engine:
                 notify=notify,
                 summary_chars=self.config.memory.summary_chars if self.config.memory.enabled else 0,
             )
+            if self.admin and job.peer.group:
+                self.admin.recall.commit(job.peer, job.sid, reply.subject)
         return "已保存" if not deliver else ("已完成" if parts else "未回复")
 
     async def _inputs(
@@ -1225,7 +1227,8 @@ class Engine:
                     text=text,
                     images=images,
                     pdf=pdf,
-                    context=(*excerpts, *notes, group),
+                    excerpts=tuple(excerpts),
+                    context=(*notes, group),
                     style=self._style(peer),
                     progress=job.advance,
                     file_check=reading.verify if reading else None,
