@@ -17,7 +17,7 @@ from kasumi.config import Settings
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
-from kasumi.management import community, digests, observations, periods
+from kasumi.management import community, digests, observations, periods, semantic
 from kasumi.management.archive import Archive, room
 from kasumi.management.authorship import personal_text
 from kasumi.management.history_query import positive
@@ -48,6 +48,7 @@ class Hit:
     quality: int
     parent: int = 0
     nearby: bool = False
+    related: int = 0
 
     @property
     def rank(self):
@@ -57,6 +58,10 @@ class Hit:
         relation = f" 回复 #{self.parent}" if self.parent else ""
         if self.nearby:
             relation = " 同时段，关联未确认"
+        if self.related < 0:
+            relation = " 旧说法，已有后续更正"
+        elif self.related:
+            relation = " 近义线索，按原话核对"
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.stamp))
         return f"#{self.n} {stamp} {self.label}{relation} · {self.text}"
 
@@ -99,14 +104,17 @@ def _select(
     group: bool,
     source: str,
     replies: list[Hit],
+    related: Sequence[Hit] = (),
 ) -> Result:
     """Reserve the strongest match, then alternate dates before taking more from one day."""
-    if not days:
+    if not days and not related:
         return Result()
     dates = _spread(sorted(days), min(8, limit))
-    per_day = (limit + len(dates) - 1) // len(dates)
+    per_day = (limit + len(dates) - 1) // len(dates) if dates else 0
     ranked = {date: _rank_day(days[date], per_day) for date in dates}
-    best = max((hit for rows in days.values() for hit in rows), key=lambda hit: hit.rank)
+    best = max(
+        (hit for rows in days.values() for hit in rows), key=lambda hit: hit.rank, default=None
+    )
     selected = []
     seen = set()
     title = "[本群历史片段" if group else "[当前私聊历史片段"
@@ -127,10 +135,20 @@ def _select(
             remaining -= cost
             seen.add(key)
 
-    add(best)
+    if best and best.matches:
+        add(best)
     if selected:
         for child in replies:
             add(child)
+    # Literal hits and verified replies come first. Reserve at most two slots
+    # before unrelated samples from a broad per-person query.
+    before = len(selected)
+    for hit in sorted(related, key=lambda h: (h.related, h.stamp, h.quality, h.n), reverse=True):
+        if len(selected) >= before + 2:
+            break
+        add(hit)
+    if best and not best.matches:
+        add(best)
     for i in range(per_day):
         for date in dates:
             if len(ranked[date]) > i:
@@ -409,14 +427,36 @@ def _read(db: sqlite3.Connection, q: Query, request: Plan | None) -> Result:
         text = "\n".join(h.render() for h in sorted(hits, key=lambda h: h.n))
         return Result(("[当前聊天引用链，按原文核实]\n" + text)[: q.budget], len(hits))
     marks = periods.highlight_ids(db, q, request)
-    ids = sorted(set(_candidates(db, scope, args, keys, floor)) | marks)
+    hints = semantic.candidates(db, q, request)
+    if q.semantic and keys and sender and (hints.ranks or semantic.focus(request)):
+        # A specific question like “他之前提过驾照吗” is not a request to
+        # fill the remaining slots with unrelated messages by that person.
+        floor = max(floor, 1)
+    ids = sorted(set(_candidates(db, scope, args, keys, floor)) | marks | hints.ranks.keys())
     if not ids:
         return Result()
     placeholders = ",".join("?" for _ in ids)
     rows = db.execute(select + where + f"AND h.n IN ({placeholders})", (*args, *ids))
     days = defaultdict(list)
+    related = []
     for row in rows:
-        if not (hit := _hit(db, q, row, keys, floor)):
+        hit = _hit(db, q, row, keys, floor)
+        if hit and hit.n in hints.superseded:
+            related.append(replace(hit, related=-1))
+            continue
+        if (
+            (not hit or not hit.matches)
+            and row[0] in hints.ranks
+            and row[5] in {"message", "ambient", "import"}
+        ):
+            if semantic.eligible(row[4]) and (match := _hit(db, q, row, (), 0)):
+                related.append(
+                    replace(
+                        match, text=plain(personal_text(row[4]), 160), related=hints.ranks[match.n]
+                    )
+                )
+                continue
+        if not hit:
             continue
         bucket = days[time.strftime("%Y-%m-%d", time.localtime(hit.stamp))]
         if any(h.text == hit.text for h in bucket):
@@ -452,6 +492,7 @@ def _read(db: sqlite3.Connection, q: Query, request: Plan | None) -> Result:
         group=bool(q.peer.group),
         source=request.source,
         replies=replies,
+        related=related,
     )
 
 
@@ -567,8 +608,19 @@ class Recall:
                 return frozenset(self.cfg.access.owners).difference(self.cfg.access.ignored_users)
             return frozenset()
 
+        def semantic_allowed():
+            return (
+                query.operation == "recall"
+                and self.cfg.history.profiles
+                and self.cfg.history.semantic_search
+                and observations.permitted(self.cfg, query.peer)
+            )
+
         query = replace(
-            query, profile_owners=profile_owners(), community=scoped and self.cfg.history.profiles
+            query,
+            profile_owners=profile_owners(),
+            community=scoped and self.cfg.history.profiles,
+            semantic=semantic_allowed(),
         )
         start = time.monotonic()
         revision = self.archive.revision
@@ -582,6 +634,7 @@ class Recall:
             or (scoped and not observations.permitted(self.cfg, query.peer))
             or (grain_for(query) and not self.cfg.history.profiles)
             or (query.community and not self.cfg.history.profiles)
+            or (query.semantic and not semantic_allowed())
             or revision != self.archive.revision
             or query.profile_owners != profile_owners()
             or frozenset(self.cfg.access.ignored_users) != query.ignored

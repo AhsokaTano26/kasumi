@@ -314,6 +314,27 @@ class Portraits:
             if (fact[1], fact[0], key, fact[2]) in valid
         }
 
+    def _current(self, peer: Peer, person: Portrait, before: int | None):
+        self._verify(peer, person)
+        if (
+            not person.facts
+            or not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='memory_retired'"
+            ).fetchone()
+        ):
+            return
+        ids = {n for _, n, _ in person.facts.values()}
+        retired = {
+            n
+            for (n,) in self.db.execute(
+                "SELECT n FROM memory_retired WHERE through_n<? AND n IN ("
+                + ",".join("?" for _ in ids)
+                + ")",
+                (before if before is not None else 2**63 - 1, *ids),
+            )
+        }
+        person.facts = {k: v for k, v in person.facts.items() if v[1] not in retired}
+
     def speaker(self, peer: Peer, *, reports_before: int | None = None) -> SpeakerHints:
         if not self.enabled(peer):
             return SpeakerHints()
@@ -321,7 +342,7 @@ class Portraits:
         linked_owner = False
         familiar = False
         for source, person in self._sources(peer):
-            self._verify(source, person)
+            self._current(source, person, reports_before)
             if reports_before is not None:
                 # A request about oneself may use authorized, verified hints.
                 # Topic counters and messages after this turn are not evidence.
@@ -351,7 +372,7 @@ class Portraits:
         """Other people's profile questions can only use this room's own verified statements."""
         if available < 50 or not self.enabled(peer) or not (person := self._get(peer)):
             return ""
-        self._verify(peer, person)
+        self._current(peer, person, before)
         text = "[所指成员在本群的自述，按发言日核对，以后续更正为准]"
         lines = []
         for stamp, n, label in sorted(person.facts.values(), reverse=True):

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
-from kasumi.management import digests
+from kasumi.management import digests, semantic
 from kasumi.management.periods import signal
 from kasumi.management.records import valid
 from kasumi.management.temporal import calendar_day
@@ -57,6 +57,7 @@ def install(db: sqlite3.Connection):
 
     digests.install(db)
     community.install(db)
+    semantic.install(db)
 
 
 def targets(cfg: Settings) -> list[str]:
@@ -93,7 +94,7 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         "SELECT through_n FROM memory_scan WHERE bot=? AND room=?", (bot, room)
     ).fetchone()
     cursor = current[0] if current else 0
-    sql = """SELECT h.n,h.sender,h.peer,h.stamp,substr(h.body,1,160),m.kind,m.hidden
+    sql = """SELECT h.n,h.sender,h.peer,h.stamp,substr(h.body,1,161),m.kind,m.hidden
             FROM qq_history h JOIN qq_history_meta m USING(n)
             WHERE h.bot=? AND h.room=? AND h.n>? ORDER BY h.n LIMIT ?"""
     args = (bot, room, cursor, min(max(1, limit), 512))
@@ -103,6 +104,7 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
     group = room[2:] if room.startswith("g:") else None
     result = []
     samples = []
+    tags = []
     for n, uid, key, stamp, body, kind, hidden in rows:
         if hidden or kind not in {"import", "ambient", "message"} or not valid(uid) or uid == "bot":
             continue
@@ -110,6 +112,9 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         if peer.key != key or not peer.allowed(cfg.access) or (not group and uid != room[2:]):
             continue
         day = calendar_day(stamp).isoformat()
+        if len(body) <= 160:
+            tags.extend((n, bot, room, tag) for tag in semantic.tags(body))
+        body = body[:160]
         info = signal(body)
         imported = int(kind == "import")
         if group:
@@ -142,6 +147,7 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         if not written.rowcount:
             return Advance()
         db.executemany("INSERT OR IGNORE INTO memory_signals VALUES(?,?,?,?,?,?,?,?,?,?,?)", result)
+        db.executemany("INSERT OR IGNORE INTO memory_concepts VALUES(?,?,?,?)", tags)
         community.index(db, bot, room, samples)
         digests.enqueue(db, {(bot, room, x[4]) for x in result})
     return Advance(len(rows), len(result), sum(x[-2] for x in result))

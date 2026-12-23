@@ -16,7 +16,7 @@ from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
 from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants, visible_sources
 from kasumi.management.recall_query import Plan, Query
-from kasumi.management.temporal import HISTORY, calendar_day, stale
+from kasumi.management.temporal import HISTORY, calendar_day, stale, turning_point
 
 type State = Literal[
     "event",
@@ -194,6 +194,7 @@ class Journal:
         """)
         install(self.db)
         chronicle.install(self.db)
+        self._install_retirements()
         # Erase the complete dependent series so deletion of a correction cannot
         # silently restore the outdated plan. Keep unrelated histories intact.
         for name, event in (
@@ -208,6 +209,41 @@ class Journal:
                     );
                 END
             """)
+
+    def _install_retirements(self):
+        # A direct self-report is also cached in the cross-chat portrait.
+        # Retire that hint when the same author corrects it. Keep only a
+        # boundary on the old source, never a copy of the newer statement.
+        # Removing the correction must not restore the old preference.
+        first = not self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='memory_retired'"
+        ).fetchone()
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS memory_retired(
+                n INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE,
+                through_n INTEGER NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS retire_preference AFTER INSERT ON memory_versions
+            WHEN new.series>0 AND new.author<>'' AND new.state IN ('preference','pattern')
+            BEGIN
+                INSERT OR IGNORE INTO memory_retired
+                SELECT s.n,new.through_n FROM memory_versions v JOIN memory_support s ON s.note=v.id
+                WHERE v.series=new.series AND v.id<new.id AND v.author=new.author
+                    AND v.bot=new.bot AND v.room=new.room AND v.state='preference';
+            END;
+            CREATE TRIGGER IF NOT EXISTS retire_changed AFTER UPDATE OF body,sender,peer ON qq_history
+            BEGIN DELETE FROM memory_retired WHERE n=new.n; END;
+        """)
+        if first:
+            with self.db:
+                self.db.execute("""
+                    INSERT OR IGNORE INTO memory_retired
+                    SELECT s.n,min(x.through_n) FROM memory_versions v
+                    JOIN memory_support s ON s.note=v.id
+                    JOIN memory_versions x ON v.series=x.series AND v.id<x.id
+                    WHERE v.author<>'' AND v.author=x.author AND v.bot=x.bot AND v.room=x.room
+                        AND v.state='preference' AND x.state IN ('preference','pattern')
+                    GROUP BY s.n""")
 
     def record(
         self,
@@ -698,13 +734,30 @@ def connection_hint(db: sqlite3.Connection, q: Query, focus: Plan | None) -> str
         for v in notes
     ):
         return unsure
-    # A newer change might not have reached the paid observer yet.
-    if db.execute(
-        """SELECT 1 FROM memory_signals s JOIN qq_history h USING(n)
-        WHERE s.bot=? AND s.room=? AND s.author=? AND s.point='变动'
-        AND s.imported=0 AND h.stamp>=? AND s.n<? AND s.n>? LIMIT 1""",
-        (q.peer.bot, room(q.peer), q.peer.user, only.stamp, q.before, max(only.sources)),
-    ).fetchone():
-        return unsure
+    # Changes can arrive before either background worker has run. Inspect a
+    # bounded tail of this author's live messages. Don't associate an outcome
+    # when there is too much unverified context or a second pending plan.
+    rows = db.execute(
+        """SELECT s.point,substr(h.body,1,129) FROM qq_history h
+        JOIN qq_history_meta m USING(n) LEFT JOIN memory_signals s USING(n)
+        WHERE h.bot=? AND h.room=? AND h.peer=? AND h.sender=? AND h.stamp>=?
+        AND h.n<? AND h.n>? AND m.hidden=0 AND m.kind IN ('ambient','message')
+        AND NOT EXISTS (SELECT 1 FROM memory_support t JOIN memory_versions v ON t.note=v.id
+            WHERE t.n=h.n AND v.through_n<? AND v.author=h.sender)
+        ORDER BY h.n DESC LIMIT 81""",
+        (
+            q.peer.bot,
+            room(q.peer),
+            q.peer.key,
+            q.peer.user,
+            only.stamp,
+            q.before,
+            max(only.sources),
+            q.before,
+        ),
+    )
+    for i, (point, raw) in enumerate(rows):
+        if i >= 80 or (point if point is not None else turning_point(raw)):
+            return unsure
     detail = f"[可能相关，未经确认。只可试探询问是不是这件事，不能认定结果] {calendar_day(only.stamp)} 本人提到 {only.topic}（#{max(only.sources)}）"
     return detail if len(detail) <= q.state_chars else unsure

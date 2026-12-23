@@ -249,9 +249,12 @@ idle_seconds = 600
 record_all = true
 profiles = true
 share_profiles = true # 开启画像时默认生效，设为 false 可按群和私聊分开
+# semantic_search = true # 同时授权检索和整理后，回顾旧事时按近义词补找原话
 # model_search_groups = ["群OpenID"] # 在这些群里只查本群历史
 # model_search_private = true # 每位用户只查自己的私聊
 ```
+
+开启画像且同时授权检索与整理的聊天，默认启用[本地近义检索](long-term-memory.md#本地近义检索)。可用 `KASUMI_SEMANTIC_SEARCH=false` 关闭。用[离线评测](long-term-memory.md#离线评测)检查近义检索和原文归属，不需要 API 密钥。
 
 **收录范围**　保存此 AppID 实际收到、通过 `[access]` 的私聊、群 @ 和全量推送里的普通发言。保留合并前的各条正文、引用摘要、附件清单、发言者和时间，也记录超长、限流、未回复的来信。发送端按 QQ 回执逐个保存实际发出的气泡，流式回复在最后一片确认后合为一条。QQ 接收模式决定实时可见范围。部署者可用[标准 TXT 导出补录群历史](#补录群历史)。
 

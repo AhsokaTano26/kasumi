@@ -109,6 +109,7 @@ share_profiles = true # 开启画像后，默认跨群和私聊共享同一人�
 model_search_groups = [] # 需开启 record_all，仅允许模型在指定群内按需检索本群归档
 model_search_private = false # 需开启 record_all，仅允许模型检索当前用户自己的私聊
 # import_review_groups = [] # 额外允许 Luna 补整理旧群记录，分项上限计入原有整理预算
+# semantic_search = true # 已授权画像、检索与整理的聊天，回顾时用本地近义词和有效笔记补找原话
 
 [background]
 enabled = true # 仅主人私聊和本地终端

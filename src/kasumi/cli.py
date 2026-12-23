@@ -31,6 +31,7 @@ def display_path(path: Path) -> str:
 
 
 def qq_features(settings: Settings) -> str:
+    from kasumi.management.chronicle import targets
     from kasumi.management.observer import features
 
     def flag(enabled: bool) -> str:
@@ -64,6 +65,7 @@ def qq_features(settings: Settings) -> str:
         f" · 跨聊天共享画像 {flag(history.profiles and history.share_profiles)}"
         f" · 模型读取画像 {flag(history.profiles and settings.memory.enabled)}"
         f" · 模型历史检索 私聊{flag(search_private)} · 群授权 {len(search_groups)} 个"
+        f" · 本地近义检索 {flag(history.semantic_search and bool(targets(settings)))}"
         f" · {features(settings)}"
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
         f" · 群文件阅读 直接 @ 授权 {len(set(settings.qq.group_file_groups))} 个群"

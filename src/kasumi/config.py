@@ -286,6 +286,7 @@ class HistoryOptions(Options):
     model_search_groups: list[OpenID] = []
     model_search_private: bool = False
     import_review_groups: list[OpenID] = []
+    semantic_search: bool = True
 
     @model_validator(mode="after")
     def validate_archive(self) -> Self:
@@ -634,6 +635,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         ("service", "self_edit", "KASUMI_SELF_EDIT"),
         ("service", "diagnostics", "KASUMI_DIAGNOSTICS"),
         ("history", "model_search_private", "KASUMI_HISTORY_SEARCH_PRIVATE"),
+        ("history", "semantic_search", "KASUMI_SEMANTIC_SEARCH"),
         ("openai", "prompt_cache", "KASUMI_PROMPT_CACHE"),
     ):
         if switch := values.get(name):

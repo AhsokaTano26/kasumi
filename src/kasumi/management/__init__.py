@@ -202,6 +202,7 @@ class Console:
             recall_guide = (
                 "跨时段回顾用 recall [多个关键词]，可加 from=me、from=mentioned（被@者）、"
                 "from=quoted（引用作者）、from=bot 或 name=完整昵称，省略词可看不同时期的发言。"
+                "近义线索须核对原话，不能推定经历、结果或身份。旧说法以可核实的后续更正为准。"
                 "用 thread #编号 沿引用读讨论前因后果。timeline [原词] 看事件变化、偏好、兴趣、群内用语与互动，"
                 "timeline name=完整昵称 或 timeline from=mentioned 按月看此人的自述、话题与活跃变化。"
                 "已整理的日、周、月回顾用 digest day、digest week、digest month，支持发言者和日期条件。"

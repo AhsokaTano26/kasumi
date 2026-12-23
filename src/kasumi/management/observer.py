@@ -88,14 +88,22 @@ def _rooms(cfg: Settings) -> list[str]:
 
 
 def features(cfg: Settings) -> str:
+    from kasumi.management.qq_export import eligible
+
     rooms = _rooms(cfg)
     opts = cfg.memory.observer
     if not rooms:
         return "后台记忆整理 关"
     groups = sum(r.startswith("g:") for r in rooms)
+    imports = (
+        sum("g:" + g in rooms and eligible(cfg, g) for g in set(cfg.history.import_review_groups))
+        if opts.model == "gpt-6-luna"
+        else 0
+    )
     return (
         f"后台记忆整理 {opts.model} · 整理范围 {groups} 个群 · 主人私聊{'开' if len(rooms) > groups else '关'}"
         f" · 独立预算每月 ${opts.budget_usd:g} · {opts.reset_day} 日重置"
+        + (f" · 旧记录补整理授权 {imports} 个群（含在月预算内，最多 $0.15）" if imports else "")
     )
 
 

@@ -192,3 +192,49 @@ async def test_third_party_summary_stays_in_one_room_and_respects_source_boundar
         assert not a.portraits.local_reports(GROUP, here, 160, "")
         a.portraits.command(GROUP, f"forget #{here}")
         assert not a.portraits.local_reports(GROUP, there, 160, "")
+
+
+async def test_revised_self_report_leaves_shared_hints_and_does_not_revive_on_deletion(tmp_path):
+    from kasumi.management.observations import Journal
+
+    async with server(tmp_path, Management(), history=settings()) as (_, _, app, _, admin):
+        cfg = app.config
+        enable(cfg)
+        cfg.memory.observer.groups.append("g2")
+        a = admin.archive
+        capture(a, "今天好呀", OTHER, seconds=1000)
+        earlier = capture(a, "我喜欢卡布奇诺", GROUP, seconds=900)
+        first = save(admin, GROUP, item("咖啡", "preference", "卡布奇诺", earlier, subject=earlier))
+        assert "卡布奇诺" in a.portraits.context(OTHER)
+        newer = capture(a, "我改成只喝拿铁了", GROUP, seconds=300)
+        second = save(
+            admin,
+            GROUP,
+            item("咖啡", "preference", "只喝拿铁", newer, subject=newer, revises=first),
+            offered=[first],
+        )
+        assert "卡布奇诺" not in a.portraits.context(OTHER)
+        assert "卡布奇诺" in a.portraits.speaker(GROUP, reports_before=newer).text
+        assert not a.portraits.local_reports(GROUP, newer + 1, 220, "")
+        latest = capture(a, "我现在换成了白水", GROUP, seconds=5)
+        save(
+            admin,
+            GROUP,
+            item("咖啡", "preference", "改成白水", latest, subject=latest, revises=second),
+            offered=[second],
+        )
+        # Simulate an installation with revisions but no retirement markers.
+        with a.db:
+            a.db.execute("DROP TABLE memory_retired")
+        Journal(cfg, a)
+        assert a.db.execute(
+            "SELECT through_n FROM memory_retired WHERE n=?", (earlier,)
+        ).fetchone() == (newer,)
+        assert "卡布奇诺" not in a.portraits.context(OTHER)
+        with a.db:
+            a.db.execute("DELETE FROM qq_history WHERE n=?", (latest,))
+        assert "卡布奇诺" not in a.portraits.context(OTHER)
+        assert not a.db.execute("SELECT 1 FROM memory_versions").fetchall()
+        with a.db:
+            a.db.execute("DELETE FROM qq_history WHERE n IN (?,?)", (earlier, newer))
+        assert not a.db.execute("SELECT 1 FROM memory_retired").fetchall()

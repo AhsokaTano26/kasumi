@@ -155,6 +155,7 @@ class Query:
     bound: str | None = None
     after_person: bool = False
     community: bool = False
+    semantic: bool = False
 
 
 @dataclass(frozen=True, repr=False)

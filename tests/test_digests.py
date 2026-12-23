@@ -165,3 +165,30 @@ async def test_period_queue_merges_duplicate_days_and_never_emits_unverified_cla
         assert not read(app.config.database, q).text
         consolidate(app.config)
         assert not a.db.execute("SELECT 1 FROM memory_digests").fetchone()
+
+
+async def test_tentative_connection_checks_unsorted_live_turns_before_the_next_scan(tmp_path):
+    async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
+        _,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        cfg = app.config
+        enable(cfg)
+        a = admin.archive
+        first = capture(a, "我准备参加海边夜跑", seconds=7200)
+        save(admin, MEMBER, item("夜跑", "open", "准备参加", first, subject=first))
+        consolidate(cfg)
+        q = Query(MEMBER, 100, (), "", frozenset(), "终于过了", 600, state_chars=220)
+        capture(a, "我不参加了", GROUP, seconds=1200)
+        assert "夜跑" in read(cfg.database, q).text
+        changed = capture(a, "我不参加了", MEMBER, seconds=600)
+        assert "询问所指" in read(cfg.database, q).text
+        assert "夜跑" in read(cfg.database, replace(q, before=changed)).text
+        consolidate(cfg)
+        assert "询问所指" in read(cfg.database, q).text
+        with a.db:
+            a.db.execute("UPDATE qq_history_meta SET hidden=1 WHERE n=?", (changed,))
+        assert "夜跑" in read(cfg.database, q).text

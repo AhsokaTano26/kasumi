@@ -96,6 +96,7 @@ audio_ids = []
 | 要找的资料 | 模型可用的查询 |
 | --- | --- |
 | 以前几次排练地点的变化 | `recall 排练 场地 地点` |
+| 被 @ 成员以前提过学车吗 | `recall from=mentioned 驾照` 在[近义检索](long-term-memory.md#本地近义检索)开启时也能补查「科目三」等原话 |
 | 本次改期的前因后果 | `thread #123`，按同一聊天内的 QQ 引用双向查找，最多 4 层、10 条 |
 | 哪个方案已被取代，哪个还没决定 | `timeline 场地`，查看[已整理的变化](configuration.md#后台记忆整理)；可用 `timeline from=me` 查看当前发言者的个人记录 |
 | 某位群友的状态变化、兴趣和互动 | `timeline name=小夏` 或 `timeline from=mentioned`，[跨月时间线](long-term-memory.md)会带上分月发言量、本人表述、简短改口和来源编号 |
