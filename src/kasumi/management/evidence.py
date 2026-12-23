@@ -5,9 +5,10 @@ import sqlite3
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from kasumi.config import Access, Settings
+from kasumi.core.budget import BEIJING
 from kasumi.core.commands import material_subject, parse
 from kasumi.core.conversation import Peer
 from kasumi.management.authorship import outer_text, personal_text
@@ -66,7 +67,7 @@ class Source:
 
     @property
     def day(self) -> date:
-        return date.fromtimestamp(self.stamp)
+        return datetime.fromtimestamp(self.stamp, BEIJING).date()
 
 
 # An index collision is still ambiguous if one of the originals was subsequently
@@ -80,7 +81,7 @@ _SELECT = """
            ) END
     FROM qq_history h JOIN qq_history_meta m USING(n)
     LEFT JOIN qq_history_refs r USING(n)
-    WHERE h.bot=? AND h.room=? AND m.hidden=0 AND m.kind IN ('ambient','message')
+    WHERE h.bot=? AND h.room=? AND m.hidden=0 AND {origin}
       AND NOT EXISTS(SELECT 1 FROM memory_fallback f WHERE f.n=h.n) AND """
 
 
@@ -98,9 +99,14 @@ def _sources(
     clause: str,
     params: tuple,
     access: Access | None = None,
+    *,
+    imported: bool = False,
 ) -> Iterator[Source]:
     group = target[2:] if target.startswith("g:") else None
-    for n, uid, stamp, body, key, parent in db.execute(_SELECT + clause, (bot, target, *params)):
+    origin = "m.kind='import'" if imported else "m.kind IN ('ambient','message')"
+    for n, uid, stamp, body, key, parent in db.execute(
+        _SELECT.format(origin=origin) + clause, (bot, target, *params)
+    ):
         text = ""
         if valid(uid) and (group or uid == target[2:]):
             peer = Peer(bot, uid, group)
@@ -116,6 +122,8 @@ def visible_sources(
     ids: set[int],
     before: int,
     ignored: frozenset[str],
+    *,
+    imported: bool = False,
 ) -> dict[int, Source]:
     """Re-read a bounded batch of evidence in the already authorized request snapshot."""
     if not ids:
@@ -123,18 +131,28 @@ def visible_sources(
     clause = "h.n<? AND h.n IN (" + ",".join("?" for _ in ids) + ")"
     return {
         s.n: s
-        for s in _sources(db, bot, target, clause, (before, *ids))
+        for s in _sources(db, bot, target, clause, (before, *ids), imported=imported)
         if s.text and s.user not in ignored
     }
 
 
-def by_id(db: sqlite3.Connection, cfg: Settings, target: str, ids: set[int]) -> dict[int, Source]:
+def by_id(
+    db: sqlite3.Connection, cfg: Settings, target: str, ids: set[int], *, imported: bool = False
+) -> dict[int, Source]:
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)
     return {
         s.n: s
-        for s in read(db, cfg, target, f"h.n IN ({marks}) ORDER BY h.n", tuple(ids))
+        for s in _sources(
+            db,
+            cfg.qq.app_id,
+            target,
+            f"h.n IN ({marks}) ORDER BY h.n",
+            tuple(ids),
+            cfg.access,
+            imported=imported,
+        )
         if s.text
     }
 

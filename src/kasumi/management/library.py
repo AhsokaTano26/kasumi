@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
-from kasumi.management import memory_files
+from kasumi.management import chronicle, memory_files
 from kasumi.management.archive import room
 from kasumi.management.evidence import SENSITIVE
 from kasumi.management.observations import permitted, versions
@@ -33,6 +33,7 @@ def _plain(text: str) -> str:
 
 @dataclass
 class Person:
+    months: list[str] = field(default_factory=list)
     facts: list[str] = field(default_factory=list)
     current: list[str] = field(default_factory=list)
     timeline: list[tuple[int, int, str]] = field(default_factory=list)
@@ -44,6 +45,8 @@ class Person:
             + ("\n".join(self.current) or "暂无可核实的近况。")
             + "\n",
             "TIMELINE.md": "# 经历与变化\n\n各聊天独立核对，按证据日期排序。原文编号只在本机有效。\n\n"
+            + "\n".join(self.months)
+            + "\n\n## 证据与更正\n\n"
             + (
                 "\n".join(line for _, _, line in sorted(self.timeline)[-120:])
                 or "暂无已整理的时间线。"
@@ -63,7 +66,7 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
     ignored = frozenset(cfg.access.ignored_users)
     for uid, group in db.execute(
         "SELECT uid,grp FROM qq_portraits WHERE bot=? ORDER BY grp,uid", (bot,)
-    ):
+    ).fetchall():
         peer = Peer(bot, uid, group or None)
         if not permitted(cfg, peer) or not (ident := directory.person_id(peer)):
             continue
@@ -76,10 +79,14 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
         if not row:
             continue
         profile = directory._get(peer)
+        if profile is None:
+            continue
         directory._verify(peer, profile)
         name = _plain(row[0][:40]) if row[0] and row[0] != uid else "未署名"
         label = "群 " + memory_files.group_id(bot, group)[:8] if group else "私聊"
         card = result[ident]
+        if months := chronicle.monthly(db, peer):
+            card.months.extend([f"\n## {label} · 分月统计（仅已整理部分）\n", *months])
         card.facts.append(f"\n## {label} · {name}\n")
         for stamp, n, detail in sorted(profile.facts.values()):
             card.facts.append(f"- {calendar_day(stamp)} {_plain(detail)}（#{n}）")
@@ -97,6 +104,7 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
             card.timeline.append((v.stamp, v.id, line))
             if (
                 not v.replaced
+                and not v.historical
                 and not stale(v.state, v.stamp, v.until, today)
                 and v.state
                 in (
@@ -120,7 +128,8 @@ def refresh(cfg: Settings) -> tuple[int, int]:
         sqlite3.connect(cfg.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
     ) as db:
         db.execute("PRAGMA query_only=ON")
-        db.execute("BEGIN")
+        # A large import can cover hundreds of people. Release the read lock
+        # between statements on installations using SQLite's rollback journal.
         cards = people(db, cfg)
     written = 0
     for ident, card in cards.items():
@@ -159,15 +168,38 @@ class Library:
             self.task = asyncio.create_task(self._run(), name="kasumi-local-memory")
 
     async def _run(self):
+        offset = examined = old = 0
+        due = 0.0
         while not self.stop.is_set():
+            delay = 60.0
             try:
-                count, removed = await asyncio.to_thread(refresh, self.cfg.model_copy(deep=True))
-                if count or removed:
-                    log.info("本地记忆档案 更新=%d 撤销=%d", count, removed)
+                cfg = self.cfg.model_copy(deep=True)
+                progress = await asyncio.to_thread(chronicle.step, cfg, offset)
+                if progress.examined:
+                    examined += progress.examined
+                    old += progress.old
+                    offset += 1
+                    delay = 0.06
+                if time.monotonic() >= due or (examined and not progress.examined):
+                    count, removed = await asyncio.to_thread(refresh, cfg)
+                    due = time.monotonic() + 60
+                    if count or removed or examined:
+                        log.info(
+                            "本地记忆档案 扫描=%d 含导入=%d 更新=%d 撤销=%d",
+                            examined,
+                            old,
+                            count,
+                            removed,
+                        )
+                    examined = old = 0
+            except sqlite3.OperationalError as exc:
+                delay = 2.0
+                log.debug("本地记忆档案稍后重试 类型=%s", type(exc).__name__)
             except Exception as exc:
+                delay = 60.0
                 log.warning("本地记忆档案刷新失败 类型=%s", type(exc).__name__)
             try:
-                await asyncio.wait_for(self.stop.wait(), 60)
+                await asyncio.wait_for(self.stop.wait(), delay)
             except TimeoutError:
                 pass
 

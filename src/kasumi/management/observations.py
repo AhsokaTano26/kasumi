@@ -91,6 +91,7 @@ class Version:
     other_label: str
     recorded_at: int = 0
     score: int = 0
+    historical: bool = False
 
     def render(self, peer: Peer, today: str, *, audit: bool = False) -> str:
         def display(user, label):
@@ -111,6 +112,8 @@ class Version:
         elif peer.group:
             who = "群内事项，未归个人 · "
         flag = STATE[self.state]
+        if self.historical:
+            flag += "，导入旧记录，仅作历史"
         if self.replaced:
             flag += "，已取代"
         if self.until:
@@ -141,6 +144,7 @@ def permitted(cfg: Settings, peer: Peer) -> bool:
 
 class Journal:
     def __init__(self, cfg: Settings, archive: Archive | sqlite3.Connection):
+        from kasumi.management import chronicle
         from kasumi.management.materials import install
 
         self.wake = asyncio.Event()
@@ -189,6 +193,7 @@ class Journal:
             );
         """)
         install(self.db)
+        chronicle.install(self.db)
         # Erase the complete dependent series so deletion of a correction cannot
         # silently restore the outdated plan. Keep unrelated histories intact.
         for name, event in (
@@ -213,6 +218,7 @@ class Journal:
         offered: set[int],
         through: int,
         supplement: bool = False,
+        historical: bool = False,
     ) -> int:
         """Validate provenance locally. The caller commits versions and cursor together."""
         refs = set(item.sources)
@@ -226,7 +232,15 @@ class Journal:
         ):
             raise ValueError("无效的证据范围")
         scope = (peer.bot, room(peer))
-        records = by_id(self.db, self.cfg, scope[1], refs)
+        if historical and (
+            not self.cfg.history.profiles
+            or peer.group not in self.cfg.history.import_review_groups
+            or not item.subject
+            or item.revises
+            or item.state in ("interaction", "phrase")
+        ):
+            raise ValueError("导入资料只能补充本人历史")
+        records = by_id(self.db, self.cfg, scope[1], refs, imported=historical)
         if records.keys() != refs:
             raise ValueError("证据已不可用")
         stamp = max(x.stamp for x in records.values())
@@ -254,7 +268,7 @@ class Journal:
                 LEFT JOIN memory_traits t ON t.note=v.id WHERE bot=? AND room=? AND id=?
                 AND author=? AND coalesce(t.partner,'')=? AND through_n<? AND NOT EXISTS(
                   SELECT 1 FROM memory_versions s WHERE s.series=v.series AND s.id>v.id
-                )""",
+                ) AND NOT EXISTS(SELECT 1 FROM memory_historical a WHERE a.note=v.id)""",
                 (*scope, item.revises, author, other, through),
             ).fetchone()
             if not old or stamp < old[1]:
@@ -292,6 +306,8 @@ class Journal:
             self.db.execute("UPDATE memory_versions SET series=id WHERE id=?", (new,))
         if typed:
             self.db.execute("INSERT INTO memory_traits VALUES(?,?,?)", (new, item.state, other))
+        if historical:
+            self.db.execute("INSERT INTO memory_historical VALUES(?)", (new,))
         self.db.executemany("INSERT INTO memory_support VALUES(?,?)", [(new, n) for n in refs])
         return new
 
@@ -350,6 +366,7 @@ def versions(
     changes = """EXISTS(SELECT 1 FROM memory_versions x WHERE x.series=v.series AND x.id>v.id AND x.through_n<?)"""
     if not request and not history:
         filters.append("NOT " + changes)
+        filters.append("a.note IS NULL")
         args.append(before)
     # Match topics and people before applying the row bound. A busy week of
     # unrelated events must not displace a months-old decision or preference.
@@ -388,7 +405,8 @@ def versions(
                ON s.n=h.n WHERE s.note=v.id AND h.sender=t.partner ORDER BY h.n DESC LIMIT 1),
                coalesce(r.recorded_at,0),"""
         + score
-        + """ AS relevance FROM memory_versions v
+        + """ AS relevance,a.note IS NOT NULL FROM memory_versions v
+               LEFT JOIN memory_historical a ON a.note=v.id
                LEFT JOIN memory_traits t ON t.note=v.id LEFT JOIN memory_recorded r ON r.note=v.id WHERE """
         + " AND ".join(filters)
         + " ORDER BY "
@@ -401,13 +419,23 @@ def versions(
     notes = [
         Version(*row[:9], tuple(map(int, row[9].split(","))), *row[10:]) for row in rows if row[9]
     ]
-    ids = {n for v in notes for n in v.sources}
+    ids = {n for v in notes if not v.historical for n in v.sources}
     original = visible_sources(db, peer.bot, room(peer), ids, before, ignored)
+    imported = visible_sources(
+        db,
+        peer.bot,
+        room(peer),
+        {n for v in notes if v.historical for n in v.sources},
+        before,
+        ignored,
+        imported=True,
+    )
     accepted = []
     for v in notes:
-        if not original.keys() >= set(v.sources):
+        available = imported if v.historical else original
+        if not available.keys() >= set(v.sources):
             continue
-        sources = {n: original[n] for n in v.sources}
+        sources = {n: available[n] for n in v.sources}
         subject = v.sources[0] if v.author and v.state != "interaction" else 0
         try:
             parties = participants(v.state, v.topic, v.detail, subject, sources, bool(peer.group))

@@ -285,6 +285,7 @@ class HistoryOptions(Options):
     share_profiles: bool = True
     model_search_groups: list[OpenID] = []
     model_search_private: bool = False
+    import_review_groups: list[OpenID] = []
 
     @model_validator(mode="after")
     def validate_archive(self) -> Self:
@@ -647,6 +648,8 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             raw["openai"][field] = [group.strip() for group in groups.split(",")]
     if groups := values.get("KASUMI_HISTORY_SEARCH_GROUPS"):
         raw["history"]["model_search_groups"] = [group.strip() for group in groups.split(",")]
+    if groups := values.get("KASUMI_IMPORT_REVIEW_GROUPS"):
+        raw["history"]["import_review_groups"] = [group.strip() for group in groups.split(",")]
     if users := values.get("KASUMI_UNLIMITED_USERS"):
         raw["access"]["unlimited_users"] = [user.strip() for user in users.split(",")]
     if groups := values.get("KASUMI_GROUP_FILE_GROUPS"):

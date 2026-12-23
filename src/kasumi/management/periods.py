@@ -40,6 +40,44 @@ _EXCLUDE = re.compile(
 _EPOCH = date(1970, 1, 1)
 
 
+@dataclass(frozen=True, slots=True)
+class Signal:
+    addressed: int
+    topics: str = ""
+    point: str = ""
+    score: int = 0
+    eligible: bool = False
+
+
+def signal(raw: str) -> Signal:
+    """Only non-text metadata is cached. Re-evaluate any passage used as evidence."""
+    text = outer_text(raw)
+    addressed = int("@" in text)
+    if len(text) < 3 or text.startswith(("[", "/")) or not personal_text(text):
+        return Signal(addressed)
+    topics = ",".join(sorted({m.lastgroup for m in _TOPIC.finditer(text)}))
+    if _EXCLUDE.search(text) or INDIRECT.search(text) or PRIVATE_TIES.search(text):
+        return Signal(addressed)
+    point = turning_point(text)
+    explicit = any(key.startswith("interest:") for key, _ in statements(text))
+    sample = explicit or (6 <= len(text) <= 100 and "我" in text and _REPORT.search(text))
+    if not (sample or point) or not (clean := safe_text(text)):
+        return Signal(addressed, topics)
+    score = 0
+    if sample and (explicit or len(clean) >= 6):
+        score = (6 if topics else 0) + (5 if _SHIFT.search(clean) else 0)
+        score += 2 * int(clean.startswith("我")) + 2 * int(12 <= len(clean) <= 48)
+        if explicit:
+            score = max(score, 8)
+    eligible = (
+        "我" in text
+        and len(raw) <= 128
+        and not any(x in raw for x in ("@", "[", "]", "隐去"))
+        and (bool(point) or explicit or score >= 10)
+    )
+    return Signal(addressed, topics, point, score, eligible)
+
+
 @dataclass
 class Month:
     count: int = 0
@@ -52,47 +90,34 @@ class Month:
         default_factory=lambda: defaultdict(list), repr=False
     )
 
-    def add(self, n: int, day: int, raw: str, highlighted: bool):
+    def add(self, n: int, day: int, raw: str, highlighted: bool, cached: Signal | None = None):
         self.count += 1
         self.days.add(day)
+        info = cached or signal(raw)
+        self.mentions += info.addressed
+        topics = info.topics.split(",") if info.topics else ()
+        for topic in topics:
+            self.topics[topic].add(day)
+        if not (highlighted or info.point or info.score):
+            return
         text = outer_text(raw)
-        if "@" in text:
-            self.mentions += 1
-        if kind := turning_point(text):
-            points = self.turns[kind]
-            points.append((day, n, safe_text(text)))
-            # Keep the earliest anchor and most recent changes even in a busy month.
+        if not personal_text(text) or _EXCLUDE.search(text) or PRIVATE_TIES.search(text):
+            return
+        if not (clean := safe_text(text)):
+            return
+        if info.point:
+            points = self.turns[info.point]
+            points.append((day, n, clean))
             if len(points) > 5:
                 points.sort()
                 del points[1]
-        if len(text) < 4 or text.startswith(("[", "/")) or not personal_text(text):
-            return
-        topics = {m.lastgroup for m in _TOPIC.finditer(text)}
-        for topic in topics:
-            self.topics[topic].add(day)
-        explicit = any(key.startswith("interest:") for key, _ in statements(text))
-        if (
-            not highlighted
-            and not explicit
-            and not (6 <= len(text) <= 100 and "我" in text and _REPORT.search(text))
-        ):
-            return
-        if _EXCLUDE.search(text) or INDIRECT.search(text) or PRIVATE_TIES.search(text):
-            return
-        clean = safe_text(text)
-        if highlighted and clean:
+        if highlighted:
             self.highlights.append((day, n, clean))
-            return
-        if not clean or (not explicit and len(clean) < 6):
-            return
-        score = (6 if topics else 0) + (5 if _SHIFT.search(clean) else 0)
-        score += 2 * int(clean.startswith("我")) + 2 * int(12 <= len(clean) <= 48)
-        if explicit:
-            score = max(score, 8)
-        sample = (score, day, n, clean)
-        key = min(topics, default="近况")
-        if key not in self.examples or sample > self.examples[key]:
-            self.examples[key] = sample
+        elif info.score:
+            sample = (info.score, day, n, clean)
+            key = min(topics, default="近况")
+            if key not in self.examples or sample > self.examples[key]:
+                self.examples[key] = sample
 
     def summary(self, name: str) -> str:
         common = sorted(((-len(days), k) for k, days in self.topics.items() if len(days) >= 2))
@@ -127,20 +152,30 @@ def render(db: sqlite3.Connection, q: Query, request: Plan, budget: int) -> str:
         return ""
     author = Peer(q.peer.bot, sender, q.peer.group)
     highlights = highlight_ids(db, q, request)
+    indexed = db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_signals'").fetchone()
+    flags = ",s.addressed,s.topics,s.point,s.score" if indexed else ""
+    link = (
+        "LEFT JOIN memory_signals s ON s.n=h.n AND s.bot=h.bot AND s.room=h.room AND s.author=h.sender "
+        if indexed
+        else ""
+    )
     rows = db.execute(
-        "SELECT h.n,h.stamp,substr(h.body,1,160) FROM qq_history h JOIN qq_history_meta m USING(n) "
-        "WHERE h.bot=? AND h.peer=? AND h.room=? AND h.sender=? AND h.n<? "
+        f"SELECT h.n,h.stamp,substr(h.body,1,160){flags} FROM qq_history h JOIN qq_history_meta m USING(n) "
+        + link
+        + "WHERE h.bot=? AND h.peer=? AND h.room=? AND h.sender=? AND h.n<? "
         "AND h.stamp>=? AND h.stamp<? AND m.hidden=0 AND m.kind IN ('ambient','message','import')",
         (author.bot, author.key, room(author), sender, q.before, request.start, request.end),
     )
     months = defaultdict(Month)
     dates = {}
     first = last = None
-    for n, stamp, body in rows:
+    for n, stamp, body, *info in rows:
         day = (stamp + 8 * 3600) // 86400
         if day not in dates:
             dates[day] = (_EPOCH + timedelta(days=day)).isoformat()[:7]
-        months[dates[day]].add(n, day, body, n in highlights)
+        months[dates[day]].add(
+            n, day, body, n in highlights, Signal(*info) if info and info[0] is not None else None
+        )
         first = day if first is None else min(first, day)
         last = day if last is None else max(last, day)
     if not months or (len(months) < 2 and not any(m.turns.get("变动") for m in months.values())):
@@ -153,6 +188,9 @@ def render(db: sqlite3.Connection, q: Query, request: Plan, budget: int) -> str:
     keys = sorted(months)
     changes = [key for key in keys if months[key].turns.get("变动")]
     reserve = min(120, budget // 4) if changes else 0
+    if len(keys) >= 3 and budget >= 450:
+        peak = max(keys, key=lambda k: len(months[k].days))
+        header += f" 活跃天数最多的月份为{peak}，首尾月可能不完整。"
     size = min(len(keys), max(2, (budget - len(header) - reserve) // 49))
     if size < len(keys):
         spread = [keys[round(i * (len(keys) - 1) / (size - 1))] for i in range(size)]

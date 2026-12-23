@@ -390,6 +390,8 @@ def _period(j: Journal, now: int):
 
 
 def status(j: Journal) -> str:
+    from kasumi.management import chronicle
+
     cfg, db = j.cfg, j.db
     rooms = _rooms(cfg)
     opts = cfg.memory.observer
@@ -442,6 +444,16 @@ def status(j: Journal) -> str:
             key,
         ).fetchone()[0]
     details = f"其中专项 {extra} 批 ${special / pricing.USD:.6f}，已计入上方金额\n" if extra else ""
+    details += chronicle.summary(db, cfg)
+    if cfg.history.import_review_groups:
+        calls, used = db.execute(
+            "SELECT count(*),coalesce(sum(s.amount),0) FROM memory_spend s "
+            "JOIN memory_extra e ON e.charge=s.id WHERE s.bot=? AND s.stamp>=? AND e.purpose='imports'",
+            (cfg.qq.app_id, start),
+        ).fetchone()
+        details += (
+            f"旧记录补整理 {calls} 批 · ${used / pricing.USD:.6f} / $0.15（已含在上方预算内）\n"
+        )
     if materials:
         details += (
             f"群内画像补充 · 待整理 {materials['queued']} · 等待结果 {materials['running']}"
@@ -466,6 +478,7 @@ class Grant:
     limit: int
     calls: int
     material: int = 0
+    imports: tuple[int, ...] = ()
 
 
 def _reserve(
@@ -488,11 +501,25 @@ def _reserve(
             count, total, seen = db.execute(
                 """SELECT count(*), coalesce(sum(s.amount),0),count(*) FILTER (WHERE e.batch=?)
                 FROM memory_extra e JOIN memory_spend s ON s.id=e.charge
-                WHERE e.bot=? AND e.purpose=?""",
-                (key, j.cfg.qq.app_id, grant.purpose),
+                WHERE e.bot=? AND e.purpose=? AND s.stamp>=?""",
+                (key, j.cfg.qq.app_id, grant.purpose, start if grant.imports else 0),
             ).fetchone()
             if seen or count >= grant.calls or total + held > grant.limit:
                 return None
+            if grant.imports:
+                if (
+                    grant.purpose != "imports"
+                    or grant.limit > pricing.USD * 15 // 100
+                    or grant.material
+                ):
+                    return None
+                if db.execute(
+                    "SELECT 1 FROM memory_import_review WHERE n IN ("
+                    + ",".join("?" for _ in grant.imports)
+                    + ") LIMIT 1",
+                    grant.imports,
+                ).fetchone():
+                    return None
         write = db.execute(
             """
             INSERT INTO memory_spend(bot,stamp,amount)
@@ -508,6 +535,11 @@ def _reserve(
                 "INSERT INTO memory_extra VALUES(?,?,?,?)",
                 (write.lastrowid, j.cfg.qq.app_id, grant.purpose, key),
             )
+            if grant.imports:
+                db.executemany(
+                    "INSERT INTO memory_import_review VALUES(?,?)",
+                    ((n, write.lastrowid) for n in grant.imports),
+                )
             if (
                 grant.material
                 and not db.execute(
@@ -572,7 +604,9 @@ def _without_aliases(item: Observation, speakers: dict[int, str]) -> Observation
     return Observation.model_validate(values)
 
 
-def accept(j: Journal, batch: Batch, entries: list, *, supplement: bool = False) -> Counter:
+def accept(
+    j: Journal, batch: Batch, entries: list, *, supplement: bool = False, historical: bool = False
+) -> Counter:
     """Caller owns the transaction. Validate each source again after the request."""
     fresh = {m["id"] for m in batch.data["messages"]}
     sources = fresh | {m["id"] for m in batch.data["context"]}
@@ -603,6 +637,7 @@ def accept(j: Journal, batch: Batch, entries: list, *, supplement: bool = False)
                 offered=offered,
                 through=batch.through,
                 supplement=supplement,
+                historical=historical,
             )
             kept[item.state] += 1
         except ValueError:
@@ -635,7 +670,9 @@ class ObserverWorker:
                 if batch := await _pending(j, target, now):
                     break
             else:
-                return False
+                from kasumi.management.import_review import process
+
+                return await process(j, self.model)
             revision = j.archive.revision
             ignored = frozenset(cfg.access.ignored_users)
             options = _options(cfg.memory.observer.model, batch)
