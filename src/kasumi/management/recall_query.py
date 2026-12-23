@@ -8,6 +8,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from kasumi.core.budget import BEIJING
 from kasumi.core.conversation import Peer
 from kasumi.management.archive import room
 from kasumi.management.history_assets import digest
@@ -172,6 +173,32 @@ class UnknownAuthor(ValueError):
     """The requested author cannot be safely identified in this chat."""
 
 
+GRAINS = {"day": "日", "week": "周", "month": "月"}
+
+
+def grain_for(q: Query) -> str:
+    if q.manual:
+        return q.operation if q.operation in GRAINS else ""
+    if (
+        not q.state_chars
+        or q.mentioned
+        or q.reference
+        or q.bound
+        or not re.search(r"总结|回顾|小结|群里聊|群里都聊|聊了(?:什么|啥)|[日周月]报", q.text)
+    ):
+        return ""
+    if not re.search(r"本群|群里|群内|全群|我们|大家|^[日周月]报", q.text):
+        return ""
+    for grain, pattern in (
+        ("month", "本月|[这上]个?月|月报"),
+        ("week", "[上本这](周|星期)|周报"),
+        ("day", "今天|昨天|前天|日报"),
+    ):
+        if re.search(pattern, q.text):
+            return grain
+    return ""
+
+
 def wants_periods(q: Query) -> bool:
     if not q.peer.group:
         return False
@@ -180,13 +207,15 @@ def wants_periods(q: Query) -> bool:
     return bool(_CHANGE.search(q.text))
 
 
-def _period(text: str, stamp: int) -> tuple[str, int, int]:
+def _period(text: str, stamp: int, *, beijing: bool = False) -> tuple[str, int, int]:
     """Interpret a single unambiguous past period using the archive's local clock."""
     periods = _PERIOD.findall(text)
     if len(periods) != 1:
         return text, 0, 2**62
     which = periods[0]
-    today = datetime.fromtimestamp(stamp).replace(hour=0, minute=0, second=0, microsecond=0)
+    today = datetime.fromtimestamp(stamp, BEIJING if beijing else None).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
     day = timedelta(days=1)
     if which.endswith("月"):
         end = today.replace(day=1)
@@ -200,7 +229,7 @@ def _period(text: str, stamp: int) -> tuple[str, int, int]:
     return text.replace(which, " "), int(start.timestamp()), int(end.timestamp())
 
 
-def _manual(text: str) -> tuple[str, str, int, int]:
+def _manual(text: str, *, beijing: bool = False) -> tuple[str, str, int, int]:
     source, start, end = "", 0, 2**62
     words = []
     for item in shlex.split(text):
@@ -217,9 +246,9 @@ def _manual(text: str) -> tuple[str, str, int, int]:
                 raise ValueError
             source = item
         elif key == "after":
-            start = timestamp(value)
+            start = timestamp(value, BEIJING if beijing else None)
         elif key == "before":
-            end = timestamp(value)
+            end = timestamp(value, BEIJING if beijing else None)
         else:
             raise ValueError
     if start >= end:
@@ -364,7 +393,7 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
     required = False
     start, end = 0, 2**62
     if q.manual:
-        text, source, start, end = _manual(text)
+        text, source, start, end = _manual(text, beijing=bool(grain_for(q)))
     elif q.bound is not None:
         source = ""
     else:
@@ -380,7 +409,9 @@ def plan(db: sqlite3.Connection, q: Query) -> Plan | None:
             "SELECT stamp FROM qq_history WHERE bot=? AND room=? AND n=?",
             (q.peer.bot, room(q.peer), q.before),
         ).fetchone()
-        text, start, end = _period(text, anchor[0] if anchor else int(time.time()))
+        text, start, end = _period(
+            text, anchor[0] if anchor else int(time.time()), beijing=bool(grain_for(q))
+        )
     sender = ""
     if source:
         sender = author(db, q, "" if source == "alias" else source, text)

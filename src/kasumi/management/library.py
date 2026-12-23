@@ -168,30 +168,33 @@ class Library:
             self.task = asyncio.create_task(self._run(), name="kasumi-local-memory")
 
     async def _run(self):
-        offset = examined = old = 0
+        offset = examined = old = periods = 0
         due = 0.0
         while not self.stop.is_set():
             delay = 60.0
             try:
                 cfg = self.cfg.model_copy(deep=True)
                 progress = await asyncio.to_thread(chronicle.step, cfg, offset)
-                if progress.examined:
+                working = bool(progress.examined or progress.periods)
+                if working:
                     examined += progress.examined
+                    periods += progress.periods
                     old += progress.old
                     offset += 1
                     delay = 0.06
-                if time.monotonic() >= due or (examined and not progress.examined):
+                if time.monotonic() >= due or ((examined or periods) and not working):
                     count, removed = await asyncio.to_thread(refresh, cfg)
                     due = time.monotonic() + 60
-                    if count or removed or examined:
+                    if count or removed or examined or periods:
                         log.info(
-                            "本地记忆档案 扫描=%d 含导入=%d 更新=%d 撤销=%d",
+                            "本地记忆档案 扫描=%d 含导入=%d 汇总时段=%d 更新=%d 撤销=%d",
                             examined,
                             old,
+                            periods,
                             count,
                             removed,
                         )
-                    examined = old = 0
+                    examined = old = periods = 0
             except sqlite3.OperationalError as exc:
                 delay = 2.0
                 log.debug("本地记忆档案稍后重试 类型=%s", type(exc).__name__)

@@ -4,7 +4,7 @@ import re
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import ClassVar
 
 import regex
@@ -25,11 +25,14 @@ def radius(value: str) -> int:
     return int(value)
 
 
-def timestamp(value: str) -> int:
+def timestamp(value: str, zone: tzinfo | None = None) -> int:
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T.+)?", value):
             raise ValueError
-        return int(datetime.fromisoformat(value).timestamp())
+        moment = datetime.fromisoformat(value)
+        if zone and not moment.tzinfo:
+            moment = moment.replace(tzinfo=zone)
+        return int(moment.timestamp())
     except (ValueError, OverflowError, OSError):
         raise ValueError("日期格式为 YYYY-MM-DD 或带 T 的日期时间。") from None
 

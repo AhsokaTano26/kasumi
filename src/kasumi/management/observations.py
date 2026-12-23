@@ -629,3 +629,75 @@ def render(
     if not lines:
         return ""
     return "\n".join([header, *lines])
+
+
+_OUTCOME = re.compile(
+    r"(?:哈哈|啊|呼|耶|好耶|太好了|我|终于|总算|这次|今天|刚刚|，|,| ){0,6}"
+    r"(?:考过|通过|过了|过啦|没过|成功|结束|搞定|完成|解决|拿到|办完|弄好|搞完|失败|做完)"
+    r"(?:了|啦|了耶|咯|啊|！|!|。|～|~| ){0,12}"
+)
+
+
+def connection_hint(db: sqlite3.Connection, q: Query, focus: Plan | None) -> str:
+    """Only a tentative question about one live, first-party, unresolved item.
+
+    Ambiguity suppresses automatic working state for this turn. Never interpret
+    the new phrase as confirmation or update an item from this path.
+    """
+    if (
+        q.manual
+        or q.state_chars < 80
+        or q.reference
+        or q.mentioned
+        or q.bound
+        or q.after_person
+        or q.peer.user in q.ignored
+        or (focus and focus.sender and focus.sender != q.peer.user)
+        or not _OUTCOME.fullmatch(q.text.strip())
+    ):
+        return ""
+    anchor = db.execute(
+        "SELECT stamp FROM qq_history WHERE bot=? AND room=? AND n=?",
+        (q.peer.bot, room(q.peer), q.before),
+    ).fetchone()
+    now = anchor[0] if anchor else int(time.time())
+    today = calendar_day(now).isoformat()
+    notes = versions(
+        db,
+        q.peer,
+        q.before,
+        q.ignored,
+        actors={q.peer.user},
+        personal=True,
+        prefer=("open", "decided", "proposed", "disputed"),
+        limit=100,
+    )
+    live = [
+        v
+        for v in notes
+        if v.author == q.peer.user
+        and not v.other
+        and v.state in ("open", "decided", "proposed", "disputed")
+        and v.stamp <= now
+        and now - v.stamp <= 30 * 86400
+        and not stale(v.state, v.stamp, v.until, today)
+    ]
+    unsure = "[这句没有说具体事项，先自然回应或询问所指，不自行关联历史。]"
+    if len(live) != 1 or live[0].state not in ("open", "decided"):
+        return unsure
+    only = live[0]
+    if any(
+        v.topic == only.topic and v.stamp >= only.stamp and v.state in ("cancelled", "resolved")
+        for v in notes
+    ):
+        return unsure
+    # A newer change might not have reached the paid observer yet.
+    if db.execute(
+        """SELECT 1 FROM memory_signals s JOIN qq_history h USING(n)
+        WHERE s.bot=? AND s.room=? AND s.author=? AND s.point='变动'
+        AND s.imported=0 AND h.stamp>=? AND s.n<? AND s.n>? LIMIT 1""",
+        (q.peer.bot, room(q.peer), q.peer.user, only.stamp, q.before, max(only.sources)),
+    ).fetchone():
+        return unsure
+    detail = f"[可能相关，未经确认。只可试探询问是不是这件事，不能认定结果] {calendar_day(only.stamp)} 本人提到 {only.topic}（#{max(only.sources)}）"
+    return detail if len(detail) <= q.state_chars else unsure

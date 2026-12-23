@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
+from kasumi.management import digests
 from kasumi.management.periods import signal
 from kasumi.management.records import valid
 from kasumi.management.temporal import calendar_day
@@ -52,6 +53,8 @@ def install(db: sqlite3.Connection):
         END;
     """)
 
+    digests.install(db)
+
 
 def targets(cfg: Settings) -> list[str]:
     if not (
@@ -73,6 +76,7 @@ class Advance:
     examined: int = 0
     added: int = 0
     old: int = 0
+    periods: int = 0
 
 
 def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) -> Advance:
@@ -130,6 +134,7 @@ def advance(db: sqlite3.Connection, cfg: Settings, room: str, limit: int = 320) 
         if not written.rowcount:
             return Advance()
         db.executemany("INSERT OR IGNORE INTO memory_signals VALUES(?,?,?,?,?,?,?,?,?,?,?)", result)
+        digests.enqueue(db, {(bot, room, x[4]) for x in result})
     return Advance(len(rows), len(result), sum(x[-2] for x in result))
 
 
@@ -145,6 +150,9 @@ def step(cfg: Settings, offset: int) -> Advance:
             progress = advance(db, cfg, rooms[(offset + i) % len(rooms)])
             if progress.examined:
                 return progress
+        for i in range(len(rooms)):
+            if ready := digests.rebuild(db, cfg.qq.app_id, rooms[(offset + i) % len(rooms)]):
+                return Advance(periods=ready)
     return Advance()
 
 

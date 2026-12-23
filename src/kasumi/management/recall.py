@@ -17,7 +17,7 @@ from kasumi.config import Settings
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
-from kasumi.management import observations, periods
+from kasumi.management import digests, observations, periods
 from kasumi.management.archive import Archive, room
 from kasumi.management.authorship import personal_text
 from kasumi.management.history_query import positive
@@ -28,6 +28,7 @@ from kasumi.management.recall_query import (
     UnknownAuthor,
     fallback_subject,
     following,
+    grain_for,
     plan,
     wants_periods,
 )
@@ -483,6 +484,12 @@ def read(path: Path, q: Query) -> Result:
                 pair or "[当前聊天无法唯一确定发言者，请只 @ 一位群友或引用原消息。]", subject=""
             )
         subject = request.sender if request and request.personal else None
+        if request and (grain := grain_for(q)):
+            report = digests.render(db, q, request, grain)
+            if report or q.manual:
+                return Result(report, report.count("#"), subject=subject)
+        if hint := observations.connection_hint(db, q, request):
+            return Result(hint, subject=q.peer.user if q.peer.group else None)
         if subject:
             # The unverified conversation window will be omitted, so don't
             # deduplicate against it or the original evidence can disappear.
@@ -527,7 +534,13 @@ class Recall:
             if query.manual:
                 raise ValueError
             return unavailable
-        scoped = query.operation == "timeline" or query.state_chars > 0
+        scoped = (
+            query.operation == "timeline"
+            or query.operation in digests.GRAINS
+            or query.state_chars > 0
+        )
+        if grain_for(query) and not self.cfg.history.profiles:
+            return replace(unavailable, text="当前未开启时段整理。")
         if scoped and not observations.permitted(self.cfg, query.peer):
             return replace(unavailable, text="当前聊天未开启近况整理。")
 
@@ -547,6 +560,7 @@ class Recall:
         if (
             not self.enabled(query.peer)
             or (scoped and not observations.permitted(self.cfg, query.peer))
+            or (grain_for(query) and not self.cfg.history.profiles)
             or revision != self.archive.revision
             or query.profile_owners != profile_owners()
             or frozenset(self.cfg.access.ignored_users) != query.ignored
