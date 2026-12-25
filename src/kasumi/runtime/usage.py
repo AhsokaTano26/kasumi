@@ -68,6 +68,8 @@ class ModelLog:
         self.rounds: list[dict[str, int]] = []
         self.search_calls = 0
         self.tools_changed: bool | None = None
+        self.explicit = False
+        self.tool_breakpoints = 0
         self.observed = 0
         self.completed = False
         self.retries = self.resumes = 0
@@ -106,7 +108,12 @@ class ModelLog:
         account = quota.current.get()
         if account:
             quote = pricing.estimate(self.kind, self.model, options or {})
-            reservation, held = account.reserve(quote)
+            # Prefer the normal short write over reducing the answer budget for
+            # a premium prefix. Refusal here still precedes the first HTTP call.
+            extended = pricing.long_prefix(options or {})
+            reservation, held = account.reserve(
+                pricing.Estimate(quote.maximum) if extended else quote
+            )
             if options and quote.output and held < quote.maximum:
                 key = (
                     "max_output_tokens"
@@ -128,7 +135,13 @@ class ModelLog:
             if account:
                 counts = self.rounds[-1]
                 calls = self.search_calls - searches
-                amount = pricing.cost(self.model, counts, calls)
+                billed = counts
+                if counts.get("cache_write_tokens") and "ttl_12h_tokens" not in counts and extended:
+                    # If the split is missing, reserve the higher rate for unattributed
+                    # writes. Keep the provider's actual counters untouched in logs.
+                    unknown = max(0, counts["cache_write_tokens"] - counts.get("ttl_30m_tokens", 0))
+                    billed = counts | {"ttl_12h_tokens": unknown}
+                amount = pricing.cost(self.model, billed, calls)
                 # No response (connect error, rejected format, cancellation) releases
                 # the hold. A completed response without usage must not be free.
                 fallback = self.completed and not (
@@ -142,7 +155,11 @@ class ModelLog:
                     self.log_id,
                     self.kind,
                     amount / pricing.USD,
-                    "预估" if fallback else "接口" if counts or calls else "释放预留",
+                    "预估"
+                    if fallback or billed is not counts
+                    else "接口"
+                    if counts or calls
+                    else "释放预留",
                 )
 
     def observe(self, response):
@@ -192,6 +209,12 @@ class ModelLog:
             result = "完成" if exc_type is None else "失败"
 
         def total(key):
+            if key in {"ttl_30m_tokens", "ttl_12h_tokens"}:
+                if any(
+                    key not in row and row.get("cache_write_tokens") != 0 for row in self.rounds
+                ):
+                    return "-"
+                return sum(row.get(key, 0) for row in self.rounds)
             if not self.rounds or any(key not in row for row in self.rounds):
                 return "-"
             return sum(row[key] for row in self.rounds)
@@ -201,11 +224,19 @@ class ModelLog:
             if (failure or self.retries or self.resumes)
             else ""
         )
+        breakdown = ""
+        if self.kind == "生成" and self.rounds:
+            first = self.rounds[0]
+            breakdown = (
+                f" 首轮输入={first.get('input_tokens', '-')} 首轮读取={first.get('cached_tokens', '-')}"
+                f" ttl_30m_tokens={total('ttl_30m_tokens')} ttl_12h_tokens={total('ttl_12h_tokens')}"
+                f" 显式缓存={int(self.explicit)} 续轮断点={self.tool_breakpoints}"
+            )
         log.log(
             logging.WARNING if failure else logging.INFO,
             "%s %s%s model=%s%s%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "
             "input_tokens=%s output_tokens=%s total_tokens=%s cached_tokens=%s reasoning_tokens=%s "
-            "web_search_calls=%s cache_write_tokens=%s%s",
+            "web_search_calls=%s cache_write_tokens=%s%s%s",
             self.log_id,
             self.kind,
             result,
@@ -224,4 +255,5 @@ class ModelLog:
             self.search_calls if self.rounds and self.observed == len(self.rounds) else "-",
             total("cache_write_tokens"),
             f" 工具切换={int(self.tools_changed)}" if self.tools_changed is not None else "",
+            breakdown,
         )

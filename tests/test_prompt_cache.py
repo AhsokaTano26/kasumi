@@ -255,6 +255,14 @@ def test_cache_switches_and_model_support(tmp_path, monkeypatch):
     assert not cache.supported(load(env={"KASUMI_PROMPT_CACHE": "0"}).openai, MODEL)
     with pytest.raises(ConfigError):
         load(env={"KASUMI_PROMPT_CACHE": "wrong"})
+    assert load(env={}).openai.prompt_cache_prefix_ttl == "auto"
+    (tmp_path / "kasumi.toml").write_text('[openai]\nprompt_cache_prefix_ttl = "30m"\n')
+    assert load(env={}).openai.prompt_cache_prefix_ttl == "30m"
+    assert (
+        load(env={"KASUMI_PROMPT_CACHE_PREFIX_TTL": "12h"}).openai.prompt_cache_prefix_ttl == "12h"
+    )
+    with pytest.raises(ConfigError):
+        load(env={"KASUMI_PROMPT_CACHE_PREFIX_TTL": "24h"})
 
 
 def test_weighted_cache_stats_exclude_incomplete_generations_and_unrelated_calls():

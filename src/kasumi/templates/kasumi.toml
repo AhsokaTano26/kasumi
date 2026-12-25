@@ -28,6 +28,7 @@ image_hosts = ["multimedia.nt.qq.com", "multimedia.nt.qq.com.cn", "gchat.qpic.cn
 [openai]
 protocol = "responses" # 可改成 "chat_completions"
 # prompt_cache = true # 受支持的官方 Responses 模型默认复用人设和历史前缀
+# prompt_cache_prefix_ttl = "auto" # 仅固定前缀。auto 按复用间隔选择，也可固定为 "30m" 或 "12h"
 model = "gpt-5.4-mini"
 models = ["gpt-4.1-mini"] # 允许在聊天中切换的额外模型
 max_output_tokens = 1200 # 每次生成共用的推理和正文上限。推理模型可先试 4096

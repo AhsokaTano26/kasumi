@@ -93,6 +93,21 @@ def _tokens(item: object) -> int:
     return 0
 
 
+def long_prefix(options: dict) -> bool:
+    inputs = options.get("input")
+    if not isinstance(inputs, list) or not inputs or not isinstance(inputs[0], dict):
+        return False
+    first = inputs[0]
+    content = first.get("content")
+    return bool(
+        first.get("role") == "developer"
+        and isinstance(content, list)
+        and content
+        and isinstance(content[0], dict)
+        and content[0].get("prompt_cache_breakpoint", {}).get("ttl") == "12h"
+    )
+
+
 @dataclass(frozen=True)
 class Estimate:
     base: int
@@ -120,6 +135,10 @@ def estimate(kind: str, model: str, options: dict) -> Estimate:
     base = tokens * price.input
     if options.get("extra_body"):
         base = base * 5 // 4  # Allow for a cold 30-minute cache write.
+        if long_prefix(options):
+            # 12h replaces the 30m rate only up to the first developer boundary.
+            fixed = 32 + _tokens(options.get("tools")) + _tokens(options["input"][0])
+            base += fixed * price.input * 5 // 4
     tools = options.get("tools")
     if isinstance(tools, list) and any(t.get("type") == "web_search" for t in tools):
         base += SEARCH

@@ -201,6 +201,39 @@ def test_tool_switch_and_search_cache_counts_use_complete_generations_only(tmp_p
     ) == (2, 1500, 500)
 
 
+def test_cache_phase_counts_exclude_missing_inconsistent_failed_and_legacy_rows(tmp_path):
+    log_file(tmp_path).write_text(
+        entries(
+            "runtime.usage #1 生成完成 model=a 轮次=3 input_tokens=1000 cached_tokens=600 首轮输入=400 首轮读取=150 cache_write_tokens=200 ttl_12h_tokens=50 显式缓存=1 续轮断点=2",
+            "runtime.usage #2 生成完成 model=a 轮次=1 input_tokens=100 cached_tokens=0 首轮输入=100 首轮读取=0 显式缓存=0 续轮断点=0",
+            "runtime.usage #3 生成完成 model=a 轮次=2 input_tokens=200 cached_tokens=100 首轮输入=190 首轮读取=0",
+            "runtime.usage #4 生成完成 model=a 轮次=2 input_tokens=300 cached_tokens=5 首轮输入=200 首轮读取=-",
+            "runtime.usage #5 生成超时 model=a 轮次=1 input_tokens=10 cached_tokens=5 首轮输入=10 首轮读取=5",
+            "runtime.usage #6 生成完成 model=a 轮次=1 input_tokens=100 cached_tokens=50",
+            "runtime.cache 缓存对照 #1 首差=首次 cached_tokens=150 前缀时长=12h 背景断点=1",
+            "runtime.cache 缓存对照 #2 首差=首次 cached_tokens=0 前缀时长=30m 背景断点=0",
+            "runtime.openai 端点拒绝附加工具，恢复在请求开头声明本轮工具",
+            "runtime.openai 端点拒绝长时缓存，恢复短时前缀",
+            "runtime.openai 端点拒绝未知字段 secret",
+        )
+    )
+    row = telemetry.summaries(tmp_path, 1)["current"]
+    assert (row["cache_records"], row["cache_input"], row["cached"]) == (5, 1700, 755)
+    assert (row["initial_records"], row["initial_input"], row["initial_cached"]) == (2, 500, 150)
+    assert (row["continuation_records"], row["continuation_input"], row["continuation_cached"]) == (
+        2,
+        600,
+        450,
+    )
+    assert row["initial_zero"] == row["first_zero"] == 1
+    assert row["long_writes"] == 50
+    assert row["explicit_records"] == row["regular_records"] == 1
+    assert row["tool_breakpoints"] == 2
+    assert row["long_prefix"] == row["context_marked"] == 1
+    assert row["additional_tools_rejected"] == row["long_prefix_rejected"] == 1
+    assert "secret" not in json.dumps(row)
+
+
 @pytest.mark.parametrize("case", ["symlink", "hardlink", "parent", "public", "fifo", "missing"])
 def test_telemetry_denies_untrusted_files(tmp_path, case):
     path = log_file(tmp_path)

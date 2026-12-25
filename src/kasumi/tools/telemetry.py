@@ -17,6 +17,7 @@ _ENTRY = re.compile(
 )
 _NUMBER = re.compile(
     r"(?:^| )(input_tokens|cached_tokens|cache_write_tokens|模型耗时|共同历史消息|"
+    r"首轮输入|首轮读取|轮次|ttl_12h_tokens|显式缓存|续轮断点|"
     r"cache_missed_tokens|comparison_reusable_tokens|web_search_calls|工具切换|历史|图片|收到|成功)=([0-9]{1,10})(?:ms)?(?= |$)"
 )
 _REF = r"(?:#[0-9]+(?:\+#[0-9]+)*|-)"
@@ -92,6 +93,15 @@ _EVENTS = {
         "跳过图片 ": "image_skipped",
     },
     "runtime.streams": {"模型重试 ": "retries"},
+    "runtime.openai": {
+        "端点拒绝工具限制，": "tool_restriction_rejected",
+        "端点拒绝附加工具，": "additional_tools_rejected",
+        "端点拒绝工具结果断点，": "tool_breakpoint_rejected",
+        "端点拒绝检索范围参数，": "search_size_rejected",
+        "端点拒绝长时缓存，": "long_prefix_rejected",
+        "端点拒绝缓存对照参数，": "comparison_rejected",
+        "端点拒绝缓存参数，": "cache_rejected",
+    },
 }
 _CHANGES = {
     "首次": "first",
@@ -179,6 +189,34 @@ class _Summary:
         # model inputs in this scan, and never include the number in a report.
         self.images: OrderedDict[str, int] = OrderedDict()
 
+    def _phases(self, row: dict[str, int]):
+        """Only split a complete generation. Joining comparison lines by log id is ambiguous."""
+        rounds = row.get("轮次", 0)
+        initial, read = row.get("首轮输入", 0), row.get("首轮读取", -1)
+        remaining, cached = row["input_tokens"] - initial, row["cached_tokens"] - read
+        if not (
+            1 <= rounds <= 13
+            and initial > 0
+            and 0 <= read <= initial
+            and 0 <= cached <= remaining
+            and (rounds == 1) == (remaining == 0)
+        ):
+            return
+        self.events["initial_records"] += 1
+        self.events["initial_input"] += initial
+        self.events["initial_cached"] += read
+        self.events["initial_zero"] += int(read == 0)
+        if row.get("显式缓存") == 1:
+            self.events["explicit_records"] += 1
+            if 0 < row.get("续轮断点", 0) < rounds:
+                self.events["tool_breakpoints"] += row["续轮断点"]
+        elif row.get("显式缓存") == 0:
+            self.events["regular_records"] += 1
+        if rounds > 1:
+            self.events["continuation_records"] += rounds - 1
+            self.events["continuation_input"] += remaining
+            self.events["continuation_cached"] += cached
+
     def add(self, logger: str, body: str):
         if logger == "cli" and body.startswith("模型请求 "):
             self.images.clear()
@@ -232,6 +270,10 @@ class _Summary:
                 self.usage.cache([row])
                 if self.usage.cache_records > before:
                     self.reads[row["cached_tokens"]] += 1
+                    self._phases(row)
+                    long = row.get("ttl_12h_tokens", -1)
+                    if 0 <= long <= row.get("cache_write_tokens", -1):
+                        self.events["long_writes"] += long
                     for label, include in (
                         ("search", row.get("web_search_calls", 0) > 0),
                         ("changed_tools", row.get("工具切换") == 1),
@@ -245,6 +287,12 @@ class _Summary:
             tags = dict(part.split("=", 1) for part in body.split() if "=" in part)
             if change := _CHANGES.get(tags.get("首差")):
                 self.events[change] += 1
+            if tags.get("首差") == "首次" and tags.get("cached_tokens") == "0":
+                self.events["first_zero"] += 1
+            if tags.get("前缀时长") == "12h":
+                self.events["long_prefix"] += 1
+            if tags.get("背景断点") == "1":
+                self.events["context_marked"] += 1
             for kind in ("cache_hit", "cache_miss", "comparison_response_not_found", "unavailable"):
                 if tags.get("diagnostic") == kind:
                     self.events[kind] += 1

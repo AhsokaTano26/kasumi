@@ -38,6 +38,8 @@ class Request:
     drawing_blocked: bool = False
     # An explicitly authorized, single function turn. Deliver only its local receipt.
     required_action: str = ""
+    # A scoped history lookup may need the same evidence across local tool calls.
+    cache_context: bool = False
 
 
 class ModelError(Exception):

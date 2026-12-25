@@ -96,6 +96,8 @@ def model_limits(settings: Settings) -> str:
     if unlimited := set(settings.access.unlimited_users).difference(settings.access.owners):
         budget += f" · 免额度成员 {len(unlimited)} 人"
     cache = "开" if supported(opts, opts.model) else "关" if not opts.prompt_cache else "常规输入"
+    if cache == "开":
+        cache += f"（固定前缀 {opts.prompt_cache_prefix_ttl}）"
     concise = "关"
     if settings.chat.concise_replies:
         concise = (

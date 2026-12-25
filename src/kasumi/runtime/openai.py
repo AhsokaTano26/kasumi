@@ -14,6 +14,7 @@ from openai.types.chat import ChatCompletionContentPartParam, ChatCompletionMess
 from openai.types.responses import Response, ResponseInputContentParam, ResponseInputParam
 
 from kasumi.config import OpenAI
+from kasumi.core import quota
 from kasumi.core.drawing import Drawing, GeneratedImage, drawing_definition
 from kasumi.runtime import Action, ModelError, Request, cache
 from kasumi.runtime.calls import GUIDANCE, Calls, Step
@@ -277,7 +278,14 @@ class Runtime(AbstractAsyncContextManager):
         )
 
     def _response_plan(
-        self, request: Request, loop: Calls, effort: str | None, *, route: bool, concise: bool
+        self,
+        request: Request,
+        loop: Calls,
+        effort: str | None,
+        *,
+        route: bool,
+        concise: bool,
+        short: bool = False,
     ) -> _ResponsePlan:
         inputs = _response_input(request)
         functions = loop.schemas(chat=False)
@@ -295,19 +303,22 @@ class Runtime(AbstractAsyncContextManager):
             and request.cache_scope
             and request.stable_chars
             and cache.supported(self.config, request.model)
-            and not self.cache.disabled
+            and request.model not in self.cache.disabled
         )
+        features = self.cache.features[request.model]
         additions = []
-        if optimized and self.cache.additional_tools and request.tools:
+        volatile = set()
+        if optimized and request.tools:
             # URL and media enums belong only to this message. Do not cache them
             # with the reusable definition of an unrelated capability.
             volatile = {name for name, f in request.tools.functions.items() if f.turn_only}
-            additions = [f for f in functions if f["name"] in volatile]
-            functions = [f for f in functions if f["name"] not in volatile]
+            if features.additional_tools:
+                additions = [f for f in functions if f["name"] in volatile]
+                functions = [f for f in functions if f["name"] not in volatile]
         # Only the static draw schema can be present on a blocked turn in
         # an authorized chat. The executable registry is still per-message.
         restrict = (
-            optimized and request.drawing_blocked and self.cache.restrict_tools and not additions
+            optimized and request.drawing_blocked and features.restrict_tools and not additions
         )
         tools = list(functions)
         if restrict:
@@ -315,7 +326,7 @@ class Runtime(AbstractAsyncContextManager):
         guidance = GUIDANCE if tools else ""
         if request.web_search and self.config.web_search and not route:
             search = {"type": "web_search"}
-            if optimized and self.cache.search_size:
+            if optimized and features.search_size:
                 size = self.config.web_search_context_size
                 if size:
                     search["search_context_size"] = size
@@ -328,7 +339,9 @@ class Runtime(AbstractAsyncContextManager):
         if not optimized:
             return _ResponsePlan(inputs, tools, request.instructions + guidance)
         tools.sort(key=lambda t: (t["type"], t.get("name", "")))
-        inputs, instructions, kept = cache.render(request, inputs[-1], guidance)
+        inputs, instructions, kept = cache.render(
+            request, inputs[-1], guidance, recent_lookup=self.cache.recent_lookup(request)
+        )
         available = [t for t in tools if not (restrict and t.get("name") == "draw_image")]
         choice = None
         if restrict:
@@ -359,6 +372,9 @@ class Runtime(AbstractAsyncContextManager):
             kept,
             available=available + additions,
             low_verbosity=concise and self.config.supports_low_verbosity(request.model),
+            prefix_ttl="30m"
+            if short or (volatile and not additions)
+            else self.config.prompt_cache_prefix_ttl,
         )
         return _ResponsePlan(inputs, tools, instructions, comparison, choice)
 
@@ -373,15 +389,31 @@ class Runtime(AbstractAsyncContextManager):
         concise = request.concise and not route and not request.diagnostic
         low = concise and self.config.supports_low_verbosity(request.model)
         if protocol == "responses":
+            features = self.cache.features[request.model]
 
-            def prepare():
-                return self._response_plan(request, loop, effort, route=route, concise=concise)
+            def prepare(*, short=False):
+                return self._response_plan(
+                    request, loop, effort, route=route, concise=concise, short=short
+                )
 
             plan = prepare()
 
             async def respond(outputs: list[dict]) -> Step:
                 nonlocal plan
-                plan.inputs.extend(outputs)
+                original = None
+                if (
+                    outputs
+                    and plan.comparison
+                    and features.tool_breakpoints
+                    and loop.toolset
+                    and loop.rounds < loop.toolset.config.max_rounds
+                    and loop.count < loop.toolset.config.max_calls
+                    and cache.can_mark_batch(request, outputs)
+                ):
+                    original = plan.inputs + outputs
+                    plan.inputs = cache.continuation(plan.inputs, outputs)
+                else:
+                    plan.inputs.extend(outputs)
                 options = dict(
                     model=request.model,
                     max_output_tokens=limit,
@@ -392,7 +424,7 @@ class Runtime(AbstractAsyncContextManager):
                 while True:
                     comparison = plan.comparison
                     cache_options = (
-                        comparison.options(compare=self.cache.compare and not outputs)
+                        comparison.options(compare=features.compare and not outputs)
                         if comparison
                         else None
                     )
@@ -413,42 +445,74 @@ class Runtime(AbstractAsyncContextManager):
                             else None,
                         )
                         break
+                    except quota.QuotaExceeded:
+                        # Admission can reject the premium before any network I/O.
+                        if (
+                            outputs
+                            or exchange.metrics.rounds
+                            or not comparison
+                            or not comparison.extended
+                        ):
+                            raise
+                        plan = prepare(short=True)
                     except openai.BadRequestError as exc:
                         # A rejected format did not run inference. Never replay a tool
                         # call, a timeout or a request with an ambiguous billing status.
                         param = str(exc.param or "")
-                        if not comparison or outputs or exchange.started:
+                        if not comparison or exchange.started:
                             raise
-                        if plan.choice and (
+                        if outputs:
+                            # Only the newly attached boundary can be retried. Restore
+                            # the already executed results, never invoke the tool again.
+                            index = len(plan.inputs) - 1
+                            if original is None or param not in (
+                                f"input[{index}].output[0].prompt_cache_breakpoint",
+                                f"input.{index}.output.0.prompt_cache_breakpoint",
+                            ):
+                                raise
+                            plan.inputs, original = original, None
+                            features.tool_breakpoints = False
+                            log.warning("端点拒绝工具结果断点，保留已有工具结果和历史断点")
+                        elif comparison.extended and param.endswith("prompt_cache_breakpoint.ttl"):
+                            features.long_prefix = False
+                            log.warning("端点拒绝长时缓存，恢复短时前缀")
+                        elif plan.choice and (
                             param == "allowed_tools" or param.split(".", 1)[0] == "tool_choice"
                         ):
-                            self.cache.restrict_tools = False
+                            features.restrict_tools = False
                             log.warning("端点拒绝工具限制，移除本轮禁用的工具定义")
                         elif plan.rejected_addition(param):
-                            self.cache.additional_tools = False
+                            features.additional_tools = False
                             log.warning("端点拒绝附加工具，恢复在请求开头声明本轮工具")
                         elif param.endswith("search_context_size") and any(
                             "search_context_size" in tool for tool in plan.tools
                         ):
-                            self.cache.search_size = False
+                            features.search_size = False
                             log.warning("端点拒绝检索范围参数，恢复默认搜索上下文")
                         elif (
                             "comparison_response_id" in param
                             and "comparison_response_id" in cache_options
                         ):
-                            self.cache.compare = False
+                            features.compare = False
                             log.warning("端点拒绝缓存对照参数，停用服务端对照")
                         elif "prompt_cache" in param:
-                            self.cache.disabled = True
+                            self.cache.disabled.add(request.model)
                             log.warning("端点拒绝缓存参数，恢复常规输入")
                         else:
                             raise
-                        plan = prepare()
+                        if not outputs:
+                            plan = prepare()
                         if exchange.metrics.rounds and not exchange.metrics.rounds[-1]:
                             exchange.metrics.rounds.pop()
+                exchange.metrics.explicit = comparison is not None
+                exchange.metrics.tool_breakpoints += int(original is not None)
                 if comparison and not outputs:
                     exchange.metrics.tools_changed = comparison.tools_changed
                     self.cache.finish(comparison, response, request.log_id)
+                    if comparison.extended:
+                        # A 30m read can use the existing long coverage. Never buy
+                        # another 12h write on a tool continuation.
+                        plan.inputs[0]["content"][0]["prompt_cache_breakpoint"].pop("ttl")
                 text = _output(response, exchange.limit, markdown=request.markdown_citations)
                 calls = [
                     (item.call_id, item.name, item.arguments)

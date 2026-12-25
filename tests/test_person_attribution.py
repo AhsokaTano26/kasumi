@@ -71,7 +71,9 @@ async def test_history_tools_inherit_the_selected_account_and_cannot_widen_it(tm
         record(admin.archive, "我喜欢长笛", 16, sender="小夏", peer=OTHER)
         app.submit(mentioned("请总结 <@private-identifier> 的兴趣"))
         await app.drain()
-        box = app.model.prompts[-1].tools
+        prompt = app.model.prompts[-1]
+        assert prompt.cache_context and prompt.history == []
+        box = prompt.tools
         for q in (
             "recent",
             "recall",

@@ -318,6 +318,13 @@ class AgentHarness:
             ),
             stable_chars=len(stable),
             history_offset=offset,
+            cache_context=bool(
+                not turn.background
+                and subject
+                and evidence.text
+                and tools
+                and "qq_history" in tools.functions
+            ),
             concise=concise,
             drawing_blocked=not (turn.background or turn.file_check or drawing)
             and peer.can_draw(cfg),

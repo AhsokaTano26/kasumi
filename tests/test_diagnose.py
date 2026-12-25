@@ -216,7 +216,8 @@ async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, mo
         app.inspector.stats.started = 1
         log_file(tmp_path).write_text(
             entries(
-                "runtime.usage #1 生成完成 model=a input_tokens=1000 cached_tokens=500 web_search_calls=2 工具切换=1",
+                "runtime.usage #1 生成完成 model=a 轮次=3 input_tokens=1000 cached_tokens=500 web_search_calls=2 工具切换=1 首轮输入=400 首轮读取=100",
+                "runtime.openai 端点拒绝工具限制，移除本轮禁用的工具定义",
                 "runtime.usage #2 生成完成 model=a input_tokens=500 cached_tokens=0 web_search_calls=0 工具切换=1",
                 "runtime.usage #3 生成完成 model=a input_tokens=300 cached_tokens=200 web_search_calls=1 工具切换=0",
             )
@@ -227,6 +228,9 @@ async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, mo
         reply = api.answer(private)[0]
         assert "实际联网 2 次，缓存命中 53.8%" in reply
         assert "可用工具切换 2 次，缓存命中 33.3%" in reply
+        assert "首轮 1 次，缓存命中 25.0%" in reply
+        assert "本地工具续轮 2 次，缓存命中 66.7%" in reply
+        assert "工具限制" in reply
         group = send("/a diagnose", GROUP)
         await app.drain()
         assert "%" not in api.answer(group)[0]

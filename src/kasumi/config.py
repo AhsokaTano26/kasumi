@@ -91,6 +91,7 @@ class OpenAI(Options):
     web_search: bool = False
     web_search_context_size: Literal["low", "medium", "high"] | None = None
     prompt_cache: bool = True
+    prompt_cache_prefix_ttl: Literal["auto", "30m", "12h"] = "auto"
     web_search_groups: list[OpenID] = []
     web_search_terminal: bool = True
     image_model: ModelName | None = None
@@ -617,6 +618,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             "base_url": "OPENAI_BASE_URL",
             "model": "OPENAI_MODEL",
             "protocol": "OPENAI_PROTOCOL",
+            "prompt_cache_prefix_ttl": "KASUMI_PROMPT_CACHE_PREFIX_TTL",
             "image_model": "OPENAI_IMAGE_MODEL",
             "router_model": "OPENAI_ROUTER_MODEL",
             "router_api_key": "OPENAI_ROUTER_API_KEY",

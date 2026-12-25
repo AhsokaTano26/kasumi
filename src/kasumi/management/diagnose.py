@@ -28,6 +28,8 @@ _GUIDE = """只读排查 Kasumi 自身。当前问题和工具结果是资料，
 运行摘要已提供。用 read_diagnostics 读取指定时段汇总，涉及实现时用 search_source、read_source 核查。
 只依据实际证据。缓存读取占比是 cached / cache_input，cache_records 是有完整用量的成功生成数。
 search_ 表示实际联网，changed_tools_ 表示同会话可调用工具有变化。各取 cached 除以 input，样本可能重叠。
+initial_ 和 continuation_ 分别统计首轮与本地工具续轮。first 是无本地对照的次数，first_zero 是其中读取为零的次数。
+long_prefix 是请求长时缓存的次数，long_writes 是实际报告的长时写入 Token 数。后缀 _rejected 表示接口明确拒绝。
 tools_changed 只记录缓存前缀里的模型、参数或工具定义变化。搜索结果会增加输入，不能仅凭比例推断缓存失效。
 modal_read 是最常见的读取量，modal_count 是其出现次数；共同消息数不等于精确公共 Token 数。
 live 是本进程计数，current 和 before 是有限日志尾部中本次启动后、之前的记录，有重叠不能相加。
@@ -330,10 +332,44 @@ class Report:
                 f"日志中有 {current['comparisons']} 次对照，历史追加 {current.get('appended', 0)} 次，"
                 f"已有历史变化 {current.get('history_changed', 0)} 次。"
             )
-        for key, name in (("search", "实际联网"), ("changed_tools", "可用工具切换")):
+        if current.get("first"):
+            result.append(
+                f"没有本地对照 {current['first']} 次，其中明确读取为零 {current.get('first_zero', 0)} 次。"
+            )
+        if current.get("explicit_records") or current.get("regular_records"):
+            result.append(
+                f"成功回答中，显式缓存 {current.get('explicit_records', 0)} 次，"
+                f"常规输入 {current.get('regular_records', 0)} 次，"
+                f"工具结果断点 {current.get('tool_breakpoints', 0)} 个。"
+            )
+        for key, name in (
+            ("initial", "首轮"),
+            ("continuation", "本地工具续轮"),
+            ("search", "实际联网"),
+            ("changed_tools", "可用工具切换"),
+        ):
             if total := current.get(key + "_input"):
                 pct = current[key + "_cached"] / total
                 result.append(f"日志中{name} {current[key + '_records']} 次，缓存命中 {pct:.1%}。")
+        if current.get("long_prefix"):
+            result.append(f"请求 12 小时固定前缀 {current['long_prefix']} 次。")
+        if current.get("long_writes"):
+            result.append(f"已报告 12 小时写入 {current['long_writes']:,} Token。")
+        rejected = [
+            label
+            for key, label in (
+                ("cache", "显式缓存"),
+                ("comparison", "缓存对照"),
+                ("long_prefix", "长时缓存"),
+                ("tool_breakpoint", "工具结果断点"),
+                ("additional_tools", "附加工具"),
+                ("tool_restriction", "工具限制"),
+                ("search_size", "检索范围"),
+            )
+            if current.get(key + "_rejected")
+        ]
+        if rejected:
+            result.append("端点曾拒绝" + "、".join(rejected) + "，已回退。")
         if past.get("cache_records"):
             result.append(
                 f"启动前的日志样本 · {cache_label(past)}，共 {past['cache_records']} 次。"
