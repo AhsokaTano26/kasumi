@@ -295,8 +295,9 @@ class AgentHarness:
                 "不推断现实关系。群内惯用语只在当前群且合适时自然使用。"
                 "自然接续相关的事，别无端提起旧事或在回答中暴露内部记录编号。"
                 "问到人的变化时，按日期结合自述、话题和群内活动说明前后差别，不能从发言多少推断情绪或关系。"
-                "资料不足可用 qq_history 补查，仍不确定时说明。"
             )
+            if tools and "qq_history" in tools.functions:
+                dynamic += "资料不足可用 qq_history 补查，仍不确定时说明。"
         request = Request(
             turn.model,
             stable + dynamic + "\n" + self._guide(turn, drawing=drawing),
@@ -328,6 +329,7 @@ class AgentHarness:
             concise=concise,
             drawing_blocked=not (turn.background or turn.file_check or drawing)
             and peer.can_draw(cfg),
+            blocked_history_guide=channel.history_guide(peer) if channel and subject == "" else "",
         )
         log.info(
             "模型输入 %s %s 历史=%d 图片=%d PDF=%d 本地工具=%d 允许联网=%s "

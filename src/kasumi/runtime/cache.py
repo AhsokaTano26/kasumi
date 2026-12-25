@@ -220,6 +220,7 @@ class PromptCache:
             prior
             and prior.asked_history
             and time.monotonic() - prior.at <= 300
+            and not request.blocked_history_guide
             and request.tools
             and "qq_history" in request.tools.functions
         )

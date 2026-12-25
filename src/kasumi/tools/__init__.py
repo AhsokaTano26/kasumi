@@ -25,6 +25,15 @@ class Function:
     turn_only: bool = False
 
 
+def lookup_parameters() -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["query"],
+        "properties": {"query": {"type": "string"}},
+    }
+
+
 def lookup(description: str, stage: str, reader: Callable[[str], Awaitable[str]]) -> Function:
     """The adapter binds the chat. A model may only supply a short query."""
 
@@ -35,12 +44,7 @@ def lookup(description: str, stage: str, reader: Callable[[str], Awaitable[str]]
 
     return Function(
         description,
-        {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["query"],
-            "properties": {"query": {"type": "string"}},
-        },
+        lookup_parameters(),
         stage,
         handle,
     )

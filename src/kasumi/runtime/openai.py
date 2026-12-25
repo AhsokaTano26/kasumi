@@ -22,6 +22,7 @@ from kasumi.runtime.images import render
 from kasumi.runtime.streams import Exchange
 from kasumi.runtime.termination import response_stopped, stopped
 from kasumi.runtime.usage import ModelLog, trace_model_request
+from kasumi.tools import lookup_parameters
 
 log = logging.getLogger(__name__)
 
@@ -315,14 +316,22 @@ class Runtime(AbstractAsyncContextManager):
             if features.additional_tools:
                 additions = [f for f in functions if f["name"] in volatile]
                 functions = [f for f in functions if f["name"] not in volatile]
-        # Only the static draw schema can be present on a blocked turn in
-        # an authorized chat. The executable registry is still per-message.
-        restrict = (
-            optimized and request.drawing_blocked and features.restrict_tools and not additions
-        )
+        # Only advertise an inactive definition if it can also be excluded
+        # from tool_choice. These schemas never register executable handlers.
+        inactive = {}
+        if optimized and features.restrict_tools and not additions:
+            if request.drawing_blocked:
+                inactive["draw_image"] = drawing_definition()
+            if request.blocked_history_guide:
+                inactive["qq_history"] = {
+                    "type": "function",
+                    "name": "qq_history",
+                    "description": request.blocked_history_guide,
+                    "strict": True,
+                    "parameters": lookup_parameters(),
+                }
         tools = list(functions)
-        if restrict:
-            tools.append(drawing_definition())
+        tools.extend(inactive.values())
         guidance = GUIDANCE if tools else ""
         if request.web_search and self.config.web_search and not route:
             search = {"type": "web_search"}
@@ -342,9 +351,9 @@ class Runtime(AbstractAsyncContextManager):
         inputs, instructions, kept = cache.render(
             request, inputs[-1], guidance, recent_lookup=self.cache.recent_lookup(request)
         )
-        available = [t for t in tools if not (restrict and t.get("name") == "draw_image")]
+        available = [t for t in tools if t.get("name") not in inactive]
         choice = None
-        if restrict:
+        if inactive:
             permitted = [
                 {"type": "function", "name": t["name"]}
                 if t["type"] == "function"
@@ -356,7 +365,10 @@ class Runtime(AbstractAsyncContextManager):
                 if permitted
                 else "none"
             )
-            instructions += "\n本轮不能画图或改图，不要承诺已开始绘制。"
+            if "draw_image" in inactive:
+                instructions += "\n本轮不能画图或改图，不要承诺已开始绘制。"
+            if "qq_history" in inactive:
+                instructions += "\n本轮无法唯一确定人物，不能调用 qq_history，请先核实对象。"
         if additions:
             # Add per-message definitions after the last breakpoint. They stay in
             # place on tool continuations and are rebuilt from scratch next turn.

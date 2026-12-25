@@ -40,6 +40,8 @@ class Request:
     required_action: str = ""
     # A scoped history lookup may need the same evidence across local tool calls.
     cache_context: bool = False
+    # Static description only. The requested person could not be resolved.
+    blocked_history_guide: str = field(default="", repr=False)
 
 
 class ModelError(Exception):

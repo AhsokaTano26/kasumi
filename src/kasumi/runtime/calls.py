@@ -22,6 +22,7 @@ class Calls:
         self.action = request.required_action
         self.toolset = request.tools
         self.drawing_blocked = request.drawing_blocked
+        self.history_blocked = bool(request.blocked_history_guide)
         self.progress = request.progress
         self.rounds = 0
         self.count = 0
@@ -52,6 +53,8 @@ class Calls:
         specs = self.toolset.definitions()
         if self.drawing_blocked:
             specs = [spec for spec in specs if spec.get("name") != "draw_image"]
+        if self.history_blocked:
+            specs = [spec for spec in specs if spec.get("name") != "qq_history"]
         if chat:
             return [
                 {"type": "function", "function": {k: v for k, v in spec.items() if k != "type"}}
@@ -64,6 +67,8 @@ class Calls:
     ) -> list[dict] | Drawing:
         self.rounds += 1
         self.count += len(calls)
+        if self.history_blocked and any(name == "qq_history" for _, name, _ in calls):
+            raise ModelError("无法唯一确定发言者，请只 @ 一位群友或引用原消息。")
         if self.drawing_blocked and any(name == "draw_image" for _, name, _ in calls):
             raise ModelError("这条消息暂时不能画图，请直接告诉我想画什么，并补齐需要的参考图。")
         if (

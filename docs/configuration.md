@@ -347,7 +347,7 @@ Kasumi 将固定的人设和回复规则放在输入开头，按[官方提示缓
 
 如果本轮仍有工具调用次数和轮次可用，且背景、问题和这批工具结果合计至少 512 字符，Kasumi 在该批最后一个结果后放短时断点。固定前缀始终保留，其余三个位置从旧到新轮换。移除断点不会删除内容。OpenAI 内置联网由服务端执行，无法在它的内部搜索步骤插入本地断点。
 
-在已获准画图的聊天里，画图定义尽量保持不变。若当前消息不允许画图，Kasumi 会用 [`allowed_tools`](https://developers.openai.com/api/docs/guides/function-calling#tool-choice) 只开放本轮能用的工具，其他工具也不可用时设为 `none`。本地不会给受限消息注册画图处理函数，实际生成前仍会再次核对权限。聊天本身没有画图权限时不会发送画图定义。若接口拒绝限制参数，程序会先去掉被禁用的工具再发送。
+会话已获准画图或查历史时，尽量保持对应工具的定义不变。比如无法唯一确定群友时，Kasumi 会用 [`allowed_tools`](https://developers.openai.com/api/docs/guides/function-calling#tool-choice) 禁用 `qq_history`，只开放本轮能用的工具。全部受限时用 `none`。受限工具没有可调用的本地处理函数，实际执行前仍会复核权限。未授权的聊天、需要附加当轮工具或接口拒绝限制参数时，直接省略受限定义。
 
 指定网页和音频转写的参数取决于本条消息。Kasumi 用 [`additional_tools`](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input) 把当轮定义放在历史断点之后。收到下一条消息时会重新生成参数，不沿用之前工具定义里的网址或视频编号。工具调用的后续轮次沿用相同定义和限制，已执行的工具不会因格式回退而重放。
 
