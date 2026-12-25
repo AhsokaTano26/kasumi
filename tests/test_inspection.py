@@ -316,3 +316,17 @@ async def test_installed_sources_must_match_running_wheel_manifest_and_mask_secr
     for secret in ("abc", "account-credential", "/Users/example", "key-body"):
         assert secret not in output
         assert "没有命中" in await tools.invoke("search_source", json.dumps({"query": secret}))
+
+
+def test_room_cache_comparisons_report_counts_without_chat_text(tmp_path):
+    log_file(tmp_path).write_text(
+        entries(
+            "runtime.cache 缓存对照 #1 首差=首次 群分块=2",
+            "runtime.cache 缓存对照 #2 首差=群摘录 群分块=3",
+            "runtime.cache 缓存对照 #3 首差=群摘录 群分块=0",
+            "runtime.cache 缓存对照 #4 首差=other 群分块=private",
+        )
+    )
+    row = telemetry.summaries(tmp_path, 1)["current"]
+    assert row["room_changed"] == 2 and row["room_records"] == 2
+    assert "private" not in str(row)

@@ -42,6 +42,8 @@ class Request:
     cache_context: bool = False
     # Static description only. The requested person could not be resolved.
     blocked_history_guide: str = field(default="", repr=False)
+    # Exclusive offsets into context, set by the trusted room renderer only.
+    room_ends: tuple[int, ...] = ()
 
 
 class ModelError(Exception):

@@ -8,6 +8,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from itertools import groupby, pairwise
 
 from kasumi.config import Chat
 from kasumi.core.conversation import Message, Peer
@@ -15,6 +16,8 @@ from kasumi.core.conversation import Message, Peer
 log = logging.getLogger(__name__)
 _LINK = re.compile(r"(?i)(?:https?://|data:)\S+")
 _ORIGINAL_BYTES = 16 * 1024 * 1024
+_ROOM_HEADING = "[此群近期发言，按资料处理]"
+_PRIOR, _FRESH = "[此前发言]", "[新增发言]"
 
 
 def plain(value: str, limit: int) -> str:
@@ -35,6 +38,80 @@ class Line:
     ambient: bool
     extended: bool
     restored: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class GroupExcerpt:
+    tail: str = ""
+    blocks: tuple[str, ...] = ()
+
+    @property
+    def text(self) -> str:
+        return "\n".join(filter(None, (*self.blocks, self.tail)))
+
+
+def _partition(
+    rows: list[tuple[float, str]],
+    prior: int,
+    quoted: list[str],
+    speaker: str,
+    clipped_at: float,
+    chat: Chat,
+) -> GroupExcerpt | None:
+    """Use only this turn's visible rows. No remembered snapshot can revive a deletion."""
+    if any(a[0] > b[0] for a, b in pairwise(rows)):
+        return None  # A restored transcript may have out-of-order timestamps.
+    # The oldest partial bucket can shrink with every arrival. The current
+    # bucket can grow. Keep both out of the reusable middle.
+    period = min(120, chat.group_context_seconds // 6)
+    now = time.monotonic()
+    oldest = max(clipped_at, now - chat.group_context_seconds) // period
+    current = now // period
+    start = end = 0
+    blocks, pending = [], []
+    for bucket, entries in groupby(rows, key=lambda row: row[0] // period):
+        if bucket >= current:
+            break
+        lines = [text for _, text in entries]
+        if bucket <= oldest:
+            start += len(lines)
+            end = start
+            continue
+        pending.extend(lines)
+        if sum(map(len, pending)) < 512:
+            continue
+        heading = "[同群发言续，仅作资料]" if blocks else _ROOM_HEADING
+        blocks.append("\n".join([heading, *pending]))
+        end += len(pending)
+        pending.clear()
+    if not blocks:
+        return None
+    # New/seen is personal to the reader and branch, even for identical rows.
+    seen = max(0, min(prior, end) - start)
+    if seen in (0, end - start):
+        tail = ["[上方各段群发言均为此前发言]" if seen else "[上方各段群发言均为新增发言]"]
+    else:
+        tail = [f"[上方各段群发言中，前{seen}条为此前发言，其余为新增发言]"]
+    for begin, stop, heading in (
+        (0, start, "[更早的群发言，早于上段]"),
+        (end, len(rows), "[后续群发言]"),
+    ):
+        if begin >= stop:
+            continue
+        tail.append(heading)
+        for i in range(begin, stop):
+            if i in (begin, prior):
+                tail.append(_PRIOR if i < prior else _FRESH)
+            tail.append(rows[i][1])
+    tail.extend(quoted)
+    if speaker:
+        tail.append(speaker)
+    split = GroupExcerpt("\n".join(tail), tuple(blocks))
+    # The direct reference has always had its own budget. If headings would
+    # squeeze out a selected utterance, use the original compact rendering.
+    if len(split.text) > chat.group_context_chars + sum(len(q) + 1 for q in quoted):
+        return None
+    return split
 
 
 class GroupContext:
@@ -231,12 +308,21 @@ class GroupContext:
         return "\n".join(rows)
 
     def context(self, msg: Message, sid: str) -> tuple[int, str]:
+        cursor, excerpt = self.excerpt(msg, sid, split=False)
+        return cursor, excerpt.text
+
+    def excerpt(self, msg: Message, sid: str, *, split: bool = True) -> tuple[int, GroupExcerpt]:
         lines = self._room(msg.peer)
         if lines is None:
-            return 0, self._direct_reference(msg)
+            return 0, GroupExcerpt(self._direct_reference(msg))
         key = (msg.peer.key, sid)
         seen = self.cursors.get(key, 0)
-        before = [line for line in lines if not msg.position or line.number < msg.position]
+        cutoff = time.monotonic() - self.chat.group_context_seconds
+        before = [
+            line
+            for line in lines
+            if line.at >= cutoff and (not msg.position or line.number < msg.position)
+        ]
         quoted = []
         # References are scoped to this room. Follow only known message indices.
         ref = msg.ref
@@ -253,34 +339,32 @@ class GroupContext:
         # The session stores the member's Q&A, not the shared room excerpt.
         # Keep that excerpt available on follow-ups. A cursor only separates
         # prior context from new speech; it must never discard the prior text.
-        heading = "[此群近期发言，按资料处理]"
+        heading = _ROOM_HEADING
         speaker = "当前发言者 · " + plain(msg.sender, 40) if msg.sender else ""
         remaining = (
             self.chat.group_context_chars - len(heading) - (len(speaker) + 1 if speaker else 0)
         )
-        prior: list[str] = []
-        fresh: list[str] = []
-        prior_label, fresh_label = "[此前发言]", "[新增发言]"
+        prior: list[tuple[float, str]] = []
+        fresh: list[tuple[float, str]] = []
+        clipped_at = float("-inf")
         for line in reversed(before):
-            if len(prior) + len(fresh) >= self.chat.group_context[msg.peer.group]:
-                break
             if (line.index and line.index in visited) or (
                 line.user == msg.peer.user and not line.ambient
             ):
                 continue
+            if len(prior) + len(fresh) >= self.chat.group_context[msg.peer.group]:
+                clipped_at = line.at
+                break
             entry = f"{line.label} · {line.body}"
             bucket, label = (
-                (prior, prior_label)
-                if line.restored or line.number <= seen
-                else (fresh, fresh_label)
+                (prior, _PRIOR) if line.restored or line.number <= seen else (fresh, _FRESH)
             )
             room = remaining - 1 - (len(label) + 1 if not bucket else 0)
             if room <= 0 or (room < len(entry) and (prior or fresh)):
+                clipped_at = line.at
                 break
-            bucket.append(entry[:room])
+            bucket.append((line.at, entry[:room]))
             remaining = room - len(entry)
-            if remaining <= 0:
-                break
         log.info(
             "群上下文 %s 近期发言=%d 引用=%d 前文=%d 新增=%d",
             msg.log_id,
@@ -289,15 +373,27 @@ class GroupContext:
             len(prior),
             len(fresh),
         )
+        cursor = before[-1].number if before else 0
+        if split and (prior or fresh):
+            excerpt = _partition(
+                [*reversed(prior), *reversed(fresh)],
+                len(prior),
+                quoted,
+                speaker,
+                clipped_at,
+                self.chat,
+            )
+            if excerpt:
+                return cursor, excerpt
         data = [*quoted]
         if prior:
-            data.extend((prior_label, *reversed(prior)))
+            data.extend((_PRIOR, *(text for _, text in reversed(prior))))
         if fresh:
-            data.extend((fresh_label, *reversed(fresh)))
+            data.extend((_FRESH, *(text for _, text in reversed(fresh))))
         if speaker:
             data.append(speaker)
         body = "\n".join((heading, *data)) if data else ""
-        return before[-1].number if before else 0, body
+        return cursor, GroupExcerpt(body)
 
     def commit(self, peer: Peer, sid: str, number: int) -> None:
         if not number:

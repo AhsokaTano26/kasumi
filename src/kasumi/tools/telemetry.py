@@ -17,7 +17,7 @@ _ENTRY = re.compile(
 )
 _NUMBER = re.compile(
     r"(?:^| )(input_tokens|cached_tokens|cache_write_tokens|模型耗时|共同历史消息|"
-    r"首轮输入|首轮读取|轮次|ttl_12h_tokens|显式缓存|续轮断点|"
+    r"首轮输入|首轮读取|轮次|ttl_12h_tokens|显式缓存|续轮断点|群分块|"
     r"cache_missed_tokens|comparison_reusable_tokens|web_search_calls|工具切换|历史|图片|收到|成功)=([0-9]{1,10})(?:ms)?(?= |$)"
 )
 _REF = r"(?:#[0-9]+(?:\+#[0-9]+)*|-)"
@@ -111,6 +111,7 @@ _CHANGES = {
     "历史问": "history_changed",
     "历史答": "history_changed",
     "历史追加": "appended",
+    "群摘录": "room_changed",
     "背景": "context_changed",
     "本轮": "question_changed",
     "相同": "same",
@@ -303,6 +304,8 @@ class _Summary:
                     self.events["max_shared_messages"] = max(
                         self.events["max_shared_messages"], int(value)
                     )
+                elif name == "群分块" and 0 < int(value) <= 100:
+                    self.events["room_records"] += 1
                 elif name in ("cache_missed_tokens", "comparison_reusable_tokens"):
                     self.events[name] += int(value)
         elif logger == "core.harness" and body.startswith("模型输入 "):

@@ -11,6 +11,7 @@ from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.conversation import Message, Persona, persona, reply_guide
 from kasumi.core.drawing import Drawing, GeneratedImage
+from kasumi.core.groups import GroupExcerpt
 from kasumi.core.local_images import folders
 from kasumi.core.memory import context_for
 from kasumi.core.sessions import Store
@@ -40,6 +41,7 @@ class AgentTurn:
     can_deliver: Callable[[], bool] | None = None
     file_check: Callable[[], None] | None = None
     excerpts: tuple[str, ...] = ()
+    room: GroupExcerpt = GroupExcerpt()
 
 
 @dataclass(frozen=True, repr=False)
@@ -214,7 +216,8 @@ class AgentHarness:
             context.append(await channel.profiles.describe(msg))
         if not turn.background:
             context.extend((msg.handoff, *turn.excerpts, *turn.context))
-        background = "\n".join(filter(None, context))
+        room = turn.room if not turn.background else GroupExcerpt()
+        background = "\n".join(filter(None, (*context, room.text)))
         offset, history = self.store.window(peer.key, turn.sid)
         evidence = (
             await channel.recall.context(msg, history, background, turn.sid) if channel else None
@@ -224,12 +227,15 @@ class AgentHarness:
             # Previous QA, shared group context, profiles of the requester and
             # cross-branch summaries may all describe a different person.
             offset, history = 0, []
+            room = GroupExcerpt()
             own = ""
             if subject == peer.user and channel and cfg.memory.enabled:
                 own = channel.archive.portraits.speaker(
                     peer, reports_before=msg.history_before
                 ).text
             background = "\n".join(filter(None, (own, *turn.excerpts)))
+        elif room.blocks:
+            background = "\n".join(filter(None, (*context, room.tail)))
         if evidence and evidence.text:
             background = "\n".join(filter(None, (background, evidence.text)))
         if channel and subject in (None, peer.user):
@@ -298,6 +304,11 @@ class AgentHarness:
             )
             if tools and "qq_history" in tools.functions:
                 dynamic += "资料不足可用 qq_history 补查，仍不确定时说明。"
+        prefix = "[对话背景]\n"
+        room_ends = []
+        for block in room.blocks:
+            prefix += block + "\n"
+            room_ends.append(len(prefix))
         request = Request(
             turn.model,
             stable + dynamic + "\n" + self._guide(turn, drawing=drawing),
@@ -307,7 +318,8 @@ class AgentHarness:
             pdf=turn.pdf,
             web_search=not turn.file_check and peer.can_search(cfg),
             markdown_citations=msg.markdown and not turn.background,
-            context=f"[对话背景]\n{background}" if background else "",
+            context=prefix + background if background or room.blocks else "",
+            room_ends=tuple(room_ends),
             tools=tools,
             progress=advance,
             on_text=stream if turn.on_text and not turn.background else None,

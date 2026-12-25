@@ -332,6 +332,11 @@ class Report:
                 f"日志中有 {current['comparisons']} 次对照，历史追加 {current.get('appended', 0)} 次，"
                 f"已有历史变化 {current.get('history_changed', 0)} 次。"
             )
+        if current.get("room_records") or current.get("room_changed"):
+            result.append(
+                f"群发言分块 {current.get('room_records', 0)} 次，"
+                f"首处差异在群摘录 {current.get('room_changed', 0)} 次。"
+            )
         if current.get("first"):
             result.append(
                 f"没有本地对照 {current['first']} 次，其中明确读取为零 {current.get('first_zero', 0)} 次。"

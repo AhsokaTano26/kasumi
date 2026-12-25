@@ -8,6 +8,7 @@ import secrets
 import time
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
+from itertools import pairwise
 
 from kasumi.config import OpenAI
 from kasumi.runtime import Request
@@ -50,6 +51,17 @@ def _text(text: str, *, mark: bool) -> list[dict]:
     return [item]
 
 
+def _room_ends(request: Request) -> tuple[int, ...]:
+    """Don't displace a longer reusable personal conversation with a volatile room."""
+    ends = request.room_ends
+    if not ends or request.images or request.pdf:
+        return ()
+    if any(b <= a for a, b in pairwise((0, *ends))) or ends[-1] > len(request.context):
+        return ()
+    history_chars = sum(len(question) + len(answer) for question, answer in request.history)
+    return ends if ends[-1] >= max(_MIN_SUFFIX, history_chars) else ()
+
+
 def render(
     request: Request, latest: dict, guidance: str, *, recent_lookup: bool = False
 ) -> tuple[list[dict], str, int]:
@@ -58,9 +70,11 @@ def render(
     prefix = request.instructions[: request.stable_chars] + guidance
     tail = request.instructions[request.stable_chars :].strip()
     messages = [{"role": "developer", "content": _text(prefix, mark=True)}]
+    ends = _room_ends(request)
+    background = request.context[ends[-1] :] if ends else request.context
     evidence = (
         (request.cache_context or recent_lookup)
-        and len(request.context) >= _MIN_SUFFIX
+        and len(background) >= _MIN_SUFFIX
         and not (request.images or request.pdf)
     )
     # Keep the chronological main block append-only between four-turn boundaries.
@@ -69,9 +83,18 @@ def render(
     stride = 4 if len(history) >= 12 else 2 if len(history) >= 6 else 1
     earlier = -request.history_offset % stride
     stable = history[earlier:]
+    # Leave a boundary at the previous completed slice when space permits.
+    # Every slice is rendered afresh; the offsets never come from parsing chat.
+    slots = 3 - int(evidence)
+    room_marks = min(len(ends), max(1, slots - len(stable)))
+    start = 0
+    for index, end in enumerate(ends):
+        block = _text(request.context[start:end], mark=index >= len(ends) - room_marks)
+        messages.append({"role": "user", "content": block})
+        start = end
     for index, (user, answer) in enumerate(stable):
         # The current question and ordinary, changing background stay outside the last mark.
-        mark = index >= len(stable) - (2 if evidence else 3)
+        mark = index >= len(stable) - (slots - room_marks)
         messages.append({"role": "user", "content": _text(user, mark=mark)})
         messages.append({"role": "assistant", "content": answer})
     if earlier:
@@ -83,8 +106,8 @@ def render(
                 + appendix,
             }
         )
-    if request.context:
-        content = _text(request.context, mark=True) if evidence else request.context
+    if background:
+        content = _text(background, mark=True) if evidence else background
         messages.append({"role": "user", "content": content})
     messages.append(latest)
     return messages, tail, len(stable)
@@ -244,14 +267,17 @@ class PromptCache:
     ) -> Comparison:
         layout = [("模型或工具", self._hash((request.model, effort, low_verbosity, tools)))]
         evidence = False
+        room = len(_room_ends(request))
         for index, msg in enumerate(messages):
             if msg.get("type") == "additional_tools":
                 layout.append(("本轮工具", self._hash(msg["tools"])))
                 continue
             if index == 0:
                 kind = "常驻指令"
-            elif index <= 2 * history:
-                kind = "历史问" if index % 2 else "历史答"
+            elif index <= room:
+                kind = "群摘录"
+            elif index <= room + 2 * history:
+                kind = "历史问" if (index - room) % 2 else "历史答"
             elif index == len(messages) - 1:
                 kind = "本轮"
             else:
@@ -263,7 +289,7 @@ class PromptCache:
                 and len(content) == 1
                 and content[0]["type"] == "input_text"
             ):
-                if kind == "背景" and "prompt_cache_breakpoint" in content[0]:
+                if kind in ("背景", "群摘录") and "prompt_cache_breakpoint" in content[0]:
                     evidence = True
                 digest = self._hash(content[0]["text"])
             elif isinstance(content, list):
@@ -355,7 +381,7 @@ class PromptCache:
             "缓存对照 %s 连续历史=%d 共同历史消息=%d 首差=%s 位置=%d "
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
-            "前缀时长=%s 背景断点=%d",
+            "前缀时长=%s 背景断点=%d 群分块=%d",
             log_id,
             comparison.history,
             common,
@@ -370,4 +396,5 @@ class PromptCache:
             number("cache_missed_tokens"),
             "12h" if comparison.extended else "30m",
             int(comparison.evidence),
+            sum(kind == "群摘录" for kind, _ in comparison.layout),
         )

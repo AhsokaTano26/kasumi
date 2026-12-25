@@ -1220,7 +1220,12 @@ class Engine:
                 excerpts.extend(reading.excerpts)
             job.enter("加载人格和记忆")
             job.seen, notes = self.store.notes(peer.key, job.sid)
-            job.group_seen, group = self.groups.context(message, job.sid)
+            job.group_seen, group = self.groups.excerpt(
+                message,
+                job.sid,
+                split=self.config.openai.prompt_cache
+                and not (images or pdf or reading or excerpts),
+            )
             reply = await self.harness.ask(
                 AgentTurn(
                     message,
@@ -1230,7 +1235,8 @@ class Engine:
                     images=images,
                     pdf=pdf,
                     excerpts=tuple(excerpts),
-                    context=(*notes, group),
+                    context=tuple(notes),
+                    room=group,
                     style=self._style(peer),
                     progress=job.advance,
                     file_check=reading.verify if reading else None,
