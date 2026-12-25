@@ -51,15 +51,20 @@ def _text(text: str, *, mark: bool) -> list[dict]:
     return [item]
 
 
-def _room_ends(request: Request) -> tuple[int, ...]:
+def _prefix_ends(request: Request) -> tuple[tuple[int, ...], int]:
     """Don't displace a longer reusable personal conversation with a volatile room."""
     ends = request.room_ends
-    if not ends or request.images or request.pdf:
-        return ()
-    if any(b <= a for a, b in pairwise((0, *ends))) or ends[-1] > len(request.context):
-        return ()
-    history_chars = sum(len(question) + len(answer) for question, answer in request.history)
-    return ends if ends[-1] >= max(_MIN_SUFFIX, history_chars) else ()
+    if request.images or request.pdf:
+        return (), 0
+    if ends:
+        history_chars = sum(len(question) + len(answer) for question, answer in request.history)
+        if any(b <= a for a, b in pairwise((0, *ends))) or not max(
+            _MIN_SUFFIX, history_chars
+        ) <= ends[-1] <= len(request.context):
+            return (), 0
+    start = ends[-1] if ends else 0
+    profile = request.profile_end
+    return ends, profile if start < profile <= len(request.context) else 0
 
 
 def render(
@@ -70,11 +75,14 @@ def render(
     prefix = request.instructions[: request.stable_chars] + guidance
     tail = request.instructions[request.stable_chars :].strip()
     messages = [{"role": "developer", "content": _text(prefix, mark=True)}]
-    ends = _room_ends(request)
-    background = request.context[ends[-1] :] if ends else request.context
+    ends, profile = _prefix_ends(request)
+    offset = profile or (ends[-1] if ends else 0)
+    cutoff = request.evidence_end or len(request.context)
+    # A retrieved passage has a real end. Leave mutable notes and the current
+    # sender after it even when they use the same labels as an archive extract.
     evidence = (
         (request.cache_context or recent_lookup)
-        and len(background) >= _MIN_SUFFIX
+        and offset + _MIN_SUFFIX <= cutoff <= len(request.context)
         and not (request.images or request.pdf)
     )
     # Keep the chronological main block append-only between four-turn boundaries.
@@ -92,6 +100,10 @@ def render(
         block = _text(request.context[start:end], mark=index >= len(ends) - room_marks)
         messages.append({"role": "user", "content": block})
         start = end
+    if profile:
+        mark = slots > room_marks + len(stable)
+        block = _text(request.context[start:profile], mark=mark)
+        messages.append({"role": "user", "content": block})
     for index, (user, answer) in enumerate(stable):
         # The current question and ordinary, changing background stay outside the last mark.
         mark = index >= len(stable) - (slots - room_marks)
@@ -106,9 +118,12 @@ def render(
                 + appendix,
             }
         )
-    if background:
-        content = _text(background, mark=True) if evidence else background
+    if evidence:
+        content = _text(request.context[offset:cutoff], mark=True)
         messages.append({"role": "user", "content": content})
+        offset = cutoff
+    if background := request.context[offset:]:
+        messages.append({"role": "user", "content": background})
     messages.append(latest)
     return messages, tail, len(stable)
 
@@ -205,7 +220,10 @@ class Comparison:
             zip(self.layout, self.previous.layout, strict=False)
         ):
             if kind != prior_kind or digest != old:
-                if kind == "历史问" and prior_kind in ("背景", "本轮工具", "本轮"):
+                for block in ("群摘录", "人物档案"):
+                    if block in (kind, prior_kind):
+                        return block, index, common
+                if kind == "历史问" and prior_kind in ("背景", "历史证据", "本轮工具", "本轮"):
                     return "历史追加", index, common
                 if "本轮工具" in (kind, prior_kind):
                     return "本轮工具", index, common
@@ -267,17 +285,20 @@ class PromptCache:
     ) -> Comparison:
         layout = [("模型或工具", self._hash((request.model, effort, low_verbosity, tools)))]
         evidence = False
-        room = len(_room_ends(request))
+        ends, profile = _prefix_ends(request)
+        prefix_count = len(ends) + bool(profile)
         for index, msg in enumerate(messages):
             if msg.get("type") == "additional_tools":
                 layout.append(("本轮工具", self._hash(msg["tools"])))
                 continue
             if index == 0:
                 kind = "常驻指令"
-            elif index <= room:
+            elif index <= len(ends):
                 kind = "群摘录"
-            elif index <= room + 2 * history:
-                kind = "历史问" if (index - room) % 2 else "历史答"
+            elif index <= prefix_count:
+                kind = "人物档案"
+            elif index <= prefix_count + 2 * history:
+                kind = "历史问" if (index - prefix_count) % 2 else "历史答"
             elif index == len(messages) - 1:
                 kind = "本轮"
             else:
@@ -289,8 +310,13 @@ class PromptCache:
                 and len(content) == 1
                 and content[0]["type"] == "input_text"
             ):
-                if kind in ("背景", "群摘录") and "prompt_cache_breakpoint" in content[0]:
+                if (
+                    kind in ("背景", "群摘录", "人物档案")
+                    and "prompt_cache_breakpoint" in content[0]
+                ):
                     evidence = True
+                    if kind == "背景" and request.evidence_end:
+                        kind = "历史证据"
                 digest = self._hash(content[0]["text"])
             elif isinstance(content, list):
                 digest = self._hash(
@@ -381,7 +407,7 @@ class PromptCache:
             "缓存对照 %s 连续历史=%d 共同历史消息=%d 首差=%s 位置=%d "
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
-            "前缀时长=%s 背景断点=%d 群分块=%d",
+            "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d",
             log_id,
             comparison.history,
             common,
@@ -397,4 +423,6 @@ class PromptCache:
             "12h" if comparison.extended else "30m",
             int(comparison.evidence),
             sum(kind == "群摘录" for kind, _ in comparison.layout),
+            int(any(kind == "人物档案" for kind, _ in comparison.layout)),
+            int(any(kind == "历史证据" for kind, _ in comparison.layout)),
         )

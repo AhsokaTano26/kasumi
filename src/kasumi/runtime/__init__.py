@@ -44,6 +44,8 @@ class Request:
     blocked_history_guide: str = field(default="", repr=False)
     # Exclusive offsets into context, set by the trusted room renderer only.
     room_ends: tuple[int, ...] = ()
+    profile_end: int = 0
+    evidence_end: int = 0
 
 
 class ModelError(Exception):

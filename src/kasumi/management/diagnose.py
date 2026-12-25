@@ -337,6 +337,16 @@ class Report:
                 f"群发言分块 {current.get('room_records', 0)} 次，"
                 f"首处差异在群摘录 {current.get('room_changed', 0)} 次。"
             )
+        if (
+            current.get("profile_records")
+            or current.get("profile_changed")
+            or current.get("evidence_records")
+        ):
+            result.append(
+                f"人物档案分段 {current.get('profile_records', 0)} 次，"
+                f"首处差异为档案变化 {current.get('profile_changed', 0)} 次，"
+                f"历史证据分段 {current.get('evidence_records', 0)} 次。"
+            )
         if current.get("first"):
             result.append(
                 f"没有本地对照 {current['first']} 次，其中明确读取为零 {current.get('first_zero', 0)} 次。"

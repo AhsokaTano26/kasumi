@@ -112,6 +112,8 @@ _CHANGES = {
     "历史答": "history_changed",
     "历史追加": "appended",
     "群摘录": "room_changed",
+    "人物档案": "profile_changed",
+    "历史证据": "evidence_changed",
     "背景": "context_changed",
     "本轮": "question_changed",
     "相同": "same",
@@ -294,6 +296,10 @@ class _Summary:
                 self.events["long_prefix"] += 1
             if tags.get("背景断点") == "1":
                 self.events["context_marked"] += 1
+            if tags.get("档案分段") == "1":
+                self.events["profile_records"] += 1
+            if tags.get("证据分段") == "1":
+                self.events["evidence_records"] += 1
             for kind in ("cache_hit", "cache_miss", "comparison_response_not_found", "unavailable"):
                 if tags.get("diagnostic") == kind:
                     self.events[kind] += 1

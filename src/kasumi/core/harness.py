@@ -25,6 +25,30 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _join(*parts: str) -> str:
+    return "\n".join(filter(None, parts))
+
+
+def _background(
+    room: GroupExcerpt, profile: str, evidence: str, live: str
+) -> tuple[str, tuple[int, ...], int, int]:
+    """Offsets address the single copy in Request.context, never user-supplied delimiters."""
+    if not (room.blocks or profile or evidence or live):
+        return "", (), 0, 0
+    text = "[对话背景]\n"
+    room_ends = []
+    for block in room.blocks:
+        text += block + "\n"
+        room_ends.append(len(text))
+    if profile:
+        text += profile + "\n"
+    profile_end = len(text) if profile else 0
+    if evidence:
+        text += evidence + "\n"
+    evidence_end = len(text) if evidence else 0
+    return text + live, tuple(room_ends), profile_end, evidence_end
+
+
 @dataclass(frozen=True, repr=False)
 class AgentTurn:
     message: Message
@@ -198,26 +222,26 @@ class AgentHarness:
         recalled = await context_for(cfg, self.store, peer, turn.sid, msg.text)
         # Background work cannot consume live channel tools, handoffs or reply controls.
         channel = None if turn.background or turn.file_check else self.admin
-        context = [recalled]
-        linked_owner = False
-        if self.admin and cfg.memory.enabled:
-            hints = self.admin.archive.portraits.speaker(peer)
-            context.append(hints.text)
-            linked_owner = hints.linked_owner
+        hints = (
+            self.admin.archive.portraits.speaker(peer)
+            if self.admin and cfg.memory.enabled
+            else None
+        )
         soul = await asyncio.to_thread(
             persona,
             cfg.home,
             peer,
             cfg.access,
             include_memory=cfg.memory.enabled,
-            linked_owner=linked_owner,
+            linked_owner=bool(hints and hints.linked_owner),
         )
+        context = []
         if channel:
             context.append(await channel.profiles.describe(msg))
         if not turn.background:
             context.extend((msg.handoff, *turn.excerpts, *turn.context))
         room = turn.room if not turn.background else GroupExcerpt()
-        background = "\n".join(filter(None, (*context, room.text)))
+        background = _join(recalled, hints.text if hints else "", *context, room.text)
         offset, history = self.store.window(peer.key, turn.sid)
         evidence = (
             await channel.recall.context(msg, history, background, turn.sid) if channel else None
@@ -228,19 +252,12 @@ class AgentHarness:
             # cross-branch summaries may all describe a different person.
             offset, history = 0, []
             room = GroupExcerpt()
-            own = ""
+            recalled, hints, context = "", None, list(turn.excerpts)
             if subject == peer.user and channel and cfg.memory.enabled:
-                own = channel.archive.portraits.speaker(
-                    peer, reports_before=msg.history_before
-                ).text
-            background = "\n".join(filter(None, (own, *turn.excerpts)))
-        elif room.blocks:
-            background = "\n".join(filter(None, (*context, room.tail)))
-        if evidence and evidence.text:
-            background = "\n".join(filter(None, (background, evidence.text)))
-        if channel and subject in (None, peer.user):
-            if annotations := await channel.library.hints(peer):
-                background = "\n".join(filter(None, (background, annotations)))
+                hints = channel.archive.portraits.speaker(peer, reports_before=msg.history_before)
+        annotations = (
+            await channel.library.hints(peer) if channel and subject in (None, peer.user) else ""
+        )
         advance("生成回答")
         drawing = self._can_draw(turn)
         tools = (
@@ -304,11 +321,31 @@ class AgentHarness:
             )
             if tools and "qq_history" in tools.functions:
                 dynamic += "资料不足可用 qq_history 补查，仍不确定时说明。"
-        prefix = "[对话背景]\n"
-        room_ends = []
-        for block in room.blocks:
-            prefix += block + "\n"
-            room_ends.append(len(prefix))
+        partition = cfg.openai.prompt_cache and not (
+            turn.background or turn.file_check or turn.images or turn.pdf or turn.excerpts
+        )
+        sourced = bool(
+            partition
+            and evidence
+            and evidence.text
+            and subject != ""
+            and (subject or evidence.count)
+            and tools
+            and "qq_history" in tools.functions
+        )
+        profile = _join(hints.stable if hints else "", annotations) if partition else ""
+        facts = evidence.text if evidence else ""
+        live = _join(
+            recalled,
+            (hints.recent if partition else hints.text) if hints else "",
+            *context,
+            room.tail,
+            "" if sourced else facts,
+            "" if partition else annotations,
+        )
+        body, ends, profile_end, evidence_end = _background(
+            room, profile, facts if sourced else "", live
+        )
         request = Request(
             turn.model,
             stable + dynamic + "\n" + self._guide(turn, drawing=drawing),
@@ -318,8 +355,10 @@ class AgentHarness:
             pdf=turn.pdf,
             web_search=not turn.file_check and peer.can_search(cfg),
             markdown_citations=msg.markdown and not turn.background,
-            context=prefix + background if background or room.blocks else "",
-            room_ends=tuple(room_ends),
+            context=body,
+            room_ends=ends,
+            profile_end=profile_end,
+            evidence_end=evidence_end,
             tools=tools,
             progress=advance,
             on_text=stream if turn.on_text and not turn.background else None,
@@ -331,13 +370,7 @@ class AgentHarness:
             ),
             stable_chars=len(stable),
             history_offset=offset,
-            cache_context=bool(
-                not turn.background
-                and subject
-                and evidence.text
-                and tools
-                and "qq_history" in tools.functions
-            ),
+            cache_context=sourced,
             concise=concise,
             drawing_blocked=not (turn.background or turn.file_check or drawing)
             and peer.can_draw(cfg),
