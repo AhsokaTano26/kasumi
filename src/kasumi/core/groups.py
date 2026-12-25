@@ -64,7 +64,9 @@ def _partition(
         return None  # A restored transcript may have out-of-order timestamps.
     # The oldest partial bucket can shrink with every arrival. The current
     # bucket can grow. Keep both out of the reusable middle.
-    period = min(120, chat.group_context_seconds // 6)
+    # Keep at least six slices in a short room window. Longer slices reduce
+    # cold writes in quiet rooms without delaying delivery of the live tail.
+    period = min(180, chat.group_context_seconds // 6)
     now = time.monotonic()
     oldest = max(clipped_at, now - chat.group_context_seconds) // period
     current = now // period

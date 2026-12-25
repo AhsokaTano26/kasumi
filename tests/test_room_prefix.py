@@ -225,3 +225,21 @@ def test_a_mixed_time_slice_resets_an_unfinished_block_without_losing_short_line
     assert len(complete.blocks) == 1
     assert "原话00|" in complete.tail and "直接提问" in complete.tail
     assert all(complete.text.count(f"原话{i:02d}|") == 1 for i in range(6))
+
+
+@pytest.mark.parametrize("ttl,period", [(1800, 180), (600, 100), (86400, 180)])
+def test_live_speech_is_visible_before_the_economical_write_boundary(clock, ttl, period):
+    clock[0] = 1800  # aligned for all of these room windows
+    cfg = Chat(group_context={"room": 20}, group_context_seconds=ttl)
+    room = groups.GroupContext(cfg)
+    fill(room)
+    clock[0] += period - 1
+    question = Message(B, "q", "大家在聊什么")
+    _, current = room.excerpt(question, "sid")
+    assert not current.blocks and "原话03|" in current.tail
+    clock[0] += 1
+    fill(room, start=4, count=1)
+    _, closed = room.excerpt(question, "sid")
+    assert len(closed.blocks) == 1 and "原话03|" in closed.blocks[0]
+    assert "原话04|" in closed.tail
+    assert all(closed.text.count(f"原话{i:02d}|") == 1 for i in range(5))
