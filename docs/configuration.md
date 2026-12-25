@@ -327,9 +327,11 @@ reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
 
 ## 提示缓存
 
-官方 Responses 端点上的 `gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol` 及其日期版本默认开启前台聊天优化。`--check` 会显示默认模型是否适用。可以在 `[openai]` 中设 `prompt_cache = false` 或用 `KASUMI_PROMPT_CACHE=false` 恢复常规请求格式。兼容端点、其他模型、分类、独立后台任务和改码始终用常规格式，服务端仍可能自动缓存。
+前台聊天默认对齐个人历史窗口，固定人设、回复规则和公开表情目录置于开头。运行 `uv run --locked kasumi --check` 可查看默认模型的请求格式。在 `[openai]` 设 `prompt_cache = false` 或使用 `KASUMI_PROMPT_CACHE=false` 可关闭历史对齐和显式缓存。分类、独立后台任务、只读排查和改码保留各自的原有请求格式。
 
-Kasumi 将固定的人设和回复规则放在输入开头，按[官方提示缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching)给固定指令和已有历史设置最多四个显式断点。身份、时间、记忆、群聊摘录和本轮问题仍逐次更新。工具始终按权限提供。历史窗口较长时，主对话按两轮或四轮对齐，窗口最早的至多三轮单独标明时间顺序，放在主对话后供参考。保留的每轮问答只发一次，数据库顺序、历史上限和归档规则不变。
+官方 Responses 端点上的 `gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol` 及其日期版本使用显式缓存。其他模型、兼容端点和 Chat Completions 使用常规输入，服务端是否自动缓存取决于接口。常规输入不附加显式缓存参数。有历史或背景时，会将时间、身份等本轮指令保留在单独的 `developer` 或 `system` 消息中，放在问题之前。若端点在生成前明确拒绝这条消息的角色，本进程对此模型改用合并的系统指令，仍保留历史对齐。此时动态内容可能再次影响前缀复用。
+
+显式模式按[官方提示缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching)给固定指令和已有历史设置最多四个显式断点。身份、时间、记忆、群聊摘录和本轮问题仍逐次更新。工具始终按权限提供。历史窗口较长时，主对话按两轮或四轮对齐，窗口最早的至多三轮单独标明时间顺序，放在主对话后供参考。保留的每轮问答只发一次，数据库顺序、历史上限和归档规则不变。
 
 `[openai].prompt_cache_prefix_ttl` 或环境变量 `KASUMI_PROMPT_CACHE_PREFIX_TTL` 只控制固定前缀。无需改动现有配置。
 

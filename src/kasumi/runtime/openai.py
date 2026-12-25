@@ -62,6 +62,24 @@ class _ResponsePlan:
         return False
 
 
+def _align(cfg: OpenAI, request: Request, route: bool) -> bool:
+    return bool(
+        cfg.prompt_cache
+        and request.cache_scope
+        and 0 < request.stable_chars <= len(request.instructions)
+        and not (route or request.diagnostic or request.required_action)
+    )
+
+
+def _rejected_tail(param: str, items: list[dict], *, chat: bool) -> bool:
+    """Only the newly inserted trusted message may trigger a format retry."""
+    index = len(items) - 2
+    if index <= 0 or items[index].get("role") != ("system" if chat else "developer"):
+        return False
+    field = "messages" if chat else "input"
+    return param in (f"{field}[{index}].role", f"{field}.{index}.role")
+
+
 def _response_input(request: Request) -> ResponseInputParam:
     messages: ResponseInputParam = []
     for user, assistant in request.history:
@@ -299,10 +317,9 @@ class Runtime(AbstractAsyncContextManager):
                 request.instructions,
                 choice={"type": "function", "name": request.required_action},
             )
+        aligned = _align(self.config, request, route)
         optimized = (
-            not route
-            and request.cache_scope
-            and request.stable_chars
+            aligned
             and cache.supported(self.config, request.model)
             and request.model not in self.cache.disabled
         )
@@ -346,6 +363,11 @@ class Runtime(AbstractAsyncContextManager):
                     "\n搜完只给与问题直接相关的结论和必要来源，不逐条复述网页，不叙述搜索过程。"
                 )
         if not optimized:
+            if aligned:
+                items, header = cache.ordinary(
+                    request, inputs[-1], guidance, chat=False, late=features.late_instructions
+                )
+                return _ResponsePlan(items, tools, header)
             return _ResponsePlan(inputs, tools, request.instructions + guidance)
         tools.sort(key=lambda t: (t["type"], t.get("name", "")))
         inputs, instructions, kept = cache.render(
@@ -400,8 +422,8 @@ class Runtime(AbstractAsyncContextManager):
         effort = None if route else self.config.reasoning_effort_by_model.get(request.model)
         concise = request.concise and not route and not request.diagnostic
         low = concise and self.config.supports_low_verbosity(request.model)
+        features = self.cache.features[request.model]
         if protocol == "responses":
-            features = self.cache.features[request.model]
 
             def prepare(*, short=False):
                 return self._response_plan(
@@ -471,9 +493,14 @@ class Runtime(AbstractAsyncContextManager):
                         # A rejected format did not run inference. Never replay a tool
                         # call, a timeout or a request with an ambiguous billing status.
                         param = str(exc.param or "")
-                        if not comparison or exchange.started:
+                        if exchange.started:
                             raise
-                        if outputs:
+                        if not comparison:
+                            if outputs or not _rejected_tail(param, plan.inputs, chat=False):
+                                raise
+                            features.late_instructions = False
+                            log.warning("端点拒绝后置指令，保留历史对齐并合并系统指令")
+                        elif outputs:
                             # Only the newly attached boundary can be retried. Restore
                             # the already executed results, never invoke the tool again.
                             index = len(plan.inputs) - 1
@@ -541,23 +568,46 @@ class Runtime(AbstractAsyncContextManager):
                 return Step(text, calls)
 
             return await loop.run(respond, chat=False)
-        messages = _chat_messages(request)
-        if request.tools:
-            messages[0] = {"role": "system", "content": request.instructions + GUIDANCE}
         tools = loop.schemas(chat=True)
 
+        def prepare_chat():
+            messages = _chat_messages(request)
+            guidance = GUIDANCE if tools else ""
+            if _align(self.config, request, route):
+                return cache.ordinary(
+                    request, messages[-1], guidance, chat=True, late=features.late_instructions
+                )[0]
+            messages[0] = {"role": "system", "content": request.instructions + guidance}
+            return messages
+
+        messages = prepare_chat()
+
         async def complete(outputs: list[dict]) -> Step:
+            nonlocal messages
             messages.extend(outputs)
-            result = await exchange.run(
-                client.chat.completions,
+            options = dict(
                 model=request.model,
-                messages=messages,
                 max_completion_tokens=limit,
                 verbosity="low" if low else openai.omit,
                 reasoning_effort=effort or openai.omit,
                 store=False,
                 tools=tools or openai.omit,
             )
+            try:
+                result = await exchange.run(client.chat.completions, messages=messages, **options)
+            except openai.BadRequestError as exc:
+                if (
+                    outputs
+                    or exchange.started
+                    or not _rejected_tail(str(exc.param or ""), messages, chat=True)
+                ):
+                    raise
+                features.late_instructions = False
+                log.warning("端点拒绝后置指令，保留历史对齐并合并系统指令")
+                if exchange.metrics.rounds and not exchange.metrics.rounds[-1]:
+                    exchange.metrics.rounds.pop()
+                messages = prepare_chat()
+                result = await exchange.run(client.chat.completions, messages=messages, **options)
             if not result.choices:
                 return Step("")
             choice = result.choices[0]

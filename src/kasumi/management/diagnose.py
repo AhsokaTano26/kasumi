@@ -380,6 +380,7 @@ class Report:
                 ("additional_tools", "附加工具"),
                 ("tool_restriction", "工具限制"),
                 ("search_size", "检索范围"),
+                ("late_instructions", "后置指令"),
             )
             if current.get(key + "_rejected")
         ]

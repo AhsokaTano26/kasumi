@@ -74,7 +74,35 @@ def render(
     # GPT-6.2+ places top-level instructions after the input, outside the cache.
     prefix = request.instructions[: request.stable_chars] + guidance
     tail = request.instructions[request.stable_chars :].strip()
-    messages = [{"role": "developer", "content": _text(prefix, mark=True)}]
+    anchor = {"role": "developer", "content": _text(prefix, mark=True)}
+    messages, kept = _dialogue(request, explicit=True, recent_lookup=recent_lookup)
+    return [anchor, *messages, latest], tail, kept
+
+
+def ordinary(
+    request: Request, latest: dict, guidance: str, *, chat: bool, late: bool
+) -> tuple[list[dict], str]:
+    """Same data and aligned window, only plain strings and standard roles."""
+    messages, _ = _dialogue(request, explicit=False)
+    header = request.instructions[: request.stable_chars] + guidance
+    dynamic = request.instructions[request.stable_chars :]
+    if late and messages and dynamic.strip():
+        messages.append({"role": "system" if chat else "developer", "content": dynamic.strip()})
+    else:
+        header += dynamic
+    messages.append(latest)
+    if chat:
+        messages.insert(0, {"role": "system", "content": header})
+    return messages, header
+
+
+def _dialogue(
+    request: Request, *, explicit: bool, recent_lookup: bool = False
+) -> tuple[list[dict], int]:
+    def segment(text: str, *, mark: bool) -> dict:
+        return {"role": "user", "content": _text(text, mark=mark) if explicit else text}
+
+    messages = []
     ends, profile = _prefix_ends(request)
     offset = profile or (ends[-1] if ends else 0)
     cutoff = request.evidence_end or len(request.context)
@@ -97,17 +125,15 @@ def render(
     room_marks = min(len(ends), max(1, slots - len(stable)))
     start = 0
     for index, end in enumerate(ends):
-        block = _text(request.context[start:end], mark=index >= len(ends) - room_marks)
-        messages.append({"role": "user", "content": block})
+        messages.append(segment(request.context[start:end], mark=index >= len(ends) - room_marks))
         start = end
     if profile:
         mark = slots > room_marks + len(stable)
-        block = _text(request.context[start:profile], mark=mark)
-        messages.append({"role": "user", "content": block})
+        messages.append(segment(request.context[start:profile], mark=mark))
     for index, (user, answer) in enumerate(stable):
         # The current question and ordinary, changing background stay outside the last mark.
         mark = index >= len(stable) - (slots - room_marks)
-        messages.append({"role": "user", "content": _text(user, mark=mark)})
+        messages.append(segment(user, mark=mark))
         messages.append({"role": "assistant", "content": answer})
     if earlier:
         appendix = json.dumps(history[:earlier], ensure_ascii=False, separators=(",", ":"))
@@ -119,13 +145,11 @@ def render(
             }
         )
     if evidence:
-        content = _text(request.context[offset:cutoff], mark=True)
-        messages.append({"role": "user", "content": content})
+        messages.append(segment(request.context[offset:cutoff], mark=True))
         offset = cutoff
     if background := request.context[offset:]:
         messages.append({"role": "user", "content": background})
-    messages.append(latest)
-    return messages, tail, len(stable)
+    return messages, len(stable)
 
 
 def can_mark_batch(request: Request, outputs: list[dict]) -> bool:
@@ -242,6 +266,7 @@ class Capabilities:
     search_size: bool = True
     long_prefix: bool = True
     tool_breakpoints: bool = True
+    late_instructions: bool = True
 
 
 class PromptCache:

@@ -101,6 +101,7 @@ _EVENTS = {
         "端点拒绝长时缓存，": "long_prefix_rejected",
         "端点拒绝缓存对照参数，": "comparison_rejected",
         "端点拒绝缓存参数，": "cache_rejected",
+        "端点拒绝后置指令，": "late_instructions_rejected",
     },
 }
 _CHANGES = {
