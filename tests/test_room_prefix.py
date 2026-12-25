@@ -175,3 +175,53 @@ def test_disordered_restore_and_tight_budget_keep_the_exact_visible_set(clock):
         for i in range(10):
             label = f"记录{i:02d}|"
             assert body.text.count(label) == raw.count(label) <= 1
+
+
+def test_per_speaker_qa_and_quote_exclusions_never_force_a_paid_room_boundary(clock):
+    chat = Chat(group_context={"room": 50}, group_context_chars=8000)
+    room = groups.GroupContext(chat)
+    fill(room, start=0, count=3)
+    room.add(Message(B, "targeted", "乙的提问", sender="乙"))
+    room.add(Message(B, "targeted", "乙的提问"), reply="乙的回答")
+    fill(room, start=3, count=1)
+    clock[0] += 120
+    fill(room, start=4)
+    clock[0] += 120
+    fill(room, start=8)
+    room.add(Message(A, "targeted2", "甲的提问", sender="甲"))
+    clock[0] += 120
+    question = Message(B, "m", "今天的进度")
+    _, for_b = room.excerpt(question, "sid")
+    _, for_a = room.excerpt(replace(question, peer=A), "other")
+    assert for_b.blocks == for_a.blocks and len(for_a.blocks) == 1
+    assert "原话04|" in for_a.blocks[0] and "提问" not in for_a.blocks[0]
+    assert "乙的提问" in for_a.tail and "乙的回答" in for_a.tail
+    assert "乙的提问" not in for_b.text and "乙的回答" not in for_b.text
+    assert "甲的提问" in for_b.tail and "甲的提问" not in for_a.text
+    assert "早于" in for_a.tail and "后续" in for_a.tail
+    for view in (for_a, for_b):
+        assert all(view.text.count(f"原话{i:02d}|") == 1 for i in range(12))
+    _, quote = room.excerpt(replace(question, ref="i7"), "sid")
+    assert not quote.blocks and "[引用 1]" in quote.tail and quote.tail.count("原话07|") == 1
+
+
+def test_a_mixed_time_slice_resets_an_unfinished_block_without_losing_short_lines(clock):
+    room = groups.GroupContext(Chat(group_context={"room": 50}, group_context_chars=6000))
+    fill(room, count=2)
+    clock[0] += 120
+    room.add(Message(A, "q", "这一条是直接提问"))
+    clock[0] += 120
+    fill(room, start=2, count=2)
+    clock[0] += 120
+    _, short = room.excerpt(Message(B, "b", "问"), "sid")
+    assert not short.blocks
+    # The reader's own Q&A is absent from the excerpt. Its time slice
+    # must still separate the same two sets of ordinary messages.
+    _, hidden = room.excerpt(Message(A, "a", "问"), "sid")
+    assert not hidden.blocks and "直接提问" not in hidden.text
+    fill(room, start=4, count=2)
+    clock[0] += 120
+    _, complete = room.excerpt(Message(B, "c", "问"), "sid")
+    assert len(complete.blocks) == 1
+    assert "原话00|" in complete.tail and "直接提问" in complete.tail
+    assert all(complete.text.count(f"原话{i:02d}|") == 1 for i in range(6))

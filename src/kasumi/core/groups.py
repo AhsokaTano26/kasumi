@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from itertools import groupby, pairwise
+from itertools import pairwise
 
 from kasumi.config import Chat
 from kasumi.core.conversation import Message, Peer
@@ -56,6 +56,7 @@ def _partition(
     quoted: list[str],
     speaker: str,
     clipped_at: float,
+    personal: set[float],
     chat: Chat,
 ) -> GroupExcerpt | None:
     """Use only this turn's visible rows. No remembered snapshot can revive a deletion."""
@@ -67,15 +68,24 @@ def _partition(
     now = time.monotonic()
     oldest = max(clipped_at, now - chat.group_context_seconds) // period
     current = now // period
+    # Addressed Q&A and quoted lines can appear for one reader and be
+    # excluded for another. Even an entirely excluded slice breaks a run.
+    mixed = {at // period for at in personal}
+    slices: dict[float, list[str]] = {}
+    for at, body in rows:
+        slices.setdefault(at // period, []).append(body)
     start = end = 0
     blocks, pending = [], []
-    for bucket, entries in groupby(rows, key=lambda row: row[0] // period):
+    for bucket in sorted(slices.keys() | mixed):
         if bucket >= current:
             break
-        lines = [text for _, text in entries]
-        if bucket <= oldest:
-            start += len(lines)
+        lines = slices.get(bucket, [])
+        if bucket <= oldest or bucket in mixed:
+            if blocks:
+                break
+            start += len(pending) + len(lines)
             end = start
+            pending.clear()
             continue
         pending.extend(lines)
         if sum(map(len, pending)) < 512:
@@ -381,6 +391,11 @@ class GroupContext:
                 quoted,
                 speaker,
                 clipped_at,
+                {
+                    line.at
+                    for line in before
+                    if line.bot or not line.ambient or line.index in visited
+                },
                 self.chat,
             )
             if excerpt:

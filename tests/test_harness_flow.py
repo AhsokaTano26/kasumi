@@ -68,11 +68,14 @@ async def test_model_can_request_older_history_after_reopening_without_a_user_co
     assert all(s not in caplog.text for s in ("弦月厅", "场地定在", "别处"))
 
 
-async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("aligned", [True, False])
+async def test_full_group_quoted_photo_profile_and_markdown_replay(
+    tmp_path, monkeypatch, caplog, aligned
+):
     cfg = Settings(
         home=tmp_path,
         qq=QQ(app_id="42", secret="fixture-only"),
-        openai=OpenAI(api_key="fixture-only"),
+        openai=OpenAI(api_key="fixture-only", prompt_cache=aligned),
         chat=Chat(debounce_ms=0, bubble_delay_ms=0),
         history=HistoryOptions(record_all=True, profiles=True),
     )
@@ -124,7 +127,20 @@ async def test_full_group_quoted_photo_profile_and_markdown_replay(tmp_path, mon
     assert len(requests) == len(sent) == len(downloads) == 1
     assert requests[0]["text"] == {"verbosity": "low"}
     assert "看图" in requests[0]["instructions"] and "80 字" in requests[0]["instructions"]
-    context, question = requests[0]["input"]
+    assert "prompt_cache" not in str(requests[0])
+    if aligned:
+        context, dynamic, question = requests[0]["input"]
+        assert dynamic["role"] == "developer"
+        assert "时间为" in dynamic["content"] and "时间为" not in requests[0]["instructions"]
+        assert "身份只以本轮" in dynamic["content"]
+        assert all(
+            word not in dynamic["content"]
+            for word in ("小夏", "小冬", "小明", "木吉他", "data:image")
+        )
+    else:
+        context, question = requests[0]["input"]
+        assert "时间为" in requests[0]["instructions"]
+    assert context["role"] == question["role"] == "user"
     assert "小夏" in context["content"] and "小冬" not in context["content"]
     assert "木吉他" in context["content"] and "青松路" not in str(requests[0])
     assert "木吉他" not in requests[0]["instructions"]
