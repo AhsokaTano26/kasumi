@@ -516,9 +516,12 @@ class PromptCache:
                 activity and (now - activity.last <= _SHORT or now < activity.covered_until)
             )
 
-        # The harness puts the required rule directly before the live
-        # instructions. On a short-prefix hit leave it there, still in force.
-        if not warm(fixed + rule) and (not live.startswith(rule) or warm(fixed)):
+        # An unresolved subject can produce a clarification or a comparison
+        # of two people. Keep its rules live unless the longer public prefix
+        # is already warm. The per-turn lookup restriction never moves.
+        if not warm(fixed + rule) and (
+            request.blocked_history_guide or not live.startswith(rule) or warm(fixed)
+        ):
             return request
         return replace(
             request,

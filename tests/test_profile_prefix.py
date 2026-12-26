@@ -61,6 +61,25 @@ async def test_public_history_rules_are_reusable_but_identity_evidence_and_acces
             ambiguous.blocked_history_guide
             and "资料不足可用 qq_history" not in ambiguous.instructions
         )
+        # A notice about an unresolved identity must not start a longer
+        # prefix. If an authorized turn has warmed it, keep the public rule.
+        sent = []
+
+        async def endpoint(request):
+            sent.append(json.loads(request.content))
+            return success()
+
+        async with Runtime(
+            OpenAI(api_key="unused"), transport=httpx.MockTransport(endpoint)
+        ) as runtime:
+            for req in (target, ambiguous):
+                await runtime.generate(replace(req, model=MODEL))
+        assert rule in str(sent[0]["input"][0])
+        assert sent[0]["input"][0] == sent[1]["input"][0]
+        assert sent[1]["tool_choice"] == "none"
+        assert rule not in sent[1]["instructions"]
+        assert "不能调用 qq_history" in sent[1]["instructions"]
+        assert "仅当次可见" not in str(sent[1])
         opts.model_search_groups.clear()
         await send("撤销后", GROUP)
         assert rule not in app.model.prompts[-1].instructions

@@ -68,6 +68,8 @@ async def test_ambiguous_target_preserves_only_the_definition_in_an_authorized_r
         else "none"
     )
     assert "qq_history" in restricted["instructions"]
+    assert "核对发言者和日期" in restricted["instructions"]
+    assert "本轮核对人物事实归属" not in str(restricted["input"][0])
     assert "小冬" not in str(restricted["tools"])
 
 
