@@ -218,6 +218,43 @@ class Baseline:
     layout: tuple[tuple[str, bytes], ...]
     available: bytes
     asked_history: bool
+    boundaries: tuple[int, ...]
+
+
+def _align_boundary(
+    messages: list[dict],
+    layout: list[tuple[str, bytes]],
+    marked: list[int],
+    previous: Baseline | None,
+) -> bool:
+    """Keep a lookup at the longest still-identical prior short boundary.
+
+    Explicit mode only searches the marked positions in the incoming request.
+    A new room or evidence marker can crowd out the previous history marker
+    even when every message up to it is unchanged. Move an interior marker only,
+    leaving both the fixed anchor and the furthest paid write intact.
+    """
+    if not previous or not previous.boundaries or len(marked) < 3:
+        return False
+    common = 0
+    for new, old in zip(layout, previous.layout, strict=False):
+        if new != old:
+            break
+        common += 1
+    # layout[0] describes model settings and tools. layout[1] is messages[0].
+    prior = next((i for i in reversed(previous.boundaries) if i + 1 < common), None)
+    if prior is None or prior >= marked[-1] or prior in marked:
+        return False
+    # Only previously marked, still-present text segments are eligible.
+    if layout[prior + 1][0] not in ("群摘录", "人物档案", "历史问"):
+        return False
+    # Prefer to retain a room boundary for other readers of the same excerpt.
+    drop = next((i for i in marked[:-1] if layout[i + 1][0] != "群摘录"), marked[0])
+    marker = messages[drop]["content"][0].pop("prompt_cache_breakpoint")
+    messages[prior]["content"][0]["prompt_cache_breakpoint"] = marker
+    marked[marked.index(drop)] = prior
+    marked.sort()
+    return True
 
 
 @dataclass(frozen=True, repr=False)
@@ -230,6 +267,8 @@ class Comparison:
     prefix: bytes
     extended: bool
     evidence: bool
+    boundaries: tuple[int, ...]
+    aligned: bool
 
     @property
     def tools_changed(self) -> bool | None:
@@ -315,7 +354,7 @@ class PromptCache:
         prefix_ttl: str = "30m",
     ) -> Comparison:
         layout = [("模型或工具", self._hash((request.model, effort, low_verbosity, tools)))]
-        evidence = False
+        marked = []
         ends, profile = _prefix_ends(request)
         prefix_count = len(ends) + bool(profile)
         extra = 0
@@ -344,11 +383,8 @@ class PromptCache:
                 and len(content) == 1
                 and content[0]["type"] == "input_text"
             ):
-                if (
-                    kind in ("背景", "群摘录", "人物档案")
-                    and "prompt_cache_breakpoint" in content[0]
-                ):
-                    evidence = True
+                if index and "prompt_cache_breakpoint" in content[0]:
+                    marked.append(index)
                     if kind == "背景" and request.evidence_end:
                         kind = "历史证据"
                 digest = self._hash(content[0]["text"])
@@ -383,15 +419,20 @@ class PromptCache:
         )
         if extended:
             messages[0]["content"][0]["prompt_cache_breakpoint"]["ttl"] = "12h"
+        previous = self._seen.get(request.cache_scope)
+        aligned = _align_boundary(messages, layout, marked, previous)
+        evidence = any(layout[i + 1][0] != "历史问" for i in marked)
         return Comparison(
             request.cache_scope,
             tuple(layout),
-            self._seen.get(request.cache_scope),
+            previous,
             history,
             self._hash(tools if available is None else available),
             prefix,
             extended,
             evidence,
+            tuple(marked),
+            aligned,
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -406,8 +447,15 @@ class PromptCache:
             and response_field(item, "name") == "qq_history"
             for item in response_field(response, "output") or ()
         )
+        counts = token_counts(response_field(response, "usage"))
+        eligible = counts.get("cached_tokens", 0) + counts.get("cache_write_tokens", 0) >= 1024
         self._seen[comparison.scope] = Baseline(
-            now, ident, comparison.layout, comparison.available, asked_history
+            now,
+            ident,
+            comparison.layout,
+            comparison.available,
+            asked_history,
+            comparison.boundaries if eligible else (),
         )
         self._seen.move_to_end(comparison.scope)
         while len(self._seen) > _CAPACITY:
@@ -430,8 +478,7 @@ class PromptCache:
             n = response_field(diag, field)
             return n if type(n) is int and 0 <= n < 10**10 else "-"
 
-        counts = token_counts(response_field(response, "usage"))
-        if counts.get("cached_tokens", 0) + counts.get("cache_write_tokens", 0) >= 1024:
+        if eligible:
             activity = self._activity.get(comparison.prefix, _Activity(-_LONG, (), 0))
             self._activity[comparison.prefix] = activity.record(now, comparison.extended)
             self._activity.move_to_end(comparison.prefix)
@@ -441,7 +488,7 @@ class PromptCache:
             "缓存对照 %s 连续历史=%d 共同历史消息=%d 首差=%s 位置=%d "
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
-            "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d",
+            "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d",
             log_id,
             comparison.history,
             common,
@@ -459,4 +506,6 @@ class PromptCache:
             sum(kind == "群摘录" for kind, _ in comparison.layout),
             int(any(kind == "人物档案" for kind, _ in comparison.layout)),
             int(any(kind == "历史证据" for kind, _ in comparison.layout)),
+            int(comparison.aligned),
+            int(any(kind == "本轮工具" for kind, _ in comparison.layout)),
         )

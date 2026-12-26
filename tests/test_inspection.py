@@ -322,11 +322,12 @@ def test_room_cache_comparisons_report_counts_without_chat_text(tmp_path):
     log_file(tmp_path).write_text(
         entries(
             "runtime.cache 缓存对照 #1 首差=首次 群分块=2",
-            "runtime.cache 缓存对照 #2 首差=群摘录 群分块=3",
-            "runtime.cache 缓存对照 #3 首差=群摘录 群分块=0",
-            "runtime.cache 缓存对照 #4 首差=other 群分块=private",
+            "runtime.cache 缓存对照 #2 首差=群摘录 群分块=3 断点对齐=1 工具后置=0",
+            "runtime.cache 缓存对照 #3 首差=群摘录 群分块=0 断点对齐=0 工具后置=1",
+            "runtime.cache 缓存对照 #4 首差=other 群分块=private 断点对齐=private 工具后置=55",
         )
     )
     row = telemetry.summaries(tmp_path, 1)["current"]
     assert row["room_changed"] == 2 and row["room_records"] == 2
+    assert row["aligned_records"] == row["late_tools_records"] == 1
     assert "private" not in str(row)
