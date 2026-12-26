@@ -127,7 +127,9 @@ async def test_full_group_quoted_photo_profile_and_markdown_replay(
     assert len(requests) == len(sent) == len(downloads) == 1
     assert requests[0]["text"] == {"verbosity": "low"}
     assert "看图" in requests[0]["instructions"] and "80 字" in requests[0]["instructions"]
-    assert "prompt_cache" not in str(requests[0])
+    assert "prompt_cache_options" not in requests[0]
+    assert "prompt_cache_breakpoint" not in str(requests[0])
+    assert ("prompt_cache_key" in requests[0]) is aligned
     if aligned:
         context, dynamic, question = requests[0]["input"]
         assert dynamic["role"] == "developer"

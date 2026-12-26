@@ -433,6 +433,27 @@ class Runtime(AbstractAsyncContextManager):
         concise = request.concise and not route and not request.diagnostic
         low = concise and self.config.supports_low_verbosity(request.model)
         features = self.cache.features[request.model]
+        routing_key = None
+        if (
+            features.routing_key
+            and cache.uses_routing_key(self.config, request.model)
+            and _align(self.config, request, route)
+        ):
+            routing_key = cache.routing_key(request)
+
+        def downgrade_plain(param: str, items: list[dict], *, chat: bool) -> bool:
+            nonlocal routing_key
+            if param == "prompt_cache_key" and routing_key:
+                routing_key = None
+                features.routing_key = False
+                log.warning("端点拒绝缓存路由键，保留历史对齐")
+            elif _rejected_tail(param, items, chat=chat):
+                features.late_instructions = False
+                log.warning("端点拒绝后置指令，保留历史对齐并合并系统指令")
+            else:
+                return False
+            return True
+
         if protocol == "responses":
 
             def prepare(*, short=False):
@@ -476,6 +497,7 @@ class Runtime(AbstractAsyncContextManager):
                         response = await exchange.run(
                             client.responses,
                             input=plan.inputs,
+                            prompt_cache_key=routing_key or openai.omit,
                             instructions=plan.instructions or openai.omit,
                             tools=plan.tools or openai.omit,
                             tool_choice=plan.choice or openai.omit,
@@ -506,10 +528,8 @@ class Runtime(AbstractAsyncContextManager):
                         if exchange.started:
                             raise
                         if not comparison:
-                            if outputs or not _rejected_tail(param, plan.inputs, chat=False):
+                            if outputs or not downgrade_plain(param, plan.inputs, chat=False):
                                 raise
-                            features.late_instructions = False
-                            log.warning("端点拒绝后置指令，保留历史对齐并合并系统指令")
                         elif outputs:
                             # Only the newly attached boundary can be retried. Restore
                             # the already executed results, never invoke the tool again.
@@ -603,21 +623,25 @@ class Runtime(AbstractAsyncContextManager):
                 store=False,
                 tools=tools or openai.omit,
             )
-            try:
-                result = await exchange.run(client.chat.completions, messages=messages, **options)
-            except openai.BadRequestError as exc:
-                if (
-                    outputs
-                    or exchange.started
-                    or not _rejected_tail(str(exc.param or ""), messages, chat=True)
-                ):
-                    raise
-                features.late_instructions = False
-                log.warning("端点拒绝后置指令，保留历史对齐并合并系统指令")
-                if exchange.metrics.rounds and not exchange.metrics.rounds[-1]:
-                    exchange.metrics.rounds.pop()
-                messages = prepare_chat()
-                result = await exchange.run(client.chat.completions, messages=messages, **options)
+            while True:
+                try:
+                    result = await exchange.run(
+                        client.chat.completions,
+                        messages=messages,
+                        prompt_cache_key=routing_key or openai.omit,
+                        **options,
+                    )
+                    break
+                except openai.BadRequestError as exc:
+                    if (
+                        outputs
+                        or exchange.started
+                        or not downgrade_plain(str(exc.param or ""), messages, chat=True)
+                    ):
+                        raise
+                    if exchange.metrics.rounds and not exchange.metrics.rounds[-1]:
+                        exchange.metrics.rounds.pop()
+                    messages = prepare_chat()
             if not result.choices:
                 return Step("")
             choice = result.choices[0]

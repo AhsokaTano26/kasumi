@@ -19,7 +19,12 @@ _SHORT = 30 * 60
 _LONG = 12 * 60 * 60
 _CAPACITY = 128
 _MIN_SUFFIX = 512
+_OFFICIAL = "https://api.openai.com/v1"
 _SUPPORTED = re.compile(r"gpt-(?:6\.2-(?:astra|sol)|6\.3-astra)(?:-\d{4}-\d{2}-\d{2})?")
+_LEGACY = re.compile(
+    r"gpt-(?:4o(?:-mini)?|4\.1(?:-mini|-nano)?|5\.1|5\.[25](?:-pro)?|5\.4(?:-mini|-nano|-pro)?)"
+    r"(?:-\d{4}-\d{2}-\d{2})?"
+)
 _REASONS = {
     "model_changed",
     "service_tier_changed",
@@ -39,9 +44,24 @@ def supported(cfg: OpenAI, model: str) -> bool:
     return bool(
         cfg.prompt_cache
         and cfg.protocol == "responses"
-        and cfg.base_url.rstrip("/") == "https://api.openai.com/v1"
+        and cfg.base_url.rstrip("/") == _OFFICIAL
         and _SUPPORTED.fullmatch(model)
     )
+
+
+def uses_routing_key(cfg: OpenAI, model: str) -> bool:
+    """Only known official models older than GPT-5.6 benefit from routing hints."""
+    return bool(
+        cfg.prompt_cache and cfg.base_url.rstrip("/") == _OFFICIAL and _LEGACY.fullmatch(model)
+    )
+
+
+def routing_key(request: Request) -> str:
+    # Stable across workers, people and branches. Never send cache_scope, a
+    # caller ID, a timestamp, a tool argument or a digest of chat history.
+    fixed = request.instructions[: request.stable_chars]
+    digest = hashlib.sha256(f"{request.model}\0{fixed}".encode()).hexdigest()
+    return "kasumi-" + digest[:32]
 
 
 def _text(text: str, *, mark: bool) -> list[dict]:
@@ -312,6 +332,7 @@ class Capabilities:
     long_prefix: bool = True
     tool_breakpoints: bool = True
     late_instructions: bool = True
+    routing_key: bool = True
 
 
 class PromptCache:

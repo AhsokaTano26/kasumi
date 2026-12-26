@@ -52,7 +52,12 @@ async def test_plain_protocol_keeps_window_and_trusted_dynamic_instructions_sepa
             )
             assert await runtime.generate(req) == "hello world"
     for n, body in enumerate(payloads, 18):
-        assert body["store"] is False and "prompt_cache" not in str(body)
+        assert body["store"] is False and "prompt_cache_options" not in body
+        assert "prompt_cache_breakpoint" not in str(body)
+        if official:
+            assert body["prompt_cache_key"] == payloads[0]["prompt_cache_key"]
+        else:
+            assert "prompt_cache_key" not in body
         assert "private-scope" not in str(body)
         fixed, data = content(body)
         assert fixed == STATIC
@@ -71,6 +76,65 @@ async def test_plain_protocol_keeps_window_and_trusted_dynamic_instructions_sepa
         )
         assert all(isinstance(m["content"], str) for m in data[:-1])
     assert content(payloads[0])[1][:26] == content(payloads[-1])[1][:26]
+
+
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+async def test_routing_key_is_only_for_known_older_models_and_never_session_data(protocol):
+    sent = []
+
+    async def endpoint(req):
+        sent.append(json.loads(req.content))
+        return sse(events(protocol))
+
+    cfg = OpenAI(api_key="test", protocol=protocol, stream=True)
+    base = sample(3, model="gpt-5.4-mini-2026-03-17")
+    async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as rt:
+        for turn in (
+            base,
+            replace(base, cache_scope=b"new-user", history=[], text="unrelated"),
+            replace(base, instructions="different stable prompt", stable_chars=16),
+            replace(base, model="gpt-5.5"),
+            replace(base, cache_scope=b""),
+            replace(base, model="gpt-5.6-sol"),
+            replace(base, model="gpt-5.4-mini-custom"),
+            replace(base, model=MODEL),
+            replace(base, diagnostic=True),
+        ):
+            await rt.generate(turn)
+    for body in sent[4:]:
+        assert "prompt_cache_key" not in body
+    key = sent[0]["prompt_cache_key"]
+    assert 0 < len(key) <= 64 and key.isascii()
+    assert key == sent[1]["prompt_cache_key"]
+    assert key != sent[2]["prompt_cache_key"] and key != sent[3]["prompt_cache_key"]
+    assert "private-scope" not in key and "new-user" not in key
+    assert not any("previous_response_id" in body for body in sent)
+    for options in ({"prompt_cache": False}, {"base_url": "https://proxy.test/v1"}):
+        other = OpenAI(api_key="k", protocol=protocol, stream=True, **options)
+        async with Runtime(other, transport=httpx.MockTransport(endpoint)) as rt:
+            await rt.generate(base)
+            assert "prompt_cache_key" not in sent[-1]
+
+
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+async def test_key_rejection_is_scoped_to_model_and_keeps_original_context(protocol):
+    sent = []
+
+    async def endpoint(req):
+        sent.append(json.loads(req.content))
+        if len(sent) == 1:
+            err = {"param": "prompt_cache_key", "message": "unsupported"}
+            return httpx.Response(400, json={"error": err})
+        return sse(events(protocol))
+
+    cfg = OpenAI(api_key="test", protocol=protocol, stream=True)
+    async with Runtime(cfg, transport=httpx.MockTransport(endpoint)) as rt:
+        for model in ("gpt-5.4-mini", "gpt-5.4-mini", "gpt-5.5"):
+            await rt.generate(sample(8, model=model))
+    first, retry, later, other = sent
+    assert first.pop("prompt_cache_key")
+    assert first == retry == later
+    assert "prompt_cache_key" in other
 
 
 @pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
@@ -200,6 +264,7 @@ def test_curated_stickers_share_the_fixed_instructions_but_identity_and_time_nev
     "protocol,model,label",
     [
         ("responses", MODEL, "固定前缀 auto"),
+        ("responses", "gpt-5.4-mini", "历史对齐，固定路由键"),
         ("responses", "other", "常规输入，历史对齐"),
         ("chat_completions", MODEL, "常规输入，历史对齐"),
     ],

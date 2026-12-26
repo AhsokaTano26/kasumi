@@ -80,7 +80,7 @@ def qq_features(settings: Settings) -> str:
 def model_limits(settings: Settings) -> str:
     from kasumi.core.budget import Period
     from kasumi.core.quota import inspect_plan
-    from kasumi.runtime.cache import supported
+    from kasumi.runtime.cache import supported, uses_routing_key
 
     opts = settings.openai
     quota = settings.quota
@@ -98,6 +98,8 @@ def model_limits(settings: Settings) -> str:
     cache = "常规输入，历史对齐" if opts.prompt_cache else "关"
     if supported(opts, opts.model):
         cache = f"开（固定前缀 {opts.prompt_cache_prefix_ttl}）"
+    elif uses_routing_key(opts, opts.model):
+        cache += "，固定路由键"
     concise = "关"
     if settings.chat.concise_replies:
         concise = (

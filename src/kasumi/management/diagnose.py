@@ -381,6 +381,7 @@ class Report:
             for key, label in (
                 ("cache", "显式缓存"),
                 ("comparison", "缓存对照"),
+                ("routing_key", "缓存路由键"),
                 ("long_prefix", "长时缓存"),
                 ("tool_breakpoint", "工具结果断点"),
                 ("additional_tools", "附加工具"),
