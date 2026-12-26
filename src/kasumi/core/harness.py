@@ -374,6 +374,7 @@ class AgentHarness:
             concise=concise,
             drawing_blocked=not (turn.background or turn.file_check or drawing)
             and peer.can_draw(cfg),
+            group_owner_drawing=peer.group in cfg.openai.image_owner_groups,
             blocked_history_guide=channel.history_guide(peer) if channel and subject == "" else "",
         )
         log.info(

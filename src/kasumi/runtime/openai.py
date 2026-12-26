@@ -326,18 +326,22 @@ class Runtime(AbstractAsyncContextManager):
         features = self.cache.features[request.model]
         additions = []
         volatile = set()
+        # A group may authorize drawing for the owner only. Keep the common
+        # prefix identical without showing that capability to anyone else.
+        late_draw = optimized and features.additional_tools and request.group_owner_drawing
         if optimized and request.tools:
             # URL and media enums belong only to this message. Do not cache them
             # with the reusable definition of an unrelated capability.
             volatile = {name for name, f in request.tools.functions.items() if f.turn_only}
             if features.additional_tools:
-                additions = [f for f in functions if f["name"] in volatile]
-                functions = [f for f in functions if f["name"] not in volatile]
+                late = volatile | {"draw_image"} if late_draw else volatile
+                additions = [f for f in functions if f["name"] in late]
+                functions = [f for f in functions if f["name"] not in late]
         # Only advertise an inactive definition if it can also be excluded
         # from tool_choice. These schemas never register executable handlers.
         inactive = {}
         if optimized and features.restrict_tools and not additions:
-            if request.drawing_blocked:
+            if request.drawing_blocked and not late_draw:
                 inactive["draw_image"] = drawing_definition()
             if request.blocked_history_guide:
                 inactive["qq_history"] = {
@@ -387,15 +391,21 @@ class Runtime(AbstractAsyncContextManager):
                 if permitted
                 else "none"
             )
-            if "draw_image" in inactive:
-                instructions += "\n本轮不能画图或改图，不要承诺已开始绘制。"
             if "qq_history" in inactive:
                 instructions += "\n本轮无法唯一确定人物，不能调用 qq_history，请先核实对象。"
+        if request.drawing_blocked:
+            instructions += "\n本轮不能画图或改图，不要承诺已开始绘制。"
         if additions:
-            # Add per-message definitions after the last breakpoint. They stay in
-            # place on tool continuations and are rebuilt from scratch next turn.
+            # A stable drawing schema can be covered by the owner's existing
+            # history marks, after any shared room material. Never put changing
+            # URL/media enums before a history mark, even in a mixed tool set.
             additions.sort(key=lambda t: t["name"])
-            inputs.insert(-1, {"type": "additional_tools", "role": "developer", "tools": additions})
+            position = -1
+            if kept and late_draw and not volatile:
+                position = cache.history_start(request)
+            inputs.insert(
+                position, {"type": "additional_tools", "role": "developer", "tools": additions}
+            )
             if not functions:
                 instructions += GUIDANCE
         comparison = self.cache.begin(

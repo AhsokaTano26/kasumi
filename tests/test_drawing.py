@@ -161,10 +161,11 @@ async def test_owner_drawing_is_one_real_qq_bubble_and_never_replayed(
 
 
 @pytest.mark.parametrize("owner_only", [False, True])
+@pytest.mark.parametrize("model", ["gpt-5.4-mini", "gpt-6.3-astra"])
 async def test_group_member_can_edit_selected_quoted_image_with_web_search_enabled(
-    tmp_path, caplog, owner_only
+    tmp_path, caplog, owner_only, model
 ):
-    cfg = configured(tmp_path, web_search=True, web_search_groups=["room"])
+    cfg = configured(tmp_path, model=model, web_search=True, web_search_groups=["room"])
     if owner_only:
         cfg.openai.image_groups.clear()
         cfg.openai.image_owner_groups = ["room"]
@@ -200,7 +201,11 @@ async def test_group_member_can_edit_selected_quoted_image_with_web_search_enabl
         await engine.drain()
         assert not engine.failed_turns
     [req] = requests
-    assert {x["type"] for x in req["tools"]} == {"web_search", "function"}
+    if model == "gpt-6.3-astra" and owner_only:
+        assert req["tools"] == [{"type": "web_search"}]
+        assert req["input"][-2]["tools"][0]["name"] == "draw_image"
+    else:
+        assert {x["type"] for x in req["tools"]} == {"web_search", "function"}
     [edit] = edits
     assert "multipart/form-data" in edit.headers["content-type"]
     assert source in edit.content and ignored not in edit.content
@@ -230,6 +235,52 @@ def test_owner_only_drawing_checks_sender_and_takes_precedence_over_public_group
     cfg.access.ignored_users.clear()
     cfg.access.owners.clear()
     assert not owner_in_group.can_draw(cfg) and not OWNER.can_draw(cfg)
+
+
+@pytest.mark.parametrize("web", [False, True])
+async def test_owner_group_drawing_only_appears_after_shared_prefix(tmp_path, web):
+    cfg = configured(
+        tmp_path,
+        model="gpt-6.3-astra",
+        image_owner_groups=["room"],
+        web_search=web,
+        web_search_groups=["room"],
+    )
+    sent = []
+
+    async def api(req):
+        assert req.url.path == "/v1/responses"
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json=response("ok"))
+
+    owner = Peer("42", "owner", "room")
+    async with running(cfg, api) as (engine, _):
+        for n, peer in enumerate((GROUP, owner, owner, GROUP, owner)):
+            if n == 4:
+                cfg.access.owners.clear()
+            sid = engine.store.active(peer.key)
+            if n < 2:
+                engine.store.save(peer.key, sid, f"private-{n}", "ok")
+            msg = Message(peer, str(n), "午安", ambient=n == 2)
+            reply = await engine.harness.ask(AgentTurn(msg, sid, cfg.openai.model))
+            assert reply.request.drawing_blocked == (n == 2)
+
+    first, active, blocked, other, revoked = sent
+    for payload in sent:
+        assert payload.get("tools", []) == ([{"type": "web_search"}] if web else [])
+        assert payload["input"][0] == first["input"][0]
+        assert "prompt_cache_key" not in payload and not payload["store"]
+    for payload in (first, other, blocked, revoked):
+        assert "draw_image" not in str(payload) and "additional_tools" not in str(payload)
+    item = active["input"][1]
+    assert item["role"] == "developer" and item["type"] == "additional_tools"
+    assert [t["name"] for t in item["tools"]] == ["draw_image"]
+    assert "prompt_cache_breakpoint" not in str(item)
+    assert "prompt_cache_breakpoint" in str(active["input"][2])
+    assert "private-1" in str(active["input"][2])
+    assert "private-1" not in str(other) and "private-0" not in str(active)
+    assert "comparison_response_id" not in active["prompt_cache_options"]
+    assert "不能画图" in blocked["instructions"]
 
 
 @pytest.mark.parametrize("edit", [False, True])
@@ -270,6 +321,62 @@ async def test_nonowner_cannot_purchase_or_edit_even_with_forged_model_call(tmp_
     assert "draw_image" not in str(payload)
     assert any(t["type"] == "web_search" for t in payload["tools"])
     assert ("input_image" in str(payload["input"])) == edit
+
+
+async def test_owner_tool_rejection_keeps_the_local_gate_and_never_replays_a_purchase(tmp_path):
+    cfg = configured(tmp_path, model="gpt-6.3-astra", image_owner_groups=["room"])
+    sent, purchases = [], []
+
+    async def api(req):
+        if req.url.path == "/v1/images/generations":
+            purchases.append(req)
+            return httpx.Response(200, json=picture_result())
+        assert req.url.path == "/v1/responses"
+        sent.append(json.loads(req.content))
+        if len(sent) == 1:
+            index = len(sent[0]["input"]) - 2
+            error = {"param": f"input[{index}].type", "message": "unsupported"}
+            return httpx.Response(400, json={"error": error})
+        return httpx.Response(200, json=proposal())
+
+    async with running(cfg, api) as (engine, _):
+        owner = Peer("42", "owner", "room")
+        turn = AgentTurn(Message(owner, "t", "画一只猫"), "s", cfg.openai.model)
+        assert (await engine.harness.ask(turn)).image
+        cfg.access.owners.clear()
+        with pytest.raises(ModelError):
+            await engine.harness.ask(turn)
+    initial, retry, denied = sent
+    assert initial["input"][-2]["type"] == "additional_tools"
+    assert retry["tools"][0]["name"] == "draw_image"
+    assert "additional_tools" not in str(retry) and "draw_image" not in str(denied)
+    assert "prompt_cache_options" in retry
+    assert len(purchases) == 1
+
+
+async def test_optional_draw_and_turn_only_page_never_cache_a_url_with_history(tmp_path):
+    cfg = configured(tmp_path, model="gpt-6.3-astra", image_owner_groups=["room"])
+    cfg.tools.pages.hosts = ["docs.test"]
+    cfg.tools.pages.groups = ["room"]
+    sent = []
+
+    async def api(req):
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json=response("ok"))
+
+    async with running(cfg, api) as (engine, _):
+        owner = Peer("42", "owner", "room")
+        sid = engine.store.active(owner.key)
+        engine.store.save(owner.key, sid, "上次的问题", "上次的回答")
+        for i, text in enumerate(("看 https://docs.test/one", "再聊聊")):
+            await engine.harness.ask(AgentTurn(Message(owner, str(i), text), sid, cfg.openai.model))
+    mixed, plain = sent
+    extra = mixed["input"][-2]
+    assert [t["name"] for t in extra["tools"]] == ["draw_image", "read_page"]
+    assert "prompt_cache_breakpoint" not in str(extra)
+    assert "docs.test/one" not in str(mixed["input"][:-2])
+    assert "docs.test/one" not in str(plain) and "read_page" not in str(plain)
+    assert plain["input"][1]["tools"][0]["name"] == "draw_image"
 
 
 async def test_model_controls_drawing_without_keywords_and_only_for_authorized_turns(tmp_path):

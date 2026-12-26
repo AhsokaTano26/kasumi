@@ -46,6 +46,8 @@ class Request:
     room_ends: tuple[int, ...] = ()
     profile_end: int = 0
     evidence_end: int = 0
+    # Layout hint only. A handler must still have been authorized for this message.
+    group_owner_drawing: bool = False
 
 
 class ModelError(Exception):

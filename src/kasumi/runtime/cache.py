@@ -67,6 +67,12 @@ def _prefix_ends(request: Request) -> tuple[tuple[int, ...], int]:
     return ends, profile if start < profile <= len(request.context) else 0
 
 
+def history_start(request: Request) -> int:
+    """First personal Q&A after the developer anchor and authorized background."""
+    ends, profile = _prefix_ends(request)
+    return 1 + len(ends) + int(bool(profile))
+
+
 def render(
     request: Request, latest: dict, guidance: str, *, recent_lookup: bool = False
 ) -> tuple[list[dict], str, int]:
@@ -312,18 +318,21 @@ class PromptCache:
         evidence = False
         ends, profile = _prefix_ends(request)
         prefix_count = len(ends) + bool(profile)
+        extra = 0
         for index, msg in enumerate(messages):
             if msg.get("type") == "additional_tools":
                 layout.append(("本轮工具", self._hash(msg["tools"])))
+                extra += 1
                 continue
+            position = index - extra
             if index == 0:
                 kind = "常驻指令"
-            elif index <= len(ends):
+            elif position <= len(ends):
                 kind = "群摘录"
-            elif index <= prefix_count:
+            elif position <= prefix_count:
                 kind = "人物档案"
-            elif index <= prefix_count + 2 * history:
-                kind = "历史问" if (index - prefix_count) % 2 else "历史答"
+            elif position <= prefix_count + 2 * history:
+                kind = "历史问" if (position - prefix_count) % 2 else "历史答"
             elif index == len(messages) - 1:
                 kind = "本轮"
             else:

@@ -355,7 +355,9 @@ reasoning_effort_by_model = { "gpt-6.3-astra" = "low" }
 
 会话已获准画图或查历史时，尽量保持对应工具的定义不变。比如无法唯一确定群友时，Kasumi 会用 [`allowed_tools`](https://developers.openai.com/api/docs/guides/function-calling#tool-choice) 禁用 `qq_history`，只开放本轮能用的工具。全部受限时用 `none`。受限工具没有可调用的本地处理函数，实际执行前仍会复核权限。未授权的聊天、需要附加当轮工具或接口拒绝限制参数时，直接省略受限定义。
 
-指定网页和音频转写的参数取决于本条消息。Kasumi 用 [`additional_tools`](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input) 把当轮定义放在历史断点之后。收到下一条消息时会重新生成参数，不沿用之前工具定义里的网址或视频编号。工具调用的后续轮次沿用相同定义和限制，已执行的工具不会因格式回退而重放。
+在仅主人可画图的群（`image_owner_groups`），显式缓存模式只在主人本轮有权画图时附加 `draw_image`。它放在共用的固定指令与群摘录之后。有个人问答时，稳定的画图定义可随个人历史一起复用。若还要加载当轮网址等临时参数，则一起放到历史断点之后。普通群友收不到画图工具定义。主人私聊与全群开放画图的群仍使用固定定义。每个发言人的问答、身份、权限和分支继续独立处理。
+
+指定网页和音频转写的参数也取决于本条消息。Kasumi 用 [`additional_tools`](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input) 加载当轮定义。收到下一条消息时会重新生成参数，不沿用之前工具定义里的网址或视频编号。工具调用的后续轮次沿用相同定义和限制，已执行的工具不会因格式回退而重放。
 
 同一会话的下一轮可用上次响应标识请求[缓存诊断](https://developers.openai.com/api/docs/guides/prompt-caching/diagnostics)。本地只在内存中保留最近 128 个会话的对照记录，包含短期标识、带随机密钥的内容摘要和是否请求过历史工具，超过 30 分钟不再使用。对照不续接服务端对话，不改变存储选项。若端点明确拒绝某个选项，当前进程只对该模型停用相应优化。若服务端在开始生成前明确拒绝新加的工具结果断点，只重发已取得的结果，不再次执行工具。
 
