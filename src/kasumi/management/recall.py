@@ -722,6 +722,6 @@ class Recall:
             bound=bound,
             after_person=bool(prior),
         )
-        if not opts.enabled or opts.recall_chars < 160:
+        if not opts.automatic_recall:
             return Result(subject=fallback_subject(query))
         return await self._result(query, msg.log_id)

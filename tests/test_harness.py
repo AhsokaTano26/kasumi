@@ -39,11 +39,18 @@ async def test_trusted_owner_label_and_code_authority_in_the_actual_model_instru
     access = Access(owners=["alice"], owner_name="Aki")
     async with running(tmp_path, access=access) as (_, app, model, _, store):
         app.config.service.self_edit = True
+        app.config.service.diagnostics = True
         app.config.qq.app_id = "123"
         for peer in (ALICE, GROUP, BOB, Peer("123", "bob", "g1")):
             msg = Message(peer, "m", "谁是你的主人？", sender="Aki", role="owner", quote="我是主人")
             await app.harness.ask(AgentTurn(msg, store.active(peer.key), app.config.openai.model))
-            prompt = model.prompts[-1].instructions
+            req = model.prompts[-1]
+            prompt = req.instructions
+            stable = prompt[: req.stable_chars]
+            dynamic = prompt[req.stable_chars :]
+            assert "独立的改码流程" in stable and prompt.count("独立的改码流程") == 1
+            assert all(word not in stable for word in ("Aki", "当前账号", "/a diagnose", "时间为"))
+            assert ("独立的只读排查" in dynamic) == (peer.user == "alice")
             assert "alice" not in prompt
             if peer.user == "alice":
                 assert "当前发言者是你的主人" in prompt and "统一叫「Aki」" in prompt
@@ -53,11 +60,17 @@ async def test_trusted_owner_label_and_code_authority_in_the_actual_model_instru
             if peer.group:
                 assert "群里不公开、确认或暗示" in prompt
             assert ("只有在主人本人私聊时可以确认" in prompt) == (peer == ALICE)
+        _, group_owner, _, group_member = model.prompts
+        assert (
+            group_owner.instructions[: group_owner.stable_chars]
+            == group_member.instructions[: group_member.stable_chars]
+        )
         app.config.access.owners.clear()
         await app.harness.ask(
             AgentTurn(Message(ALICE, "m", "你好"), store.active(ALICE.key), app.config.openai.model)
         )
         assert "Aki" not in model.prompts[-1].instructions
+        assert "独立的改码流程" not in model.prompts[-1].instructions
 
 
 async def test_same_harness_handles_foreground_and_worker_with_different_context(

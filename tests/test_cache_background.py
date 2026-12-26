@@ -228,3 +228,85 @@ async def test_profile_correction_settles_and_revocation_cannot_fall_back_to_old
         assert rendered.count("档案") == int(bool(terms[i]))
         for other in set(terms) - {"", terms[i]}:
             assert other not in rendered
+
+
+def history_request(i, retrieved, **changes):
+    fixed, rule = "社团通用说明。", "\n读档案时核对来源。"
+    live = f"\n当前发言者{i}。"
+    return sample(
+        i + 1,
+        instructions=fixed + (rule if retrieved else "") + live,
+        history_rules=rule,
+        stable_chars=len(fixed),
+        context=f"成员{i}的临时资料。" if retrieved else "",
+        **changes,
+    )
+
+
+@pytest.mark.parametrize("start", [False, True])
+async def test_history_guidance_follows_the_warm_prefix_without_caching_the_target(start):
+    sequence = [start, not start, start, not start]
+    requests = [
+        history_request(i, used, cache_scope=f"peer{i}".encode()) for i, used in enumerate(sequence)
+    ]
+    sent = await conversation(requests)
+    for i, (payload, used) in enumerate(zip(sent, sequence, strict=True)):
+        anchor = payload["input"][0]
+        assert anchor == sent[0]["input"][0]
+        assert ("读档案时" in str(anchor)) == start
+        assert ("读档案时" in payload["instructions"]) == (used and not start)
+        assert str(payload).count("读档案时") == int(start or used)
+        assert "发言者" not in str(anchor) and "临时资料" not in str(anchor)
+        assert f"当前发言者{i}。" in payload["instructions"]
+        assert ("临时资料" in str(payload)) == used
+
+
+@pytest.mark.parametrize("reset", ["expiry", "model", "tool", "prompt", "unknown", "blocked"])
+async def test_unused_history_rule_needs_current_authorization_and_a_matching_measured_anchor(
+    reset, monkeypatch
+):
+    clock = [0]
+    monkeypatch.setattr(cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    a, b = history_request(0, True), history_request(1, False)
+    if reset == "model":
+        b = replace(b, model="gpt-6.2-sol")
+    elif reset == "tool":
+        box = Toolbox(Tools())
+        box.functions["calendar"] = lookup("虚构活动", "测试", None)
+        b = replace(b, tools=box)
+    elif reset == "prompt":
+        b = replace(b, instructions=b.instructions.replace("社团", "吉他"))
+    elif reset == "blocked":
+        b = replace(b, history_rules="")
+
+    def turns():
+        yield a
+        if reset == "expiry":
+            clock[0] = 43201
+        yield b
+
+    sent = await conversation(
+        turns(), result=lambda _: success(written=0 if reset == "unknown" else 2000)
+    )
+    assert "读档案时" in str(sent[0]["input"][0])
+    assert "读档案时" not in str(sent[1])
+
+
+async def test_cache_rejection_restores_live_history_rules_exactly_once():
+    sent = []
+
+    async def endpoint(request):
+        sent.append(json.loads(request.content))
+        if len(sent) == 1:
+            return httpx.Response(
+                400, json={"error": {"param": "prompt_cache_options", "message": "unsupported"}}
+            )
+        return success()
+
+    async with Runtime(OpenAI(api_key="unused"), transport=httpx.MockTransport(endpoint)) as rt:
+        await rt.generate(history_request(2, True))
+        await rt.generate(history_request(3, False))
+    assert "读档案时" in str(sent[0]["input"][0])
+    assert "prompt_cache_options" not in sent[1]
+    assert str(sent[1]).count("读档案时") == 1 and "读档案时" not in sent[1]["instructions"]
+    assert "读档案时" not in str(sent[2])

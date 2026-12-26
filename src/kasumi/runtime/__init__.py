@@ -52,6 +52,8 @@ class Request:
     history_full: bool = False
     # Unknown and shared rooms both keep their common blocks first.
     room_single_reader: bool = False
+    # Public conditional rules only. Material, targets and privileges stay live.
+    history_rules: str = field(default="", repr=False)
 
 
 class ModelError(Exception):

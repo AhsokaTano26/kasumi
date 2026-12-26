@@ -133,7 +133,12 @@ async def test_large_history_media_and_targeted_person_do_not_inherit_a_room_pre
         record(admin.archive, "我喜欢绘画", 1)
         await send("小夏喜欢什么？", GROUP)
         targeted = app.model.prompts[-1]
-        assert not targeted.room_ends and "原话" not in material(render(targeted))
+        assert not targeted.room_ends
+        # The fixed attribution rules also say "原话". Check the actual room
+        # records across all roles and the whole untrusted portion separately.
+        payload = render(targeted)
+        assert "原话" not in material(payload[1:])
+        assert all(f"原话{i:02d}|" not in material(payload) for i in range(4))
         for req in (
             replace(p, history=[("长" * 2000, "回答")]),
             replace(p, images=("data:image/png;base64,YQ==",)),
@@ -141,7 +146,8 @@ async def test_large_history_media_and_targeted_person_do_not_inherit_a_room_pre
             replace(p, context=""),
         ):
             items = render(req)
-            assert not any("原话" in material(items[i]) for i, _ in marks({"input": items}))
+            marked = material([items[i] for i, _ in marks({"input": items})])
+            assert all(f"原话{i:02d}|" not in marked for i in range(4))
             assert material(items).count("原话00") == int(bool(req.context))
 
 

@@ -20,6 +20,70 @@ from kasumi.runtime import cache
 from kasumi.runtime.openai import Runtime
 
 
+async def test_public_history_rules_are_reusable_but_identity_evidence_and_access_are_live(
+    tmp_path, monkeypatch
+):
+    opts = enabled()
+    async with server(tmp_path, Management(), history=opts) as (send, _, app, _, admin):
+        replies = iter(
+            (
+                Result(),
+                Result("仅当次可见的事迹", count=1, subject=MEMBER.user, longitudinal=True),
+                Result("不能确定人物", subject=""),
+                Result(),
+                Result("单次回答的参考记录", count=1),
+            )
+        )
+
+        async def recall(*args):
+            return next(replies)
+
+        monkeypatch.setattr(admin.recall, "context", recall)
+        for text in ("你好", "再说说他的变化", "重名的呢"):
+            await send(text, GROUP)
+        empty, target, ambiguous = app.model.prompts
+        rule = "核对发言者和日期"
+        assert rule not in empty.instructions
+        for req in (target, ambiguous):
+            stable = req.instructions[: req.stable_chars]
+            assert stable == empty.instructions[: empty.stable_chars]
+            assert req.instructions[req.stable_chars :].startswith(empty.history_rules)
+            assert rule in empty.history_rules and req.instructions.count(rule) == 1
+            assert all(
+                s not in stable for s in ("仅当次可见", "不能确定人物", "本轮核对人物", "所指成员")
+            )
+        assert "仅当次可见" in target.context and "仅当次可见" not in target.instructions
+        assert "所指成员与当前发言者是两个人" in target.instructions[target.stable_chars :]
+        assert "长期变化" in target.instructions[target.stable_chars :]
+        assert "不外传或用于联网" in target.instructions[target.stable_chars :]
+        assert "资料不足可用 qq_history" in target.instructions[target.stable_chars :]
+        assert (
+            ambiguous.blocked_history_guide
+            and "资料不足可用 qq_history" not in ambiguous.instructions
+        )
+        opts.model_search_groups.clear()
+        await send("撤销后", GROUP)
+        assert rule not in app.model.prompts[-1].instructions
+        opts.model_search_groups.append("g1")
+        app.config.openai.prompt_cache = False
+        await send("常规输入", GROUP)
+        last = app.model.prompts[-1]
+        assert rule in last.instructions[last.stable_chars :] and last.instructions.count(rule) == 1
+
+
+@pytest.mark.parametrize("memory,budget", [(False, 2000), (True, 159)])
+async def test_history_tool_alone_does_not_add_unused_automatic_recall_instructions(
+    tmp_path, memory, budget
+):
+    async with server(tmp_path, Management(), history=enabled()) as (send, _, app, _, _):
+        app.config.memory.enabled = memory
+        app.config.memory.recall_chars = budget
+        await send("你好", GROUP)
+        request = app.model.prompts[-1]
+        assert "qq_history" in request.tools.functions
+        assert "核对发言者和日期" not in request.instructions
+
+
 def part(items, word):
     result = [item for item in items if word in material(item)]
     assert len(result) == 1 and result[0].get("role") == "user"

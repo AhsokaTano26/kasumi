@@ -279,6 +279,10 @@ class Memory(Options):
     state_chars: int = Field(600, ge=0, le=1200)
     observer: Observer = Observer()
 
+    @property
+    def automatic_recall(self) -> bool:
+        return self.enabled and self.recall_chars >= 160
+
 
 class HistoryOptions(Options):
     record_all: bool = False

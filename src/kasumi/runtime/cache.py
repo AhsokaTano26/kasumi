@@ -498,6 +498,29 @@ class PromptCache:
             value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         return hashlib.blake2b(value.encode(), key=self._key, digest_size=16).digest()
 
+    def _history_rules(self, request: Request, settings: bytes, guidance: str) -> Request:
+        """Use the already warm form of the anchor, never omit a required rule."""
+        rule = request.history_rules
+        fixed = request.instructions[: request.stable_chars]
+        live = request.instructions[request.stable_chars :]
+        now = time.monotonic()
+
+        def warm(text: str) -> bool:
+            activity = self._activity.get(settings + self._hash(text + guidance))
+            return bool(
+                activity and (now - activity.last <= _SHORT or now < activity.covered_until)
+            )
+
+        # The harness puts the required rule directly before the live
+        # instructions. On a short-prefix hit leave it there, still in force.
+        if not warm(fixed + rule) and (not live.startswith(rule) or warm(fixed)):
+            return request
+        return replace(
+            request,
+            instructions=fixed + rule + live.removeprefix(rule),
+            stable_chars=len(fixed) + len(rule),
+        )
+
     def place_background(
         self,
         request: Request,
@@ -509,6 +532,9 @@ class PromptCache:
         low_verbosity: bool,
     ) -> tuple[Request, _Sections | None]:
         """Keep the unchanged leading blocks when the same section keeps changing."""
+        if request.history_rules:
+            settings = self._hash((request.model, effort, low_verbosity, tools))
+            request = self._history_rules(request, settings, guidance)
         ends, profile = _prefix_ends(request)
         if not request.history or not (profile or (ends and request.room_single_reader)):
             return request, None
