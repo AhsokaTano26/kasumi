@@ -93,6 +93,24 @@ def history_start(request: Request) -> int:
     return 1 + len(ends) + int(bool(profile))
 
 
+def insert_tool_rule(messages: list[dict], rule: str) -> None:
+    """Mark a stable tool policy after the optional schema, never the schema itself.
+
+    The caller has a common developer anchor, an authorized tool and at least
+    one historical pair. The new marker cannot lengthen the paid prefix.
+    """
+    marked = [
+        i
+        for i, item in enumerate(messages[2:-1], start=2)
+        if isinstance(item["content"], list) and "prompt_cache_breakpoint" in item["content"][0]
+    ]
+    # With three history marks, trade only the oldest for a stable fallback
+    # across window rolls. Keep both history lookups if evidence uses a slot.
+    if len(marked) == 3 and messages[marked[-1] + 1]["role"] == "assistant":
+        messages[marked.pop(0)]["content"][0].pop("prompt_cache_breakpoint")
+    messages.insert(2, {"role": "developer", "content": _text(rule, mark=len(marked) < 3)})
+
+
 def render(
     request: Request, latest: dict, guidance: str, *, recent_lookup: bool = False
 ) -> tuple[list[dict], str, int]:
@@ -191,7 +209,7 @@ def continuation(inputs: list[dict], outputs: list[dict]) -> list[dict]:
     """Slide the three short boundaries over complete tool batches, keeping the anchor."""
     marked = []
     for index, item in enumerate(inputs[1:], 1):
-        if item.get("role") == "user":
+        if item.get("role") in ("user", "developer") and "content" in item:
             field = "content"
         elif item.get("type") == "function_call_output":
             field = "output"
@@ -328,6 +346,7 @@ class Capabilities:
     compare: bool = True
     additional_tools: bool = True
     split_additions: bool = True
+    tool_rule: bool = True
     restrict_tools: bool = True
     search_size: bool = True
     long_prefix: bool = True
@@ -388,6 +407,9 @@ class PromptCache:
             position = index - extra
             if index == 0:
                 kind = "常驻指令"
+            elif msg.get("role") == "developer":
+                kind = "工具说明"
+                extra += 1
             elif position <= len(ends):
                 kind = "群摘录"
             elif position <= prefix_count:
@@ -443,7 +465,7 @@ class PromptCache:
             messages[0]["content"][0]["prompt_cache_breakpoint"]["ttl"] = "12h"
         previous = self._seen.get(request.cache_scope)
         aligned = _align_boundary(messages, layout, marked, previous)
-        evidence = any(layout[i + 1][0] != "历史问" for i in marked)
+        evidence = any(layout[i + 1][0] not in ("历史问", "工具说明") for i in marked)
         return Comparison(
             request.cache_scope,
             tuple(layout),

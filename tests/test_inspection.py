@@ -214,6 +214,7 @@ def test_cache_phase_counts_exclude_missing_inconsistent_failed_and_legacy_rows(
             "runtime.cache 缓存对照 #2 首差=首次 cached_tokens=0 前缀时长=30m 背景断点=0",
             "runtime.openai 端点拒绝附加工具，恢复在请求开头声明本轮工具",
             "runtime.openai 端点拒绝第二组附加工具，合并到历史之后",
+            "runtime.openai 端点拒绝工具说明断点，恢复当轮指令",
             "runtime.openai 端点拒绝长时缓存，恢复短时前缀",
             "runtime.openai 端点拒绝未知字段 secret",
         )
@@ -233,6 +234,7 @@ def test_cache_phase_counts_exclude_missing_inconsistent_failed_and_legacy_rows(
     assert row["long_prefix"] == row["context_marked"] == 1
     assert row["additional_tools_rejected"] == row["long_prefix_rejected"] == 1
     assert row["split_additions_rejected"] == 1
+    assert row["tool_rule_rejected"] == 1
     assert "secret" not in json.dumps(row)
 
 

@@ -15,7 +15,7 @@ from openai.types.responses import Response, ResponseInputContentParam, Response
 
 from kasumi.config import OpenAI
 from kasumi.core import quota
-from kasumi.core.drawing import Drawing, GeneratedImage, drawing_definition
+from kasumi.core.drawing import DRAW_GUIDE, Drawing, GeneratedImage, drawing_definition
 from kasumi.runtime import Action, ModelError, Request, cache
 from kasumi.runtime.calls import GUIDANCE, Calls, Step
 from kasumi.runtime.images import render
@@ -63,6 +63,21 @@ class _ResponsePlan:
                 ):
                     return block
         return 0
+
+    def rejected_tool_rule(self, param: str) -> bool:
+        # This position exists only when a developer rule follows the schema.
+        return (
+            len(self.inputs) > 3
+            and self.inputs[1].get("type") == "additional_tools"
+            and self.inputs[2].get("role") == "developer"
+            and param
+            in (
+                "input[2].role",
+                "input.2.role",
+                "input[2].content[0].prompt_cache_breakpoint",
+                "input.2.content.0.prompt_cache_breakpoint",
+            )
+        )
 
 
 def _align(cfg: OpenAI, request: Request, route: bool) -> bool:
@@ -407,10 +422,14 @@ class Runtime(AbstractAsyncContextManager):
                 early = [t for t in additions if t["name"] not in volatile]
                 late = [t for t in additions if t["name"] in volatile]
             if early:
+                start = cache.history_start(request)
                 inputs.insert(
-                    cache.history_start(request),
+                    start,
                     {"type": "additional_tools", "role": "developer", "tools": early},
                 )
+                if start == 1 and features.tool_rule and instructions.endswith("\n" + DRAW_GUIDE):
+                    cache.insert_tool_rule(inputs, DRAW_GUIDE)
+                    instructions = instructions.removesuffix("\n" + DRAW_GUIDE)
             if late:
                 inputs.insert(-1, {"type": "additional_tools", "role": "developer", "tools": late})
             if not functions:
@@ -557,6 +576,9 @@ class Runtime(AbstractAsyncContextManager):
                         ):
                             features.restrict_tools = False
                             log.warning("端点拒绝工具限制，移除本轮禁用的工具定义")
+                        elif plan.rejected_tool_rule(param):
+                            features.tool_rule = False
+                            log.warning("端点拒绝工具说明断点，恢复当轮指令")
                         elif block := plan.rejected_addition(param):
                             if block > 1:
                                 features.split_additions = False

@@ -276,8 +276,13 @@ async def test_owner_group_drawing_only_appears_after_shared_prefix(tmp_path, we
     assert item["role"] == "developer" and item["type"] == "additional_tools"
     assert [t["name"] for t in item["tools"]] == ["draw_image"]
     assert "prompt_cache_breakpoint" not in str(item)
-    assert "prompt_cache_breakpoint" in str(active["input"][2])
-    assert "private-1" in str(active["input"][2])
+    rule = active["input"][2]
+    assert rule["role"] == "developer"
+    assert "本轮允许按需使用 draw_image" in rule["content"][0]["text"]
+    assert rule["content"][0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+    assert "draw_image" not in active["instructions"]
+    assert "prompt_cache_breakpoint" in str(active["input"][3])
+    assert "private-1" in str(active["input"][3])
     assert "private-1" not in str(other) and "private-0" not in str(active)
     assert "comparison_response_id" not in active["prompt_cache_options"]
     assert "不能画图" in blocked["instructions"]
@@ -374,10 +379,10 @@ async def test_optional_draw_and_turn_only_page_never_cache_a_url_with_history(t
             await engine.harness.ask(AgentTurn(Message(owner, str(i), text), sid, cfg.openai.model))
     first, mixed, other, plain = sent
     for payload in sent:
-        assert payload["input"][:4] == first["input"][:4]
+        assert payload["input"][:5] == first["input"][:5]
         assert [t["name"] for t in payload["input"][1]["tools"]] == ["draw_image"]
         assert "prompt_cache_breakpoint" in str(payload["input"][2])
-        assert payload["input"][3] == {"role": "assistant", "content": "上次的回答"}
+        assert payload["input"][4] == {"role": "assistant", "content": "上次的回答"}
         assert payload["input"][-1]["role"] == "user"
     for payload, label in ((mixed, "one"), (other, "two")):
         extra = payload["input"][-2]
@@ -420,6 +425,73 @@ async def test_rejected_second_tool_block_only_combines_additions(tmp_path, path
         assert "prompt_cache_options" in payload
     assert "docs.test/0" not in str(later)
     assert "draw_image" not in str(guest)
+
+
+async def test_owner_rule_has_a_short_boundary_across_real_history_rollover(tmp_path, caplog):
+    from test_adaptive_cache import extended, marks, success
+
+    caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
+    cfg = configured(
+        tmp_path,
+        model="gpt-6.3-astra",
+        image_owner_groups=["room"],
+        prompt_cache_prefix_ttl="12h",
+    )
+    sent = []
+
+    async def api(req):
+        sent.append(json.loads(req.content))
+        return success()
+
+    async with running(cfg, api) as (engine, _):
+        owner = Peer("42", "owner", "room")
+        sid = engine.store.active(owner.key)
+        for i in range(23):
+            engine.store.save(owner.key, sid, f"原问题{i:02d}", f"原回答{i:02d}")
+            msg = Message(owner, str(i), f"最新问题{i:02d}", ref="test")
+            await engine.harness.ask(AgentTurn(msg, sid, cfg.openai.model))
+
+    for i, payload in enumerate(sent):
+        items = payload["input"]
+        assert len(marks(payload)) <= 4 and extended(payload) == [0]
+        assert items[:3] == sent[0]["input"][:3]
+        assert items[2]["role"] == "developer"
+        assert items[2]["content"][0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+        assert "reply:original" in payload["instructions"]
+        assert str(payload).count("本轮允许按需使用 draw_image") == 1
+        last = marks(payload)[-1][0]
+        assert items[last]["content"][0]["text"] == f"原问题{i:02d}"
+        assert items[-1]["content"] == f"最新问题{i:02d}"
+        assert "原问题" not in str(items[:3])
+    assert "共同历史消息=30 首差=历史追加" in caplog.text
+    assert "背景断点=1" not in caplog.text
+    assert "原问题" not in caplog.text
+
+
+@pytest.mark.parametrize("param", ["input[2].role", "input.2.content.0.prompt_cache_breakpoint"])
+async def test_owner_rule_rejection_restores_instructions_without_losing_tool(tmp_path, param):
+    cfg = configured(tmp_path, model="gpt-6.3-astra", image_owner_groups=["room"])
+    sent = []
+
+    async def api(req):
+        sent.append(json.loads(req.content))
+        if len(sent) == 1:
+            return httpx.Response(400, json={"error": {"param": param, "message": "unsupported"}})
+        return httpx.Response(200, json=response("ok"))
+
+    async with running(cfg, api) as (engine, _):
+        owner = Peer("42", "owner", "room")
+        sid = engine.store.active(owner.key)
+        engine.store.save(owner.key, sid, "问题", "回答")
+        for i in range(2):
+            await engine.harness.ask(AgentTurn(Message(owner, str(i), "早"), sid, cfg.openai.model))
+    first, retry, later = sent
+    assert first["input"][2]["role"] == "developer"
+    for payload in (retry, later):
+        assert payload["input"][1] == first["input"][1]
+        assert payload["input"][2]["role"] == "user"
+        assert "本轮允许按需使用 draw_image" in payload["instructions"]
+        assert "prompt_cache_options" in payload
 
 
 async def test_model_controls_drawing_without_keywords_and_only_for_authorized_turns(tmp_path):

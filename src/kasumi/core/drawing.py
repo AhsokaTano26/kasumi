@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+DRAW_GUIDE = "本轮允许按需使用 draw_image，仅根据当前发言者这次的意图决定。"
+
 
 class Drawing(BaseModel):
     """Only the current turn's numbered attachments can be selected by the model."""

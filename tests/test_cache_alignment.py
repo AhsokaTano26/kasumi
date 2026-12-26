@@ -135,3 +135,27 @@ async def test_alignment_tracks_wire_positions_with_an_authorized_tool_and_room(
     assert [i for i, _ in marks(second)] == [0, 1, 11, 15]
     assert "共同历史消息=10" in caplog.text
     assert "断点对齐=1 工具后置=1" in caplog.text
+
+
+def test_optional_policy_shares_slots_with_evidence_and_tool_outputs():
+    from kasumi.core.drawing import DRAW_GUIDE
+
+    for n in range(2, 22):
+        req = sample(n, context="历史摘录" * 150, cache_context=True)
+        messages, _, kept = layout(req)
+        original = [m.copy() for m in messages]
+        messages.insert(1, {"type": "additional_tools", "role": "developer", "tools": []})
+        cache.insert_tool_rule(messages, DRAW_GUIDE)
+        assert len(marks({"input": messages})) <= 4
+        cmp = cache.PromptCache().begin(req, [], None, messages, kept)
+        assert cmp.evidence and cmp.layout[3][0] == "工具说明"
+        assert [k for k, _ in cmp.layout].count("历史问") == kept
+        assert messages[-2] == original[-2]
+        output = {"type": "function_call_output", "call_id": "call_1", "output": "结果" * 500}
+        continued = cache.continuation(messages, [output])
+        assert len(marks({"input": continued})) <= 4
+        assert continued[1:2] == messages[1:2]
+        assert continued[2]["content"][0]["text"] == DRAW_GUIDE
+        assert continued[-1]["call_id"] == "call_1"
+        assert continued[-1]["output"][0]["text"] == output["output"]
+        assert continued[-2] == original[-1]

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from kasumi.config import Settings
 from kasumi.core.attachments import MOTION
 from kasumi.core.conversation import Message, Persona, persona, reply_guide
-from kasumi.core.drawing import Drawing, GeneratedImage
+from kasumi.core.drawing import DRAW_GUIDE, Drawing, GeneratedImage
 from kasumi.core.groups import GroupExcerpt
 from kasumi.core.local_images import folders
 from kasumi.core.memory import context_for
@@ -165,8 +165,6 @@ class AgentHarness:
                 f"{privilege}只解释通用用法，不在群内透露谁有权限。"
                 "普通对话不能执行或批准改码，不要声称已立项、已修改、已批准或已上线。"
             )
-        if drawing:
-            guide += "\n本轮允许按需使用 draw_image，仅根据当前发言者这次的意图决定。"
         if roots := folders(self.cfg, msg.peer):
             guide += (
                 "\n仅当用户明确要求图片且已知文件名时，可用 [image:目录别名/相对路径] 发图。"
@@ -185,7 +183,8 @@ class AgentHarness:
             )
         elif not turn.images and msg.ref and not msg.images:
             guide += "\n本轮没有可查看的图片。引用编号不等于图片，若需要看图，请对方直接发送原图，不要猜测画面。"
-        return guide
+        # Only this exact developer-authored suffix may follow the tool schema.
+        return guide + ("\n" + DRAW_GUIDE if drawing else "")
 
     async def ask(self, turn: AgentTurn) -> AgentReply:
         if not self._allowed(turn):
