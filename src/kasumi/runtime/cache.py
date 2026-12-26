@@ -115,14 +115,21 @@ def insert_tool_rule(messages: list[dict], rule: str) -> None:
 
 
 def render(
-    request: Request, latest: dict, guidance: str, *, recent_lookup: bool = False
+    request: Request,
+    latest: dict,
+    guidance: str,
+    *,
+    recent_lookup: bool = False,
+    window_phase: int | None = None,
 ) -> tuple[list[dict], str, int]:
     """A fixed anchor, recent history and optionally reusable, untrusted evidence."""
     # GPT-6.2+ places top-level instructions after the input, outside the cache.
     prefix = request.instructions[: request.stable_chars] + guidance
     tail = request.instructions[request.stable_chars :].strip()
     anchor = {"role": "developer", "content": _text(prefix, mark=True)}
-    messages, kept = _dialogue(request, explicit=True, recent_lookup=recent_lookup)
+    messages, kept = _dialogue(
+        request, explicit=True, recent_lookup=recent_lookup, window_phase=window_phase
+    )
     return [anchor, *messages, latest], tail, kept
 
 
@@ -144,7 +151,11 @@ def ordinary(
 
 
 def _dialogue(
-    request: Request, *, explicit: bool, recent_lookup: bool = False
+    request: Request,
+    *,
+    explicit: bool,
+    recent_lookup: bool = False,
+    window_phase: int | None = None,
 ) -> tuple[list[dict], int]:
     def segment(text: str, *, mark: bool) -> dict:
         return {"role": "user", "content": _text(text, mark=mark) if explicit else text}
@@ -164,7 +175,8 @@ def _dialogue(
     # The earlier fragment remains present, exactly once, as untrusted background.
     history = request.history
     stride = 4 if len(history) >= 12 else 2 if len(history) >= 6 else 1
-    earlier = -request.history_offset % stride
+    phase = window_phase if stride == 4 and window_phase is not None else 0
+    earlier = (phase - request.history_offset) % stride
     stable = history[earlier:]
     # Leave a boundary at the previous completed slice when space permits.
     # Every slice is rendered afresh; the offsets never come from parsing chat.
@@ -268,6 +280,7 @@ class Baseline:
     asked_history: bool
     boundaries: tuple[_Boundary, ...]
     evidence_writes: int
+    window_phase: int | None
 
 
 def _prefix_digests(
@@ -367,6 +380,7 @@ class Comparison:
     layout: tuple[tuple[str, bytes], ...]
     previous: Baseline | None
     history: int
+    appendix: int
     available: bytes
     prefix: bytes
     extended: bool
@@ -376,6 +390,7 @@ class Comparison:
     resumed: bool
     evidence_writes: int
     skipped_evidence: bool
+    window_phase: int | None
 
     @property
     def tools_changed(self) -> bool | None:
@@ -434,6 +449,22 @@ class PromptCache:
         self.disabled: set[str] = set()
         self.features: defaultdict[str, Capabilities] = defaultdict(Capabilities)
 
+    def window_phase(self, request: Request) -> int | None:
+        """Start a cold full window with space for the next three appends.
+
+        Keep the same absolute alignment while a session is active, including
+        across a turn which omits personal history to discuss another member.
+        Only a successful first response commits this two-bit offset.
+        """
+        prior = self._seen.get(request.cache_scope)
+        if prior and prior.window_phase is not None and time.monotonic() - prior.at <= _SHORT:
+            return prior.window_phase
+        if len(request.history) < 12:
+            return None
+        if request.history_full:
+            return (request.history_offset + 3) % 4
+        return 0
+
     def recent_lookup(self, request: Request) -> bool:
         """Predict a follow-up only from this session's last request, never reuse its data."""
         prior = self._seen.get(request.cache_scope)
@@ -462,6 +493,7 @@ class PromptCache:
         available: list[dict] | None = None,
         low_verbosity: bool = False,
         prefix_ttl: str = "30m",
+        window_phase: int | None = None,
     ) -> Comparison:
         layout = [("模型或工具", self._hash((request.model, effort, low_verbosity, tools)))]
         marked = []
@@ -559,6 +591,7 @@ class PromptCache:
             layout=tuple(layout),
             previous=previous,
             history=history,
+            appendix=len(request.history) - history,
             available=active,
             prefix=prefix,
             extended=extended,
@@ -568,6 +601,7 @@ class PromptCache:
             resumed=resumed,
             evidence_writes=min(streak, _EVIDENCE_WRITES),
             skipped_evidence=skip,
+            window_phase=window_phase,
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -607,6 +641,7 @@ class PromptCache:
             asked_history="qq_history" in calls,
             boundaries=tuple(recent.values()),
             evidence_writes=comparison.evidence_writes if measured and not calls else 0,
+            window_phase=comparison.window_phase,
         )
         self._seen.move_to_end(comparison.scope)
         while len(self._seen) > _CAPACITY:
@@ -640,7 +675,7 @@ class PromptCache:
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
             "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d "
-            "跨轮对齐=%d 跳过证据断点=%d",
+            "跨轮对齐=%d 跳过证据断点=%d 历史附录=%d",
             log_id,
             comparison.history,
             common,
@@ -662,4 +697,5 @@ class PromptCache:
             int(any(kind == "本轮工具" for kind, _ in comparison.layout)),
             int(comparison.resumed),
             int(comparison.skipped_evidence),
+            comparison.appendix,
         )

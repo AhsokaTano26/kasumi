@@ -48,6 +48,8 @@ class Request:
     evidence_end: int = 0
     # Layout hint only. A handler must still have been authorized for this message.
     group_owner_drawing: bool = False
+    # The retained window hit the configured pair limit, not just a byte limit.
+    history_full: bool = False
 
 
 class ModelError(Exception):

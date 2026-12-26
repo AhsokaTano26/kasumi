@@ -392,8 +392,13 @@ class Runtime(AbstractAsyncContextManager):
                 return _ResponsePlan(items, tools, header)
             return _ResponsePlan(inputs, tools, request.instructions + guidance)
         tools.sort(key=lambda t: (t["type"], t.get("name", "")))
+        phase = self.cache.window_phase(request)
         inputs, instructions, kept = cache.render(
-            request, inputs[-1], guidance, recent_lookup=self.cache.recent_lookup(request)
+            request,
+            inputs[-1],
+            guidance,
+            recent_lookup=self.cache.recent_lookup(request),
+            window_phase=phase,
         )
         available = [t for t in tools if t.get("name") not in inactive]
         choice = None
@@ -441,6 +446,7 @@ class Runtime(AbstractAsyncContextManager):
             inputs,
             kept,
             available=available + additions,
+            window_phase=phase,
             low_verbosity=concise and self.config.supports_low_verbosity(request.model),
             prefix_ttl="30m"
             if short or (volatile and not additions)

@@ -369,6 +369,7 @@ class AgentHarness:
             ),
             stable_chars=len(stable),
             history_offset=offset,
+            history_full=bool(history) and len(history) == self.store.turns,
             cache_context=sourced,
             concise=concise,
             drawing_blocked=not (turn.background or turn.file_check or drawing)

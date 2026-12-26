@@ -239,6 +239,7 @@ async def test_harness_uses_absolute_offset_and_stable_prefix_but_never_crosses_
         a, b, c = model.prompts
         assert a.cache_scope == b.cache_scope != c.cache_scope
         assert a.history_offset == 4 and len(a.history) == 16
+        assert a.history_full and b.history_full and not c.history_full
         fixed = a.instructions[: a.stable_chars]
         assert fixed == b.instructions[: b.stable_chars]
         assert "时间为" not in fixed and "当前发言者" not in fixed

@@ -256,6 +256,94 @@ def test_existing_full_match_has_priority_over_changing_evidence():
     assert "prompt_cache_breakpoint" in items[-3]["content"][0]
 
 
+def ordered_pairs(payload):
+    """Recover chronological pairs, including the compact pre-window appendix."""
+    items = payload["input"][1:-2]
+    earlier = []
+    if items and isinstance(items[-1]["content"], str) and items[-1]["role"] == "user":
+        label, data = items.pop()["content"].split("\n", 1)
+        assert "更早" in label and "资料" in label
+        earlier = list(map(tuple, json.loads(data)))
+    main = [
+        (q["content"][0]["text"], a["content"])
+        for q, a in zip(items[::2], items[1::2], strict=True)
+    ]
+    return earlier, main
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2, 3, 4, 37])
+async def test_full_cold_window_stays_append_only_for_four_turns(offset, caplog):
+    caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
+    sent = []
+
+    async def endpoint(req):
+        sent.append(json.loads(req.content))
+        return success()
+
+    async with Runtime(OpenAI(api_key="test"), transport=httpx.MockTransport(endpoint)) as rt:
+        for i in range(9):
+            req = replace(sample(17 + offset + i), history_full=True)
+            await rt.generate(req)
+            older, main = ordered_pairs(sent[-1])
+            assert len(older) == 3 - i % 4
+            assert older + main == req.history
+            if i % 4:
+                assert main[:-1] == ordered_pairs(sent[-2])[1]
+                old = list(marked_prefixes(sent[-2]["input"]).values())[-1]
+                assert old in marked_prefixes(sent[-1]["input"]).values()
+            assert sent[-1]["input"][-1]["content"] == req.text
+    assert caplog.text.count("历史附录=3") == 3
+    assert caplog.text.count("历史附录=0") == 2
+
+
+async def test_pair_limit_is_not_inferred_from_character_clipping_or_short_windows():
+    sent = []
+
+    async def endpoint(req):
+        sent.append(json.loads(req.content))
+        return success()
+
+    async with Runtime(OpenAI(api_key="test"), transport=httpx.MockTransport(endpoint)) as rt:
+        for i, (n, full) in enumerate(((16, False), (12, True), (11, True), (4, True))):
+            req = replace(
+                sample(n + 1),
+                history_full=full,
+                cache_scope=f"branch{i}".encode(),
+                history_offset=8,
+            )
+            await rt.generate(req)
+            appendix, stable = ordered_pairs(sent[-1])
+            assert len(appendix) == (3 if n == 12 else 0)
+            assert appendix + stable == req.history
+
+
+async def test_window_phase_is_local_and_ages_out_without_changing_an_active_prefix(monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    sent = []
+
+    async def endpoint(req):
+        sent.append(json.loads(req.content))
+        return success()
+
+    async with Runtime(OpenAI(api_key="test"), transport=httpx.MockTransport(endpoint)) as rt:
+        await rt.generate(sample(16))  # Already warmed on 15 retained pairs.
+        full = replace(sample(17), history_full=True)
+        await rt.generate(full)
+        assert ordered_pairs(sent[1])[1][:-1] == ordered_pairs(sent[0])[1]
+        await rt.generate(replace(full, cache_scope=b"other-person"))
+        assert len(ordered_pairs(sent[-1])[0]) == 3
+        await rt.generate(replace(sample(1), cache_scope=b"other-person"))
+        await rt.generate(replace(sample(18), cache_scope=b"other-person", history_full=True))
+        assert len(ordered_pairs(sent[-1])[0]) == 2
+        await rt.generate(replace(full, cache_scope=b"branch", history_full=False))
+        assert len(ordered_pairs(sent[-1])[0]) == 0
+        clock[0] = 1801
+        await rt.generate(full)
+        assert len(ordered_pairs(sent[-1])[0]) == 3
+        assert "comparison_response_id" not in sent[-1]["prompt_cache_options"]
+
+
 async def test_alignment_tracks_wire_positions_with_an_authorized_tool_and_room(caplog):
     caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
     sent = []
