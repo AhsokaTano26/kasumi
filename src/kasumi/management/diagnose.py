@@ -385,6 +385,7 @@ class Report:
                 ("long_prefix", "长时缓存"),
                 ("tool_breakpoint", "工具结果断点"),
                 ("additional_tools", "附加工具"),
+                ("split_additions", "工具分组"),
                 ("tool_restriction", "工具限制"),
                 ("search_size", "检索范围"),
                 ("late_instructions", "后置指令"),

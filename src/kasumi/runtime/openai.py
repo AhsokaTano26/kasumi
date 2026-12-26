@@ -49,17 +49,20 @@ class _ResponsePlan:
     comparison: cache.Comparison | None = None
     choice: dict | str | None = None
 
-    def rejected_addition(self, param: str) -> bool:
+    def rejected_addition(self, param: str) -> int:
         # Only downgrade a rejection that actually names the new input item.
+        block = 0
         for index, item in enumerate(self.inputs):
             if item.get("type") == "additional_tools":
-                return param in (
+                block += 1
+                if param in (
                     "additional_tools",
                     f"input[{index}]",
                     f"input[{index}].type",
                     f"input.{index}.type",
-                )
-        return False
+                ):
+                    return block
+        return 0
 
 
 def _align(cfg: OpenAI, request: Request, route: bool) -> bool:
@@ -396,16 +399,20 @@ class Runtime(AbstractAsyncContextManager):
         if request.drawing_blocked:
             instructions += "\n本轮不能画图或改图，不要承诺已开始绘制。"
         if additions:
-            # A stable drawing schema can be covered by the owner's existing
-            # history marks, after any shared room material. Never put changing
-            # URL/media enums before a history mark, even in a mixed tool set.
+            # An optional URL must not move a stable, authorized tool out of
+            # the owner's existing history prefix. Keep volatile enums last.
             additions.sort(key=lambda t: t["name"])
-            position = -1
-            if kept and late_draw and not volatile:
-                position = cache.history_start(request)
-            inputs.insert(
-                position, {"type": "additional_tools", "role": "developer", "tools": additions}
-            )
+            early, late = [], additions
+            if kept and late_draw and (not volatile or features.split_additions):
+                early = [t for t in additions if t["name"] not in volatile]
+                late = [t for t in additions if t["name"] in volatile]
+            if early:
+                inputs.insert(
+                    cache.history_start(request),
+                    {"type": "additional_tools", "role": "developer", "tools": early},
+                )
+            if late:
+                inputs.insert(-1, {"type": "additional_tools", "role": "developer", "tools": late})
             if not functions:
                 instructions += GUIDANCE
         comparison = self.cache.begin(
@@ -550,9 +557,13 @@ class Runtime(AbstractAsyncContextManager):
                         ):
                             features.restrict_tools = False
                             log.warning("端点拒绝工具限制，移除本轮禁用的工具定义")
-                        elif plan.rejected_addition(param):
-                            features.additional_tools = False
-                            log.warning("端点拒绝附加工具，恢复在请求开头声明本轮工具")
+                        elif block := plan.rejected_addition(param):
+                            if block > 1:
+                                features.split_additions = False
+                                log.warning("端点拒绝第二组附加工具，合并到历史之后")
+                            else:
+                                features.additional_tools = False
+                                log.warning("端点拒绝附加工具，恢复在请求开头声明本轮工具")
                         elif param.endswith("search_context_size") and any(
                             "search_context_size" in tool for tool in plan.tools
                         ):

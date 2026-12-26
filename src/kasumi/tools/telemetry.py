@@ -96,6 +96,7 @@ _EVENTS = {
     "runtime.openai": {
         "端点拒绝工具限制，": "tool_restriction_rejected",
         "端点拒绝附加工具，": "additional_tools_rejected",
+        "端点拒绝第二组附加工具，": "split_additions_rejected",
         "端点拒绝工具结果断点，": "tool_breakpoint_rejected",
         "端点拒绝检索范围参数，": "search_size_rejected",
         "端点拒绝长时缓存，": "long_prefix_rejected",

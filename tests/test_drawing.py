@@ -368,15 +368,58 @@ async def test_optional_draw_and_turn_only_page_never_cache_a_url_with_history(t
         owner = Peer("42", "owner", "room")
         sid = engine.store.active(owner.key)
         engine.store.save(owner.key, sid, "上次的问题", "上次的回答")
-        for i, text in enumerate(("看 https://docs.test/one", "再聊聊")):
+        for i, text in enumerate(
+            ("聊聊", "看 https://docs.test/one", "看 https://docs.test/two", "再聊聊")
+        ):
             await engine.harness.ask(AgentTurn(Message(owner, str(i), text), sid, cfg.openai.model))
-    mixed, plain = sent
-    extra = mixed["input"][-2]
-    assert [t["name"] for t in extra["tools"]] == ["draw_image", "read_page"]
-    assert "prompt_cache_breakpoint" not in str(extra)
-    assert "docs.test/one" not in str(mixed["input"][:-2])
+    first, mixed, other, plain = sent
+    for payload in sent:
+        assert payload["input"][:4] == first["input"][:4]
+        assert [t["name"] for t in payload["input"][1]["tools"]] == ["draw_image"]
+        assert "prompt_cache_breakpoint" in str(payload["input"][2])
+        assert payload["input"][3] == {"role": "assistant", "content": "上次的回答"}
+        assert payload["input"][-1]["role"] == "user"
+    for payload, label in ((mixed, "one"), (other, "two")):
+        extra = payload["input"][-2]
+        assert [t["name"] for t in extra["tools"]] == ["read_page"]
+        assert "prompt_cache_breakpoint" not in str(extra)
+        assert "docs.test/" not in str(payload["input"][:-2])
+        assert f"docs.test/{label}" in str(extra)
+    assert "docs.test/one" not in str(other)
     assert "docs.test/one" not in str(plain) and "read_page" not in str(plain)
-    assert plain["input"][1]["tools"][0]["name"] == "draw_image"
+
+
+@pytest.mark.parametrize("path", ["input[{}].type", "input.{}.type"])
+async def test_rejected_second_tool_block_only_combines_additions(tmp_path, path):
+    cfg = configured(tmp_path, model="gpt-6.3-astra", image_owner_groups=["room"])
+    cfg.tools.pages.hosts = ["docs.test"]
+    cfg.tools.pages.groups = ["room"]
+    sent = []
+
+    async def api(req):
+        body = json.loads(req.content)
+        sent.append(body)
+        if len(sent) == 1:
+            error = {"param": path.format(len(body["input"]) - 2), "message": "unsupported"}
+            return httpx.Response(400, json={"error": error})
+        return httpx.Response(200, json=response("ok"))
+
+    async with running(cfg, api) as (engine, _):
+        owner = Peer("42", "owner", "room")
+        for i, peer in enumerate((owner, owner, GROUP)):
+            sid = engine.store.active(peer.key)
+            engine.store.save(peer.key, sid, "问题", "回答")
+            msg = Message(peer, str(i), f"看 https://docs.test/{i}")
+            await engine.harness.ask(AgentTurn(msg, sid, cfg.openai.model))
+    first, retry, later, guest = sent
+    assert sum(m.get("type") == "additional_tools" for m in first["input"]) == 2
+    for payload in (retry, later):
+        assert sum(m.get("type") == "additional_tools" for m in payload["input"]) == 1
+        assert [t["name"] for t in payload["input"][-2]["tools"]] == ["draw_image", "read_page"]
+        assert "docs.test/" not in str(payload["input"][:-2])
+        assert "prompt_cache_options" in payload
+    assert "docs.test/0" not in str(later)
+    assert "draw_image" not in str(guest)
 
 
 async def test_model_controls_drawing_without_keywords_and_only_for_authorized_turns(tmp_path):

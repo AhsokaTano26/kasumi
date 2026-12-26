@@ -327,6 +327,7 @@ class Comparison:
 class Capabilities:
     compare: bool = True
     additional_tools: bool = True
+    split_additions: bool = True
     restrict_tools: bool = True
     search_size: bool = True
     long_prefix: bool = True
