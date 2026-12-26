@@ -186,12 +186,16 @@ def _dialogue(
     for index, end in enumerate(ends):
         messages.append(segment(request.context[start:end], mark=index >= len(ends) - room_marks))
         start = end
+    history_slots = slots - room_marks
     if profile:
-        mark = slots > room_marks + len(stable)
+        # Keep a fallback across history rolls. Reserve the latest question
+        # first. A longer known match can reclaim the profile slot in begin().
+        mark = history_slots > int(bool(stable))
         messages.append(segment(request.context[start:profile], mark=mark))
+        history_slots -= int(mark)
     for index, (user, answer) in enumerate(stable):
         # The current question and ordinary, changing background stay outside the last mark.
-        mark = index >= len(stable) - (slots - room_marks)
+        mark = index >= len(stable) - history_slots
         messages.append(segment(user, mark=mark))
         messages.append({"role": "assistant", "content": answer})
     if earlier:
