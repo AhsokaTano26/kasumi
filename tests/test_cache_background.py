@@ -99,6 +99,7 @@ async def test_moving_background_yields_to_history_but_keeps_unchanged_room_and_
     room_changes, keep_room, caplog
 ):
     caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
+    caplog.set_level(logging.INFO, logger="kasumi.runtime.usage")
     fixed = ("长期公告。" * 140,) if keep_room else ()
     requests = []
     for n in range(8):
@@ -122,7 +123,10 @@ async def test_moving_background_yields_to_history_but_keeps_unchanged_room_and_
     old = list(marked_prefixes(sent[2]["input"]).values())[-1]
     assert old in marked_prefixes(sent[3]["input"]).values()
     assert "本人自述" not in caplog.text
-    assert caplog.text.count("资料后置=1") == 6
+    compared = [r.message for r in caplog.records if r.name == "kasumi.runtime.cache"]
+    usage = [r.message for r in caplog.records if r.name == "kasumi.runtime.usage"]
+    assert sum("资料后置=1" in line for line in compared) == 6
+    assert sum("资料后置=1 首轮写入=2000" in line for line in usage) == 6
 
 
 @pytest.mark.parametrize(
@@ -244,12 +248,17 @@ def history_request(i, retrieved, **changes):
 
 
 @pytest.mark.parametrize("start", [False, True])
-async def test_history_guidance_follows_the_warm_prefix_without_caching_the_target(start):
+async def test_history_guidance_follows_the_warm_prefix_without_caching_the_target(start, caplog):
+    caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
     sequence = [start, not start, start, not start]
     requests = [
         history_request(i, used, cache_scope=f"peer{i}".encode()) for i, used in enumerate(sequence)
     ]
     sent = await conversation(requests)
+    assert caplog.text.count("历史规则=前缀") == (4 if start else 0)
+    assert caplog.text.count("历史规则=当轮") == (0 if start else 2)
+    assert caplog.text.count("历史规则=省略") == (0 if start else 2)
+    assert "读档案时" not in caplog.text and "临时资料" not in caplog.text
     for i, (payload, used) in enumerate(zip(sent, sequence, strict=True)):
         anchor = payload["input"][0]
         assert anchor == sent[0]["input"][0]

@@ -238,6 +238,35 @@ def test_cache_phase_counts_exclude_missing_inconsistent_failed_and_legacy_rows(
     assert "secret" not in json.dumps(row)
 
 
+def test_deferred_background_uses_only_measured_first_rounds_without_joining_by_id(tmp_path):
+    log_file(tmp_path).write_text(
+        entries(
+            "runtime.cache 缓存对照 #1 资料后置=1 历史规则=前缀 cached_tokens=9999",
+            "runtime.cache 缓存对照 #2 历史规则=当轮",
+            "runtime.cache 缓存对照 #3 历史规则=省略",
+            "runtime.cache 缓存对照 #4 历史规则=secret",
+            "runtime.usage #1 生成完成 model=a 轮次=2 input_tokens=2000 cached_tokens=1100 首轮输入=800 首轮读取=200 显式缓存=1 资料后置=1 首轮写入=500 cache_write_tokens=700",
+            "runtime.usage #1 生成完成 model=a 轮次=1 input_tokens=200 cached_tokens=50 首轮输入=200 首轮读取=50 显式缓存=1 资料后置=1 首轮写入=0 cache_write_tokens=0",
+            "runtime.usage #2 生成完成 model=a 轮次=1 input_tokens=100 cached_tokens=50 首轮输入=100 首轮读取=50 显式缓存=1 资料后置=1 首轮写入=-",
+            "runtime.usage #3 生成完成 model=a 轮次=1 input_tokens=100 cached_tokens=10 首轮输入=100 首轮读取=10 显式缓存=1 资料后置=1 首轮写入=80 cache_write_tokens=5",
+            "runtime.usage #4 生成失败 model=a 轮次=1 input_tokens=100 cached_tokens=0 首轮输入=100 首轮读取=0 显式缓存=1 资料后置=1",
+            "runtime.usage #5 生成完成 model=a 轮次=1 input_tokens=100 cached_tokens=0 首轮输入=100 首轮读取=0 显式缓存=0 资料后置=1",
+            "runtime.usage #6 生成完成 model=a 轮次=1 input_tokens=100 cached_tokens=10 首轮输入=100 首轮读取=80 显式缓存=1 资料后置=1",
+        )
+    )
+    row = telemetry.summaries(tmp_path, 1)["current"]
+    assert (row["deferred_records"], row["deferred_input"], row["deferred_cached"]) == (
+        4,
+        1200,
+        310,
+    )
+    assert row["deferred_write_records"] == 2 and row["deferred_written"] == 500
+    assert row["initial_records"] == 5 and row["continuation_records"] == 1
+    assert (row["cache_records"], row["cache_input"], row["cached"]) == (6, 2600, 1220)
+    assert row["rules_live"] == row["rules_prefix"] == row["rules_omitted"] == 1
+    assert "secret" not in json.dumps(row)
+
+
 @pytest.mark.parametrize("case", ["symlink", "hardlink", "parent", "public", "fifo", "missing"])
 def test_telemetry_denies_untrusted_files(tmp_path, case):
     path = log_file(tmp_path)

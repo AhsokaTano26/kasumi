@@ -17,7 +17,7 @@ _ENTRY = re.compile(
 )
 _NUMBER = re.compile(
     r"(?:^| )(input_tokens|cached_tokens|cache_write_tokens|模型耗时|共同历史消息|"
-    r"首轮输入|首轮读取|轮次|ttl_12h_tokens|显式缓存|续轮断点|群分块|"
+    r"首轮输入|首轮读取|首轮写入|资料后置|轮次|ttl_12h_tokens|显式缓存|续轮断点|群分块|"
     r"cache_missed_tokens|comparison_reusable_tokens|web_search_calls|工具切换|历史|图片|收到|成功)=([0-9]{1,10})(?:ms)?(?= |$)"
 )
 _REF = r"(?:#[0-9]+(?:\+#[0-9]+)*|-)"
@@ -107,6 +107,7 @@ _EVENTS = {
         "端点拒绝后置指令，": "late_instructions_rejected",
     },
 }
+_RULE_LOCATIONS = {"前缀": "rules_prefix", "当轮": "rules_live", "省略": "rules_omitted"}
 _CHANGES = {
     "首次": "first",
     "模型或工具": "tools_changed",
@@ -216,6 +217,17 @@ class _Summary:
         self.events["initial_zero"] += int(read == 0)
         if row.get("显式缓存") == 1:
             self.events["explicit_records"] += 1
+            if row.get("资料后置") == 1:
+                # A subset of initial_*. Never add comparison lines or tool
+                # follow-ups. A missing write count isn't a zero-cost write.
+                self.events["deferred_records"] += 1
+                self.events["deferred_input"] += initial
+                self.events["deferred_cached"] += read
+                written = row.get("首轮写入", -1)
+                later = row.get("cache_write_tokens", -1) - written
+                if 0 <= written <= initial - read and 0 <= later <= remaining - cached:
+                    self.events["deferred_write_records"] += 1
+                    self.events["deferred_written"] += written
             if 0 < row.get("续轮断点", 0) < rounds:
                 self.events["tool_breakpoints"] += row["续轮断点"]
         elif row.get("显式缓存") == 0:
@@ -313,6 +325,8 @@ class _Summary:
                     self.events["resumed_records"] += 1
             if tags.get("工具后置") == "1":
                 self.events["late_tools_records"] += 1
+            if rule := _RULE_LOCATIONS.get(tags.get("历史规则")):
+                self.events[rule] += 1
             for kind in ("cache_hit", "cache_miss", "comparison_response_not_found", "unavailable"):
                 if tags.get("diagnostic") == kind:
                     self.events[kind] += 1

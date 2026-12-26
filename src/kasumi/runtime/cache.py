@@ -407,6 +407,11 @@ class Comparison:
     skipped_evidence: bool
     window_phase: int | None
     sections: _Sections | None
+    rule_location: str
+
+    @property
+    def deferred(self) -> bool:
+        return bool(self.sections and self.sections.deferred)
 
     @property
     def tools_changed(self) -> bool | None:
@@ -686,6 +691,14 @@ class PromptCache:
             _prefer_history(messages, layout, marked)
             digests.update(_prefix_digests(self._key, layout, set(marked) - digests.keys()))
         evidence = any(layout[i + 1][0] not in ("历史问", "工具说明") for i in marked)
+        rule_location = "-"
+        if rule := request.history_rules:
+            if request.instructions.endswith(rule, 0, request.stable_chars):
+                rule_location = "前缀"
+            elif request.instructions.startswith(rule, request.stable_chars):
+                rule_location = "当轮"
+            else:
+                rule_location = "省略"
         return Comparison(
             scope=request.cache_scope,
             layout=tuple(layout),
@@ -703,6 +716,7 @@ class PromptCache:
             skipped_evidence=skip,
             window_phase=window_phase,
             sections=sections,
+            rule_location=rule_location,
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -780,7 +794,7 @@ class PromptCache:
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
             "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d "
-            "跨轮对齐=%d 跳过证据断点=%d 历史附录=%d 资料后置=%d",
+            "跨轮对齐=%d 跳过证据断点=%d 历史附录=%d 资料后置=%d 历史规则=%s",
             log_id,
             comparison.history,
             common,
@@ -803,5 +817,6 @@ class PromptCache:
             int(comparison.resumed),
             int(comparison.skipped_evidence),
             comparison.appendix,
-            int(bool(comparison.sections and comparison.sections.deferred)),
+            int(comparison.deferred),
+            comparison.rule_location,
         )

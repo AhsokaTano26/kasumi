@@ -626,6 +626,7 @@ class Runtime(AbstractAsyncContextManager):
                 exchange.metrics.tool_breakpoints += int(original is not None)
                 if comparison and not outputs:
                     exchange.metrics.tools_changed = comparison.tools_changed
+                    exchange.metrics.deferred_context = comparison.deferred
                     self.cache.finish(comparison, response, request.log_id)
                     if comparison.extended:
                         # A 30m read can use the existing long coverage. Never buy

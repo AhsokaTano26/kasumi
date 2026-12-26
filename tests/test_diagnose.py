@@ -211,15 +211,28 @@ async def test_diagnosis_is_a_read_only_turn_and_cannot_disclose_tools_to_groups
         assert ("55.5%" in api.answer(local)[0]) == (not peer.group)
 
 
+def test_deferred_write_totals_require_complete_coverage():
+    current = {
+        "deferred_records": 2,
+        "deferred_input": 2400,
+        "deferred_cached": 600,
+        "deferred_write_records": 1,
+        "deferred_written": 520,
+    }
+    reply = diagnose.Report(Counters().snapshot(), {"current": current}).private()
+    assert "缓存命中 25.0%，读取 600 / 2,400，写入数据不全" in reply
+    assert "520" not in reply
+
+
 async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, monkeypatch):
     async with installed(tmp_path, monkeypatch) as (send, app, model, api, _):
         app.inspector.stats.started = 1
         log_file(tmp_path).write_text(
             entries(
-                "runtime.usage #1 生成完成 model=a 轮次=3 input_tokens=1000 cached_tokens=500 web_search_calls=2 工具切换=1 首轮输入=400 首轮读取=100",
+                "runtime.usage #1 生成完成 model=a 轮次=3 input_tokens=1000 cached_tokens=500 web_search_calls=2 工具切换=1 首轮输入=400 首轮读取=100 显式缓存=1 资料后置=1 首轮写入=190 cache_write_tokens=200",
                 "runtime.openai 端点拒绝工具限制，移除本轮禁用的工具定义",
                 "runtime.openai 端点拒绝后置指令，保留历史对齐并合并系统指令",
-                "runtime.cache 缓存对照 #1 首差=人物档案 群分块=1 档案分段=1 证据分段=1 断点对齐=1 工具后置=1 跨轮对齐=1 跳过证据断点=1",
+                "runtime.cache 缓存对照 #1 首差=人物档案 群分块=1 档案分段=1 证据分段=1 断点对齐=1 工具后置=1 跨轮对齐=1 跳过证据断点=1 历史规则=前缀 资料后置=1",
                 "runtime.usage #2 生成完成 model=a input_tokens=500 cached_tokens=0 web_search_calls=0 工具切换=1",
                 "runtime.usage #3 生成完成 model=a input_tokens=300 cached_tokens=200 web_search_calls=1 工具切换=0",
             )
@@ -231,6 +244,8 @@ async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, mo
         assert "实际联网 2 次，缓存命中 53.8%" in reply
         assert "可用工具切换 2 次，缓存命中 33.3%" in reply
         assert "首轮 1 次，缓存命中 25.0%" in reply
+        assert "其中资料后置的首轮 1 次，缓存命中 25.0%，读取 100 / 400，写入 190 Token" in reply
+        assert "通用历史规则放在前缀 1 次" in reply
         assert "本地工具续轮 2 次，缓存命中 66.7%" in reply
         assert "工具限制" in reply and "后置指令" in reply
         assert "群发言分块 1 次" in reply and "人物档案分段 1 次" in reply
@@ -243,6 +258,7 @@ async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, mo
         assert "%" not in api.answer(group)[0]
         assert "档案" not in api.answer(group)[0]
         assert "断点" not in api.answer(group)[0]
+        assert "资料后置" not in api.answer(group)[0] and "历史规则" not in api.answer(group)[0]
         model.generate.assert_not_awaited()
 
 

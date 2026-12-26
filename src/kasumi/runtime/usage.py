@@ -68,6 +68,7 @@ class ModelLog:
         self.rounds: list[dict[str, int]] = []
         self.search_calls = 0
         self.tools_changed: bool | None = None
+        self.deferred_context = False
         self.explicit = False
         self.tool_breakpoints = 0
         self.observed = 0
@@ -232,6 +233,8 @@ class ModelLog:
                 f" ttl_30m_tokens={total('ttl_30m_tokens')} ttl_12h_tokens={total('ttl_12h_tokens')}"
                 f" 显式缓存={int(self.explicit)} 续轮断点={self.tool_breakpoints}"
             )
+            if self.deferred_context:
+                breakdown += f" 资料后置=1 首轮写入={first.get('cache_write_tokens', '-')}"
         log.log(
             logging.WARNING if failure else logging.INFO,
             "%s %s%s model=%s%s%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "

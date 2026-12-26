@@ -34,6 +34,7 @@ tools_changed 只记录缓存前缀里的模型、参数或工具定义变化。
 aligned_records 和 late_tools_records 分别是对齐历史断点和后置当轮工具的次数，实际读取量看 cached。
 resumed_records 仅统计其中对齐到更早轮次的请求，不能与 aligned_records 相加。
 skipped_evidence_records 统计保留原文但跳过历史证据断点的次数，不能据此推算实际节省金额。
+deferred_ 是群摘录或档案后置的首轮子集，写入按 deferred_write_records 统计。rules_ 只反映通用历史规则的位置。
 modal_read 是最常见的读取量，modal_count 是其出现次数；共同消息数不等于精确公共 Token 数。
 live 是本进程计数，current 和 before 是有限日志尾部中本次启动后、之前的记录，有重叠不能相加。
 images 是最近六次最终图片下载失败，errors 是最近十二项异常、重试和恢复，均按从新到旧排列。
@@ -360,6 +361,12 @@ class Report:
                 result.append(
                     f"其中跳过证据断点 {current['skipped_evidence_records']} 次，原文照常提供。"
                 )
+        if any(current.get(key) for key in ("rules_prefix", "rules_live", "rules_omitted")):
+            result.append(
+                f"通用历史规则放在前缀 {current.get('rules_prefix', 0)} 次，"
+                f"当轮提供 {current.get('rules_live', 0)} 次，"
+                f"无需提供 {current.get('rules_omitted', 0)} 次。"
+            )
         if current.get("first"):
             result.append(
                 f"没有本地对照 {current['first']} 次，其中明确读取为零 {current.get('first_zero', 0)} 次。"
@@ -372,13 +379,24 @@ class Report:
             )
         for key, name in (
             ("initial", "首轮"),
+            ("deferred", "其中资料后置的首轮"),
             ("continuation", "本地工具续轮"),
             ("search", "实际联网"),
             ("changed_tools", "可用工具切换"),
         ):
             if total := current.get(key + "_input"):
-                pct = current[key + "_cached"] / total
-                result.append(f"日志中{name} {current[key + '_records']} 次，缓存命中 {pct:.1%}。")
+                read, count = current[key + "_cached"], current[key + "_records"]
+                if key == "deferred":
+                    written = (
+                        f"，写入 {current['deferred_written']:,} Token"
+                        if current.get("deferred_write_records") == count
+                        else "，写入数据不全"
+                    )
+                    result.append(
+                        f"{name} {count} 次，缓存命中 {read / total:.1%}，读取 {read:,} / {total:,}{written}。"
+                    )
+                else:
+                    result.append(f"日志中{name} {count} 次，缓存命中 {read / total:.1%}。")
         if current.get("long_prefix"):
             result.append(f"请求 12 小时固定前缀 {current['long_prefix']} 次。")
         if current.get("long_writes"):
