@@ -392,6 +392,17 @@ class Runtime(AbstractAsyncContextManager):
                 return _ResponsePlan(items, tools, header)
             return _ResponsePlan(inputs, tools, request.instructions + guidance)
         tools.sort(key=lambda t: (t["type"], t.get("name", "")))
+        available = [t for t in tools if t.get("name") not in inactive]
+        additions.sort(key=lambda t: t["name"])
+        low_verbosity = concise and self.config.supports_low_verbosity(request.model)
+        request, sections = self.cache.place_background(
+            request,
+            tools,
+            effort,
+            guidance=guidance,
+            available=available + additions,
+            low_verbosity=low_verbosity,
+        )
         phase = self.cache.window_phase(request)
         inputs, instructions, kept = cache.render(
             request,
@@ -400,7 +411,6 @@ class Runtime(AbstractAsyncContextManager):
             recent_lookup=self.cache.recent_lookup(request),
             window_phase=phase,
         )
-        available = [t for t in tools if t.get("name") not in inactive]
         choice = None
         if inactive:
             permitted = [
@@ -421,7 +431,6 @@ class Runtime(AbstractAsyncContextManager):
         if additions:
             # An optional URL must not move a stable, authorized tool out of
             # the owner's existing history prefix. Keep volatile enums last.
-            additions.sort(key=lambda t: t["name"])
             early, late = [], additions
             if kept and late_draw and (not volatile or features.split_additions):
                 early = [t for t in additions if t["name"] not in volatile]
@@ -447,7 +456,8 @@ class Runtime(AbstractAsyncContextManager):
             kept,
             available=available + additions,
             window_phase=phase,
-            low_verbosity=concise and self.config.supports_low_verbosity(request.model),
+            sections=sections,
+            low_verbosity=low_verbosity,
             prefix_ttl="30m"
             if short or (volatile and not additions)
             else self.config.prompt_cache_prefix_ttl,

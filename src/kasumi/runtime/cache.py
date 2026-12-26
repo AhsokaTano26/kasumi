@@ -7,7 +7,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 
 from kasumi.config import OpenAI
@@ -275,6 +275,16 @@ class _Boundary:
     at: float
 
 
+@dataclass(frozen=True, repr=False, slots=True)
+class _Sections:
+    """Current authorized room/profile digests, including any moved past Q&A."""
+
+    parts: tuple[tuple[str, bytes], ...]
+    changed: int = -1
+    replaced: bytes = b""
+    deferred: bool = False
+
+
 @dataclass(frozen=True, repr=False)
 class Baseline:
     at: float
@@ -285,6 +295,7 @@ class Baseline:
     boundaries: tuple[_Boundary, ...]
     evidence_writes: int
     window_phase: int | None
+    sections: _Sections | None
 
 
 def _prefix_digests(
@@ -395,6 +406,7 @@ class Comparison:
     evidence_writes: int
     skipped_evidence: bool
     window_phase: int | None
+    sections: _Sections | None
 
     @property
     def tools_changed(self) -> bool | None:
@@ -486,6 +498,63 @@ class PromptCache:
             value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         return hashlib.blake2b(value.encode(), key=self._key, digest_size=16).digest()
 
+    def place_background(
+        self,
+        request: Request,
+        tools: list[dict],
+        effort: str | None,
+        *,
+        guidance: str,
+        available: list[dict],
+        low_verbosity: bool,
+    ) -> tuple[Request, _Sections | None]:
+        """Keep the unchanged leading blocks when the same section keeps changing."""
+        ends, profile = _prefix_ends(request)
+        if not request.history or not (profile or (ends and request.room_single_reader)):
+            return request, None
+        parts = [
+            ("群摘录", self._hash(request.context[start:end]))
+            for start, end in pairwise((0, *ends))
+        ]
+        if profile:
+            start = ends[-1] if ends else 0
+            parts.append(("人物档案", self._hash(request.context[start:profile])))
+        current = _Sections(tuple(parts))
+        prior = self._seen.get(request.cache_scope)
+        if not prior or not prior.sections or time.monotonic() - prior.at > _EVIDENCE_WINDOW:
+            return request, current
+        previous = prior.sections
+        for i, (old, new) in enumerate(zip(previous.parts, current.parts, strict=False)):
+            if old == new:
+                continue
+            if (
+                old[0] != new[0]
+                or (new[0] == "群摘录" and not request.room_single_reader)
+                or prior.layout[0][1] != self._hash((request.model, effort, low_verbosity, tools))
+                or prior.layout[1][1]
+                != self._hash(request.instructions[: request.stable_chars] + guidance)
+                or prior.available != self._hash(available)
+            ):
+                break
+            # A single correction or a return to the earlier value isn't churn.
+            moving = previous.changed == i and previous.replaced != new[1]
+            current = _Sections(current.parts, i, old[1], moving)
+            if moving:
+                # Only change trusted offsets. All current text stays in context
+                # and the remaining suffix is rendered after the personal Q&A.
+                # Moving the offset must not make a short retrieved passage
+                # look long enough for a new paid write.
+                cutoff = request.evidence_end or len(request.context)
+                request = replace(
+                    request,
+                    room_ends=ends[:i],
+                    profile_end=0,
+                    cache_context=request.cache_context
+                    and cutoff - (profile or ends[-1]) >= _MIN_SUFFIX,
+                )
+            break
+        return request, current
+
     def begin(
         self,
         request: Request,
@@ -498,6 +567,7 @@ class PromptCache:
         low_verbosity: bool = False,
         prefix_ttl: str = "30m",
         window_phase: int | None = None,
+        sections: _Sections | None = None,
     ) -> Comparison:
         layout = [("模型或工具", self._hash((request.model, effort, low_verbosity, tools)))]
         marked = []
@@ -606,6 +676,7 @@ class PromptCache:
             evidence_writes=min(streak, _EVIDENCE_WRITES),
             skipped_evidence=skip,
             window_phase=window_phase,
+            sections=sections,
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -637,6 +708,9 @@ class PromptCache:
         # A lookup on this turn makes the passage useful again on continuations.
         # Never infer a paid write from unreported or read-only usage.
         measured = eligible and (counts.get("cache_write_tokens") or comparison.skipped_evidence)
+        sections = comparison.sections
+        if not eligible or calls or not counts.get("cache_write_tokens"):
+            sections = None
         self._seen[comparison.scope] = Baseline(
             at=now,
             response_id=ident,
@@ -646,6 +720,7 @@ class PromptCache:
             boundaries=tuple(recent.values()),
             evidence_writes=comparison.evidence_writes if measured and not calls else 0,
             window_phase=comparison.window_phase,
+            sections=sections,
         )
         self._seen.move_to_end(comparison.scope)
         while len(self._seen) > _CAPACITY:
@@ -679,7 +754,7 @@ class PromptCache:
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
             "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d "
-            "跨轮对齐=%d 跳过证据断点=%d 历史附录=%d",
+            "跨轮对齐=%d 跳过证据断点=%d 历史附录=%d 资料后置=%d",
             log_id,
             comparison.history,
             common,
@@ -702,4 +777,5 @@ class PromptCache:
             int(comparison.resumed),
             int(comparison.skipped_evidence),
             comparison.appendix,
+            int(bool(comparison.sections and comparison.sections.deferred)),
         )

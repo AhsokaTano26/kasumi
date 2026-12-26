@@ -62,6 +62,8 @@ async def test_closed_slices_survive_new_speech_cursor_and_sender_changes(tmp_pa
             await app.drain()
         one, two, other = model.prompts
         assert one.cache_scope == two.cache_scope != other.cache_scope
+        assert one.room_single_reader and two.room_single_reader
+        assert not other.room_single_reader
         assert len(two.history) == 1 and other.history == []
         first, second, third = map(render, model.prompts)
         assert first[1:3] == second[1:3] == third[1:3]

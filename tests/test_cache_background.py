@@ -1,7 +1,9 @@
 """Match only the current user's currently visible history and background."""
 
 import json
+import logging
 from dataclasses import replace
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -9,8 +11,10 @@ from test_adaptive_cache import extended, marks, success
 from test_cache_alignment import marked_prefixes
 from test_prompt_cache import sample
 
-from kasumi.config import OpenAI
+from kasumi.config import OpenAI, Tools
+from kasumi.runtime import cache
 from kasumi.runtime.openai import Runtime
+from kasumi.tools import Toolbox, lookup
 
 
 def dialogue(i, profile="", rooms=(), evidence="", **changes):
@@ -82,3 +86,145 @@ async def test_a_profile_cannot_displace_the_only_question_or_lengthen_the_paid_
         assert payload["input"][2]["content"][0]["text"] == profile
         assert payload["input"][-3]["content"][0]["text"] == proof
         assert len(marks(payload)) == 4
+
+
+def history_at(items):
+    return next(i for i, item in enumerate(items) if item.get("role") == "assistant") - 1
+
+
+@pytest.mark.parametrize(
+    "room_changes, keep_room", [(False, False), (False, True), (True, True), (True, False)]
+)
+async def test_moving_background_yields_to_history_but_keeps_unchanged_room_and_current_text(
+    room_changes, keep_room, caplog
+):
+    caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
+    fixed = ("长期公告。" * 140,) if keep_room else ()
+    requests = []
+    for n in range(8):
+        extra = (f"本周活动{n}。" * 105,) if room_changes else ()
+        profile = "本人自述。" if room_changes else f"本人自述{n}。"
+        requests.append(dialogue(n, profile, fixed + extra, room_single_reader=True))
+    sent = await conversation(requests)
+    for n, (req, payload) in enumerate(zip(requests, sent, strict=True)):
+        items = payload["input"]
+        visible = req.context[sum(map(len, fixed)) :]
+        if n < 2:
+            assert history_at(items) == 2 + len(req.room_ends)
+        else:
+            assert history_at(items) == 1 + len(fixed)
+            assert items[-2] == {"role": "user", "content": visible}
+            assert all("本人自述" not in str(prefix) for prefix in marked_prefixes(items).values())
+        if fixed:
+            assert items[1]["content"][0]["text"] == fixed[0]
+        assert json.dumps(items, ensure_ascii=False).count("本人自述") == 1
+        assert items[-1]["content"] == req.text
+    old = list(marked_prefixes(sent[2]["input"]).values())[-1]
+    assert old in marked_prefixes(sent[3]["input"]).values()
+    assert "本人自述" not in caplog.text
+    assert caplog.text.count("资料后置=1") == 6
+
+
+@pytest.mark.parametrize(
+    "reset",
+    [
+        "same",
+        "return",
+        "scope",
+        "model",
+        "guide",
+        "expired",
+        "unpaid",
+        "media",
+        "nohistory",
+        "tools",
+    ],
+)
+async def test_one_off_and_uncertain_changes_do_not_displace_group_or_profile(reset, monkeypatch):
+    clock = [100]
+    monkeypatch.setattr(cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    first, second, third = (dialogue(i, f"当前偏好{i}。") for i in range(3))
+    if reset == "same":
+        third = dialogue(2, "当前偏好1。")
+    elif reset == "return":
+        third = dialogue(2, "当前偏好0。")
+    elif reset == "scope":
+        third = replace(third, cache_scope=b"other")
+    elif reset == "model":
+        third = replace(third, model="gpt-6.2-sol")
+    elif reset == "guide":
+        third = replace(third, instructions="新规则及本轮时间", stable_chars=3)
+    elif reset == "media":
+        second = replace(second, images=("data:image/png;base64,AA==",))
+    elif reset == "nohistory":
+        second = replace(second, history=[])
+    elif reset == "tools":
+        box = Toolbox(Tools())
+        box.functions["read_page"] = replace(lookup("查找", "测试", None), turn_only=True)
+        third = replace(third, tools=box)
+
+    def result(n):
+        if n == 2 and reset == "unpaid":
+            return success(read=2000, written=0)
+        return success()
+
+    def cases():
+        yield first
+        yield second
+        if reset == "expired":
+            clock[0] += 301
+        yield third
+
+    sent = await conversation(cases(), result=result)
+    for req, payload in zip((first, second, third), sent, strict=True):
+        if req.history and not req.images:
+            assert history_at(payload["input"]) == 2
+            assert payload["input"][1]["content"][0]["text"] == req.context[: req.profile_end]
+
+
+async def test_multiple_readers_keep_shared_excerpts_without_sharing_personal_history():
+    requests = [
+        dialogue(
+            i,
+            f"自述{user}。",
+            (f"通知{i}。" * 160,),
+            cache_scope=bytes([user]),
+            history=[(f"成员{user}的问题{j}。", "回答") for j in range(i + 2)],
+        )
+        for i in range(7)
+        for user in (1, 2)
+    ]
+    sent = await conversation(requests)
+    for left, right in zip(sent[::2], sent[1::2], strict=True):
+        assert left["input"][:2] == right["input"][:2]
+        assert "通知" in left["input"][1]["content"][0]["text"]
+        assert "成员2" not in str(left) and "成员1" not in str(right)
+        assert "自述2" not in str(left) and "自述1" not in str(right)
+
+
+async def test_shared_room_does_not_prevent_deferring_a_volatile_personal_note():
+    room = "同群的活动通知。" * 100
+    sent = await conversation(dialogue(n, f"自述{n}。", (room,)) for n in range(5))
+    assert all(p["input"][1]["content"][0]["text"] == room for p in sent)
+    assert history_at(sent[2]["input"]) == 2
+    assert "自述2。" in sent[2]["input"][-2]["content"]
+
+
+async def test_short_proof_does_not_buy_a_write_after_a_large_profile_moves():
+    requests = [dialogue(i, f"自述{i}。" * 150, evidence="很短的资料") for i in range(4)]
+    payload = (await conversation(requests))[-1]
+    assert history_at(payload["input"]) == 1
+    assert payload["input"][-2]["content"] == requests[-1].context
+    assert all("很短的资料" not in str(edge) for edge in marked_prefixes(payload["input"]).values())
+
+
+async def test_profile_correction_settles_and_revocation_cannot_fall_back_to_old_material():
+    terms = ("旧名", "临时名", "新名", "新名", "")
+    requests = [dialogue(n, f"档案{i}。" if i else "") for n, i in enumerate(terms)]
+    sent = await conversation(requests)
+    assert [history_at(p["input"]) for p in sent] == [2, 2, 1, 2, 1]
+    for i, p in enumerate(sent):
+        rendered = json.dumps(p, ensure_ascii=False)
+        assert rendered.count("档案") == int(bool(terms[i]))
+        for other in set(terms) - {"", terms[i]}:
+            assert other not in rendered

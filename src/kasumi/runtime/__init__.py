@@ -50,6 +50,8 @@ class Request:
     group_owner_drawing: bool = False
     # The retained window hit the configured pair limit, not just a byte limit.
     history_full: bool = False
+    # Unknown and shared rooms both keep their common blocks first.
+    room_single_reader: bool = False
 
 
 class ModelError(Exception):

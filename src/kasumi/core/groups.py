@@ -44,6 +44,7 @@ class Line:
 class GroupExcerpt:
     tail: str = ""
     blocks: tuple[str, ...] = ()
+    single_reader: bool = False
 
     @property
     def text(self) -> str:
@@ -401,7 +402,12 @@ class GroupContext:
                 self.chat,
             )
             if excerpt:
-                return cursor, excerpt
+                # Another member addressing Kasumi may still be reusing this
+                # room prefix, even if it changes between this reader's turns.
+                shared = any(
+                    line.user != msg.peer.user and (line.bot or not line.ambient) for line in before
+                )
+                return cursor, replace(excerpt, single_reader=not shared)
         data = [*quoted]
         if prior:
             data.extend((_PRIOR, *(text for _, text in reversed(prior))))

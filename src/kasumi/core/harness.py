@@ -356,6 +356,7 @@ class AgentHarness:
             markdown_citations=msg.markdown and not turn.background,
             context=body,
             room_ends=ends,
+            room_single_reader=room.single_reader,
             profile_end=profile_end,
             evidence_end=evidence_end,
             tools=tools,
