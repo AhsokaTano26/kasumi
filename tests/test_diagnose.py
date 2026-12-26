@@ -219,7 +219,7 @@ async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, mo
                 "runtime.usage #1 生成完成 model=a 轮次=3 input_tokens=1000 cached_tokens=500 web_search_calls=2 工具切换=1 首轮输入=400 首轮读取=100",
                 "runtime.openai 端点拒绝工具限制，移除本轮禁用的工具定义",
                 "runtime.openai 端点拒绝后置指令，保留历史对齐并合并系统指令",
-                "runtime.cache 缓存对照 #1 首差=人物档案 群分块=1 档案分段=1 证据分段=1 断点对齐=1 工具后置=1 跨轮对齐=1",
+                "runtime.cache 缓存对照 #1 首差=人物档案 群分块=1 档案分段=1 证据分段=1 断点对齐=1 工具后置=1 跨轮对齐=1 跳过证据断点=1",
                 "runtime.usage #2 生成完成 model=a input_tokens=500 cached_tokens=0 web_search_calls=0 工具切换=1",
                 "runtime.usage #3 生成完成 model=a input_tokens=300 cached_tokens=200 web_search_calls=1 工具切换=0",
             )
@@ -237,6 +237,7 @@ async def test_search_and_tool_cache_stats_are_weighted_and_private(tmp_path, mo
         assert "档案变化 1 次" in reply and "历史证据分段 1 次" in reply
         assert "断点对齐 1 次" in reply and "工具后置 1 次" in reply
         assert "其中跨轮对齐 1 次" in reply
+        assert "跳过证据断点 1 次" in reply
         group = send("/a diagnose", GROUP)
         await app.drain()
         assert "%" not in api.answer(group)[0]

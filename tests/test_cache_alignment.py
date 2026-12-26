@@ -175,6 +175,87 @@ def test_only_bounded_fingerprints_survive_frequent_switches():
     assert "机密" not in repr(tracker._seen)
 
 
+def test_changing_evidence_stays_visible_while_history_lookups_advance(caplog):
+    caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
+    tracker = cache.PromptCache()
+    for n in range(6, 15):
+        req = room_question(n)
+        current, items = prepare(tracker, req)
+        lookup = marked_prefixes(items)
+        assert len(lookup) == 4
+        assert all(item["role"] != "developer" or "证据" not in str(item) for item in items)
+        assert items[-3]["content"][0]["text"] == f"当次证据{n}" * 140
+        assert items[-2]["content"] == "即时资料" and items[-1]["content"] == f"当前{n}"
+        if n < 9:
+            assert "prompt_cache_breakpoint" in items[-3]["content"][0]
+        else:
+            assert "prompt_cache_breakpoint" not in items[-3]["content"][0]
+            assert list(lookup.values())[-1][-1] == ("user", f"问{n - 1}。")
+            if n > 9:
+                assert list(lookup.values())[-2][-1] == ("user", f"问{n - 2}。")
+        completed(tracker, current)
+    assert caplog.text.count("跳过证据断点=1") == 6
+    assert "当次证据" not in caplog.text
+
+
+@pytest.mark.parametrize("reset", ["called", "toolset", "repeated", "old", "scope", "read", "noqa"])
+def test_keep_evidence_on_possible_reuse_or_uncertain_usage(monkeypatch, reset):
+    clock = [0]
+    monkeypatch.setattr(cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    tracker = cache.PromptCache()
+    for n in (6, 7, 8):
+        current, _ = prepare(tracker, room_question(n))
+        if n == 8 and reset == "called":
+            tracker.finish(current, success("history").json(), "-")
+        elif n == 8 and reset == "read":
+            tracker.finish(current, success(read=2500, written=0).json(), "-")
+        else:
+            completed(tracker, current)
+    req = room_question(9)
+    if reset == "repeated":
+        req = replace(req, context=room_question(8).context)
+    elif reset == "scope":
+        req = replace(req, cache_scope=b"changed")
+    elif reset == "old":
+        clock[0] = 301
+    elif reset == "noqa":
+        req = replace(req, history=[])
+    _, items = prepare(tracker, req, [{"type": "web_search"}] if reset == "toolset" else [])
+    assert "prompt_cache_breakpoint" in items[-3]["content"][0]
+
+
+async def test_unexpected_history_call_uses_full_evidence_and_restores_next_marker():
+    from test_adaptive_cache import history_tools
+
+    calls, sent = [], []
+
+    async def endpoint(req):
+        sent.append(json.loads(req.content))
+        return success("go") if len(sent) == 4 else success()
+
+    box = history_tools(calls, max_rounds=3, max_calls=3)
+    async with Runtime(OpenAI(api_key="test"), transport=httpx.MockTransport(endpoint)) as rt:
+        for n in range(6, 11):
+            await rt.generate(replace(room_question(n), tools=box))
+    assert calls == ["go"] and len(sent) == 6
+    before, followup, after = sent[3:]
+    assert "prompt_cache_breakpoint" not in before["input"][-3]["content"][0]
+    assert followup["input"][len(before["input"]) - 3] == before["input"][-3]
+    assert followup["input"][-1]["call_id"] == "call_go"
+    assert "prompt_cache_breakpoint" in after["input"][-3]["content"][0]
+    assert all(len(marks(payload)) <= 4 for payload in sent)
+
+
+def test_existing_full_match_has_priority_over_changing_evidence():
+    tracker = cache.PromptCache()
+    for n in (6, 7, 8):
+        current, _ = prepare(tracker, room_question(n))
+        completed(tracker, current)
+    back, items = prepare(tracker, room_question(6))
+    assert not back.skipped_evidence
+    assert "prompt_cache_breakpoint" in items[-3]["content"][0]
+
+
 async def test_alignment_tracks_wire_positions_with_an_authorized_tool_and_room(caplog):
     caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
     sent = []

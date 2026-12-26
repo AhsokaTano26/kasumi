@@ -305,6 +305,8 @@ class _Summary:
                 self.events["profile_records"] += 1
             if tags.get("证据分段") == "1":
                 self.events["evidence_records"] += 1
+                if tags.get("跳过证据断点") == "1":
+                    self.events["skipped_evidence_records"] += 1
             if tags.get("断点对齐") == "1":
                 self.events["aligned_records"] += 1
                 if tags.get("跨轮对齐") == "1":

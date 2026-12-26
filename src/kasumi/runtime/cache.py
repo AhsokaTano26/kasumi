@@ -19,6 +19,8 @@ _SHORT = 30 * 60
 _LONG = 12 * 60 * 60
 _CAPACITY = 128
 _RECENT_BOUNDARIES = 12
+_EVIDENCE_WINDOW = 5 * 60
+_EVIDENCE_WRITES = 3
 _MIN_SUFFIX = 512
 _OFFICIAL = "https://api.openai.com/v1"
 _SUPPORTED = re.compile(r"gpt-(?:6\.2-(?:astra|sol)|6\.3-astra)(?:-\d{4}-\d{2}-\d{2})?")
@@ -265,6 +267,7 @@ class Baseline:
     available: bytes
     asked_history: bool
     boundaries: tuple[_Boundary, ...]
+    evidence_writes: int
 
 
 def _prefix_digests(
@@ -324,7 +327,41 @@ def _align_boundary(
     return True, edge.at < previous.at
 
 
-@dataclass(frozen=True, repr=False)
+def _changing_evidence(
+    previous: Baseline | None,
+    layout: list[tuple[str, bytes]],
+    available: bytes,
+    now: float,
+) -> int:
+    """Count only consecutive, measured changes under the same tool policy."""
+    if (
+        not previous
+        or not previous.evidence_writes
+        or now - previous.at > _EVIDENCE_WINDOW
+        or previous.available != available
+        or previous.layout[:2] != tuple(layout[:2])
+    ):
+        return 0
+    current = next((part for part in reversed(layout) if part[0] == "历史证据"), None)
+    return previous.evidence_writes if current and current not in previous.layout else 0
+
+
+def _prefer_history(
+    messages: list[dict], layout: list[tuple[str, bytes]], marked: list[int]
+) -> None:
+    # Keep the full passage in its own user message. If a previously matched
+    # question took the newest question's slot, restore the latter as well.
+    end = marked.pop()
+    marker = messages[end]["content"][0].pop("prompt_cache_breakpoint")
+    for i in range(end - 1, 0, -1):
+        if layout[i + 1][0] == "历史问" and i not in marked:
+            messages[i]["content"][0]["prompt_cache_breakpoint"] = marker
+            marked.append(i)
+            marked.sort()
+            break
+
+
+@dataclass(frozen=True, repr=False, kw_only=True)
 class Comparison:
     scope: bytes
     layout: tuple[tuple[str, bytes], ...]
@@ -337,6 +374,8 @@ class Comparison:
     boundaries: tuple[tuple[int, bytes], ...]
     aligned: bool
     resumed: bool
+    evidence_writes: int
+    skipped_evidence: bool
 
     @property
     def tools_changed(self) -> bool | None:
@@ -494,24 +533,41 @@ class PromptCache:
         if extended:
             messages[0]["content"][0]["prompt_cache_breakpoint"]["ttl"] = "12h"
         previous = self._seen.get(request.cache_scope)
+        active = self._hash(tools if available is None else available)
+        streak = 0
+        if history and marked and layout[marked[-1] + 1][0] == "历史证据":
+            streak = _changing_evidence(previous, layout, active, now) + 1
         positions = set(marked)
         if previous and len(marked) == 3:
             positions.update(b.position for b in previous.boundaries if b.position <= marked[-1])
         digests = _prefix_digests(self._key, layout, positions)
         aligned, resumed = _align_boundary(messages, layout, marked, previous, digests, cutoff)
+        skip = (
+            streak > _EVIDENCE_WRITES
+            and previous is not None
+            and not any(
+                edge.at >= cutoff and edge.digest == digests[marked[-1]]
+                for edge in previous.boundaries
+            )
+        )
+        if skip:
+            _prefer_history(messages, layout, marked)
+            digests.update(_prefix_digests(self._key, layout, set(marked) - digests.keys()))
         evidence = any(layout[i + 1][0] not in ("历史问", "工具说明") for i in marked)
         return Comparison(
-            request.cache_scope,
-            tuple(layout),
-            previous,
-            history,
-            self._hash(tools if available is None else available),
-            prefix,
-            extended,
-            evidence,
-            tuple((i, digests[i]) for i in marked),
-            aligned,
-            resumed,
+            scope=request.cache_scope,
+            layout=tuple(layout),
+            previous=previous,
+            history=history,
+            available=active,
+            prefix=prefix,
+            extended=extended,
+            evidence=evidence,
+            boundaries=tuple((i, digests[i]) for i in marked),
+            aligned=aligned,
+            resumed=resumed,
+            evidence_writes=min(streak, _EVIDENCE_WRITES),
+            skipped_evidence=skip,
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -521,11 +577,11 @@ class PromptCache:
         if not isinstance(ident, str) or not re.fullmatch(r"resp_[A-Za-z0-9_-]{1,240}", ident):
             ident = ""
         now = time.monotonic()
-        asked_history = any(
-            response_field(item, "type") == "function_call"
-            and response_field(item, "name") == "qq_history"
+        calls = [
+            response_field(item, "name")
             for item in response_field(response, "output") or ()
-        )
+            if response_field(item, "type") == "function_call"
+        ]
         counts = token_counts(response_field(response, "usage"))
         eligible = counts.get("cached_tokens", 0) + counts.get("cache_write_tokens", 0) >= 1024
         # A turn about another subject can temporarily have no personal Q&A.
@@ -540,13 +596,17 @@ class PromptCache:
                     break
                 if edge.at >= now - _SHORT:
                     recent.setdefault(edge.digest, edge)
+        # A lookup on this turn makes the passage useful again on continuations.
+        # Never infer a paid write from unreported or read-only usage.
+        measured = eligible and (counts.get("cache_write_tokens") or comparison.skipped_evidence)
         self._seen[comparison.scope] = Baseline(
-            now,
-            ident,
-            comparison.layout,
-            comparison.available,
-            asked_history,
-            tuple(recent.values()),
+            at=now,
+            response_id=ident,
+            layout=comparison.layout,
+            available=comparison.available,
+            asked_history="qq_history" in calls,
+            boundaries=tuple(recent.values()),
+            evidence_writes=comparison.evidence_writes if measured and not calls else 0,
         )
         self._seen.move_to_end(comparison.scope)
         while len(self._seen) > _CAPACITY:
@@ -580,7 +640,7 @@ class PromptCache:
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
             "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d "
-            "跨轮对齐=%d",
+            "跨轮对齐=%d 跳过证据断点=%d",
             log_id,
             comparison.history,
             common,
@@ -601,4 +661,5 @@ class PromptCache:
             int(comparison.aligned),
             int(any(kind == "本轮工具" for kind, _ in comparison.layout)),
             int(comparison.resumed),
+            int(comparison.skipped_evidence),
         )
