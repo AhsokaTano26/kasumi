@@ -307,6 +307,8 @@ class _Summary:
                 self.events["evidence_records"] += 1
             if tags.get("断点对齐") == "1":
                 self.events["aligned_records"] += 1
+                if tags.get("跨轮对齐") == "1":
+                    self.events["resumed_records"] += 1
             if tags.get("工具后置") == "1":
                 self.events["late_tools_records"] += 1
             for kind in ("cache_hit", "cache_miss", "comparison_response_not_found", "unavailable"):

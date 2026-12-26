@@ -32,6 +32,7 @@ initial_ 和 continuation_ 分别统计首轮与本地工具续轮。first 是�
 long_prefix 是请求长时缓存的次数，long_writes 是实际报告的长时写入 Token 数。后缀 _rejected 表示接口明确拒绝。
 tools_changed 只记录缓存前缀里的模型、参数或工具定义变化。搜索结果会增加输入，不能仅凭比例推断缓存失效。
 aligned_records 和 late_tools_records 分别是对齐历史断点和后置当轮工具的次数，实际读取量看 cached。
+resumed_records 仅统计其中对齐到更早轮次的请求，不能与 aligned_records 相加。
 modal_read 是最常见的读取量，modal_count 是其出现次数；共同消息数不等于精确公共 Token 数。
 live 是本进程计数，current 和 before 是有限日志尾部中本次启动后、之前的记录，有重叠不能相加。
 images 是最近六次最终图片下载失败，errors 是最近十二项异常、重试和恢复，均按从新到旧排列。
@@ -341,6 +342,7 @@ class Report:
         if current.get("aligned_records") or current.get("late_tools_records"):
             result.append(
                 f"请求中断点对齐 {current.get('aligned_records', 0)} 次，"
+                f"其中跨轮对齐 {current.get('resumed_records', 0)} 次，"
                 f"工具后置 {current.get('late_tools_records', 0)} 次。"
             )
         if (

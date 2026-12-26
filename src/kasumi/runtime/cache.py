@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 _SHORT = 30 * 60
 _LONG = 12 * 60 * 60
 _CAPACITY = 128
+_RECENT_BOUNDARIES = 12
 _MIN_SUFFIX = 512
 _OFFICIAL = "https://api.openai.com/v1"
 _SUPPORTED = re.compile(r"gpt-(?:6\.2-(?:astra|sol)|6\.3-astra)(?:-\d{4}-\d{2}-\d{2})?")
@@ -249,6 +250,13 @@ class _Activity:
         return _Activity(now, windows, now + _LONG if extended else self.covered_until)
 
 
+@dataclass(frozen=True, repr=False, slots=True)
+class _Boundary:
+    position: int
+    digest: bytes
+    at: float
+
+
 @dataclass(frozen=True, repr=False)
 class Baseline:
     at: float
@@ -256,7 +264,28 @@ class Baseline:
     layout: tuple[tuple[str, bytes], ...]
     available: bytes
     asked_history: bool
-    boundaries: tuple[int, ...]
+    boundaries: tuple[_Boundary, ...]
+
+
+def _prefix_digests(
+    key: bytes, layout: list[tuple[str, bytes]], positions: set[int]
+) -> dict[int, bytes]:
+    """One pass over the already keyed segments, including settings and role order."""
+    if not positions:
+        return {}
+    prefix = hashlib.blake2b(key=key, digest_size=16)
+    digests = {}
+    last = max(positions)
+    # layout[0] describes model settings and tools. layout[1] is messages[0].
+    for index, (kind, digest) in enumerate(layout, -1):
+        prefix.update(kind.encode())
+        prefix.update(b"\0")
+        prefix.update(digest)
+        if index in positions:
+            digests[index] = prefix.digest()
+        if index == last:
+            break
+    return digests
 
 
 def _align_boundary(
@@ -264,7 +293,9 @@ def _align_boundary(
     layout: list[tuple[str, bytes]],
     marked: list[int],
     previous: Baseline | None,
-) -> bool:
+    digests: dict[int, bytes],
+    cutoff: float,
+) -> tuple[bool, bool]:
     """Keep a lookup at the longest still-identical prior short boundary.
 
     Explicit mode only searches the marked positions in the incoming request.
@@ -273,26 +304,24 @@ def _align_boundary(
     leaving both the fixed anchor and the furthest paid write intact.
     """
     if not previous or not previous.boundaries or len(marked) < 3:
-        return False
-    common = 0
-    for new, old in zip(layout, previous.layout, strict=False):
-        if new != old:
-            break
-        common += 1
-    # layout[0] describes model settings and tools. layout[1] is messages[0].
-    prior = next((i for i in reversed(previous.boundaries) if i + 1 < common), None)
-    if prior is None or prior >= marked[-1] or prior in marked:
-        return False
+        return False, False
+    matches = (
+        b for b in previous.boundaries if b.at >= cutoff and digests.get(b.position) == b.digest
+    )
+    edge = max(matches, key=lambda b: b.position, default=None)
+    if not edge or edge.position >= marked[-1] or edge.position in marked:
+        return False, False
+    prior = edge.position
     # Only previously marked, still-present text segments are eligible.
-    if layout[prior + 1][0] not in ("群摘录", "人物档案", "历史问"):
-        return False
+    if layout[prior + 1][0] not in ("群摘录", "人物档案", "历史问", "工具说明"):
+        return False, False
     # Prefer to retain a room boundary for other readers of the same excerpt.
     drop = next((i for i in marked[:-1] if layout[i + 1][0] != "群摘录"), marked[0])
     marker = messages[drop]["content"][0].pop("prompt_cache_breakpoint")
     messages[prior]["content"][0]["prompt_cache_breakpoint"] = marker
     marked[marked.index(drop)] = prior
     marked.sort()
-    return True
+    return True, edge.at < previous.at
 
 
 @dataclass(frozen=True, repr=False)
@@ -305,8 +334,9 @@ class Comparison:
     prefix: bytes
     extended: bool
     evidence: bool
-    boundaries: tuple[int, ...]
+    boundaries: tuple[tuple[int, bytes], ...]
     aligned: bool
+    resumed: bool
 
     @property
     def tools_changed(self) -> bool | None:
@@ -464,7 +494,11 @@ class PromptCache:
         if extended:
             messages[0]["content"][0]["prompt_cache_breakpoint"]["ttl"] = "12h"
         previous = self._seen.get(request.cache_scope)
-        aligned = _align_boundary(messages, layout, marked, previous)
+        positions = set(marked)
+        if previous and len(marked) == 3:
+            positions.update(b.position for b in previous.boundaries if b.position <= marked[-1])
+        digests = _prefix_digests(self._key, layout, positions)
+        aligned, resumed = _align_boundary(messages, layout, marked, previous, digests, cutoff)
         evidence = any(layout[i + 1][0] not in ("历史问", "工具说明") for i in marked)
         return Comparison(
             request.cache_scope,
@@ -475,8 +509,9 @@ class PromptCache:
             prefix,
             extended,
             evidence,
-            tuple(marked),
+            tuple((i, digests[i]) for i in marked),
             aligned,
+            resumed,
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -493,13 +528,25 @@ class PromptCache:
         )
         counts = token_counts(response_field(response, "usage"))
         eligible = counts.get("cached_tokens", 0) + counts.get("cache_write_tokens", 0) >= 1024
+        # A turn about another subject can temporarily have no personal Q&A.
+        # Keep only a few recent exact prefix fingerprints, not past prompts
+        # or response IDs. A different successful turn must not renew their TTL.
+        recent = {}
+        if eligible:
+            recent = {d: _Boundary(i, d, now) for i, d in reversed(comparison.boundaries)}
+        if prior := self._seen.get(comparison.scope):
+            for edge in prior.boundaries:
+                if len(recent) >= _RECENT_BOUNDARIES:
+                    break
+                if edge.at >= now - _SHORT:
+                    recent.setdefault(edge.digest, edge)
         self._seen[comparison.scope] = Baseline(
             now,
             ident,
             comparison.layout,
             comparison.available,
             asked_history,
-            comparison.boundaries if eligible else (),
+            tuple(recent.values()),
         )
         self._seen.move_to_end(comparison.scope)
         while len(self._seen) > _CAPACITY:
@@ -532,7 +579,8 @@ class PromptCache:
             "缓存对照 %s 连续历史=%d 共同历史消息=%d 首差=%s 位置=%d "
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
-            "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d",
+            "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d "
+            "跨轮对齐=%d",
             log_id,
             comparison.history,
             common,
@@ -552,4 +600,5 @@ class PromptCache:
             int(any(kind == "历史证据" for kind, _ in comparison.layout)),
             int(comparison.aligned),
             int(any(kind == "本轮工具" for kind, _ in comparison.layout)),
+            int(comparison.resumed),
         )

@@ -113,6 +113,68 @@ def test_skipped_turns_reuse_prior_mark_without_giving_up_newest_history_or_writ
     assert "问9。" in str(list(current.values())[-1])
 
 
+def test_interrupted_dialogue_reuses_only_a_matching_prefix_not_the_old_response_id():
+    tracker = cache.PromptCache()
+    first, original = prepare(tracker, sample(5, context="之前的背景"))
+    completed(tracker, first)
+    old = list(marked_prefixes(original).values())[-1]
+    interruption = replace(
+        room_question(6),
+        history=[],
+        text="另一位的近况",
+        context="不能复用的临时材料" * 200,
+    )
+    middle, _ = prepare(tracker, interruption)
+    tracker.finish(middle, success().json() | {"id": "resp_middle"}, "-")
+    current, payload = prepare(tracker, sample(11))
+    lookup = marked_prefixes(payload)
+    assert old in lookup.values()
+    assert current.options()["comparison_response_id"] == "resp_middle"
+    assert current.difference()[0] == "群摘录"
+    assert current.aligned and current.resumed
+    assert "之前的背景" not in str(payload) and "临时材料" not in str(payload)
+    assert list(lookup)[-1] == list(marked_prefixes(layout(sample(11))[0]))[-1]
+    assert len(lookup) == 4
+
+
+@pytest.mark.parametrize("change", ["expired", "user", "model", "guide", "history", "short"])
+def test_recent_boundaries_expire_individually_and_require_the_entire_prefix(monkeypatch, change):
+    clock = [0]
+    monkeypatch.setattr(cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    tracker = cache.PromptCache()
+    start, _ = prepare(tracker, sample(5))
+    completed(tracker, start, write=1023 if change == "short" else 2100)
+    clock[0] = 900
+    middle, _ = prepare(tracker, room_question(6))
+    completed(tracker, middle)
+    clock[0] = 1801 if change == "expired" else 1300
+    req = sample(11)
+    if change == "user":
+        req = replace(req, cache_scope=b"other")
+    elif change == "model":
+        req = replace(req, model="gpt-6.2-sol")
+    elif change == "guide":
+        req = replace(req, instructions="新的指引")
+    elif change == "history":
+        req = replace(req, history=[("问1。", "有人纠正了"), *req.history[1:]])
+    comparison, actual = prepare(tracker, req)
+    assert not comparison.aligned
+    assert actual == layout(req)[0]
+
+
+def test_only_bounded_fingerprints_survive_frequent_switches():
+    tracker = cache.PromptCache()
+    for i in range(40):
+        req = sample(6, instructions=f"机密资料{i:04d}", stable_chars=8)
+        current, _ = prepare(tracker, req)
+        completed(tracker, current)
+        entries = tracker._seen[req.cache_scope].boundaries
+        assert len(entries) <= 12
+        assert all(isinstance(item.digest, bytes) and len(item.digest) == 16 for item in entries)
+    assert len(entries) == 12
+    assert "机密" not in repr(tracker._seen)
+
+
 async def test_alignment_tracks_wire_positions_with_an_authorized_tool_and_room(caplog):
     caplog.set_level(logging.INFO, logger="kasumi.runtime.cache")
     sent = []
