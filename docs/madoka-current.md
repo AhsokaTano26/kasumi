@@ -37,7 +37,7 @@ Madoka 提供[人物记忆示例](https://github.com/majmadoka/madoka/blob/40be3
 
 ## 原 54 项逐组复核
 
-[原表](implementation.md)仍为 **38 项已实现、6 项部分实现、7 项保留差异、3 项接口受限**。编号沿用原表。以下以已接入的 QQ 群聊和单聊能力为准，单独列出[上游 OneBot 工具](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/scripts/channels/qq/qq.py)与[官方事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)的差别，避免把频道接口或本地归档当作群消息补拉权限。
+[原表](implementation.md)现有 **37 项已实现、6 项部分实现、8 项保留差异、3 项接口受限**。编号沿用原表。以下以已接入的 QQ 群聊和单聊能力为准，单独列出[上游 OneBot 工具](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/scripts/channels/qq/qq.py)与[官方事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)的差别，避免把频道接口或本地归档当作群消息补拉权限。
 
 | 原编号 | 剩余差异 |
 | --- | --- |
@@ -45,6 +45,7 @@ Madoka 提供[人物记忆示例](https://github.com/majmadoka/madoka/blob/40be3
 | 38、39、40、41 | 能查本地联系人、已授权成员和实际收到的历史。仍缺[群精华和历史同步](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/scripts/channels/qq/qq.py#L1537-L1653)、任意旧消息和转发的远程展开、[群文件目录](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/scripts/channels/qq/qq.py#L2677-L2709)、群消息原生表态。主动发送已有受限实现 |
 | 6、31、35 | 对方[撤回联动](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/channel/qq/mod.rs#L558-L615)、[主动提及或戳一戳](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/channel/qq/mod.rs#L3029-L3106)、[好友申请与机器人入群邀请审批](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/channel/qq/mod.rs#L3683-L3720)尚无等价流程。撤回自己的消息、审核成员入群是不同操作 |
 | 2、5、11、21 | [上游按角色和群分会话](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/core/state.rs#L108-L132)，[空白 new 延后创建](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/channel/qq/mod.rs#L5120-L5133)。Kasumi 按人隔离群内会话，只有私聊主人和本地终端可管理，新建立即分配 ID，切换时停止当前会话任务，每轮按权限重载人格 |
+| 42 | 依照 [QQ 命令权限](usage.md#命令速查)，访客只能用命令查本人额度。`/a request` 限主人使用。启用改码后，访客仍可用自然语言提交改码需求，等待主人审批。 |
 | 48、52、53 | Kasumi 仅开放经授权的函数。没有[外部访客执行工作区](https://github.com/majmadoka/madoka/blob/40be367b19676f126fedb6b0e005311fc0fcf360/src/runtime/agy.rs#L1215-L1307)、相应目录回收或修改宿主机网络的恢复脚本。这些差异建议保留 |
 
 ## 选择下一步
