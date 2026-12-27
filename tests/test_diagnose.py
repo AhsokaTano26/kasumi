@@ -13,7 +13,7 @@ from test_inspection import entries, log_file
 from test_runtime import response
 
 from kasumi.config import Access, ConfigError, OpenAI, load
-from kasumi.core.commands import diagnosis
+from kasumi.core.commands import DENIED_NOTICE, diagnosis
 from kasumi.core.conversation import Message, Peer
 from kasumi.editing.workspace import Snapshot
 from kasumi.management import diagnose
@@ -337,7 +337,10 @@ async def test_cannot_escalate_from_guest_ambient_replay_forged_owner_or_quoted_
         ):
             app.submit(replace(base, id=str(i), **args))
         await app.drain()
-        assert not model.prompts and all(p == [diagnose._REFUSED] for _, p in api.messages)
+        assert not model.prompts
+        for i in range(4):
+            assert api.answer(str(i)) == [DENIED_NOTICE]
+        assert all(p == [diagnose._REFUSED] for mid, p in api.messages if int(mid) >= 4)
         app.submit(Message(BOB, "guest", "帮我看看运行日志"))
         app.submit(Message(ALICE, "chat", "我想学怎么写日志", quote="/a diagnose"))
         await app.drain()

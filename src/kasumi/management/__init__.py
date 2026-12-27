@@ -387,10 +387,17 @@ class Console:
         return f"已登记请求 {tid}，主人可查看。"
 
     async def handle(self, msg: Message, name: str, arg: str):
+        def allowed():
+            return (
+                msg.peer.bot == self.bot
+                and msg.peer.command_owner(self.bot, self.cfg.access)
+                and msg.peer.allowed(self.cfg.access)
+            )
+
+        if not allowed():
+            return
         if not self.opts.enabled:
             reply = "未开启 QQ 管理。"
-        elif msg.peer.bot != self.bot or not msg.peer.allowed(self.cfg.access):
-            return
         elif name not in {"request", "members"} and not msg.peer.owner(self.cfg.access):
             reply = "管理命令仅限主人私聊。"
         else:
@@ -401,7 +408,7 @@ class Console:
                             msg.peer.group or "",
                             arg,
                             public=True,
-                            allowed=lambda: msg.peer.allowed(self.cfg.access),
+                            allowed=allowed,
                         )
                     elif name == "request":
                         reply = self.request(msg, arg)
@@ -412,7 +419,7 @@ class Console:
             except (httpx.HTTPError, QQError, TimeoutError) as error:
                 log.warning("QQ 管理请求失败 %s", type(error).__name__)
                 reply = "未确认操作结果。请检查机器人权限、目标状态和平台记录，避免重复提交。"
-        if msg.peer.allowed(self.cfg.access):
+        if allowed():
             await self.api.send(msg, [reply[:1250]])
 
     async def execute(self, actor: Peer, arg: str) -> str:

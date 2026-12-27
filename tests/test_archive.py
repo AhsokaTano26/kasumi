@@ -20,6 +20,9 @@ async def test_private_opt_in_search_ft_and_literal_short_terms_are_isolated(tmp
         assert "演唱会" in await send("/a history 排练 from=alice")
         ref = number(first)
         assert "场地" in await send("/a history around " + ref)
+        assert "不能使用" in await send("/a history show " + ref, BOB)
+        # A second eligible caller still cannot see another owner's records.
+        app.config.access.owners.append(BOB.user)
         assert "演唱会" not in await send("/a history show " + ref, BOB)
         assert "非公开笔记" not in await send("/a history 笔记")
         assert "演唱会" not in await send("/a history 演唱会 before=2000-01-01")
@@ -39,6 +42,9 @@ async def test_group_archive_does_not_expand_member_or_owner_access_to_other_roo
         assert "公开和弦" not in await send("/a history 和弦", member)
         assert "公开和弦" not in await send("/a qq history g1 和弦", BOB)
         admin.opts.member_history_groups = ["g1"]
+        assert "不能使用" in await send("/a history 和弦", member)
+        assert "不能使用" in await send("/a history clear confirm", member)
+        app.config.access.owners.append(member.user)
         assert "公开和弦" in await send("/a history 和弦", member)
         assert "公开和弦" not in await send("/a history 和弦", Peer("123", "alice", "g2"))
         await send("第二条公开记录", member)
@@ -67,6 +73,7 @@ async def test_retention_and_files_reuse_only_a_recent_allowed_attachment(tmp_pa
         record = await send("/a history files 乐谱")
         assert "乐谱.txt" in record and "credential" not in record
         ref = number(record)
+        app.config.access.owners.append(BOB.user)
         await send("/a read " + ref + " 概括", BOB)
         assert len(received) == 1
         await send("/a read " + ref + " 概括")
@@ -262,7 +269,9 @@ async def test_message_id_index_and_visible_quotes_resolve_only_in_this_chat(tmp
         archive.record(Message(ALICE, "follow", "看这里", ref="index+1=", index="next"))
         for key in ["id=mid/A==", "idx=index+1="]:
             assert "原来如此" in await send("/a history show " + key)
+        app.config.access.owners.append(BOB.user)
         assert "原来如此" not in await send("/a history show id=mid/A==", BOB)
+        assert "绝不外传" in await send("/a history show idx=index+1=", BOB)
         assert "绝不外传" not in await send("/a history show idx=index+1=")
         assert "原来如此" in await send("/a history show id=follow")
         app.submit(Message(ALICE, "check", "/a history show", ref="next"))
@@ -297,6 +306,7 @@ async def test_outgoing_messages_use_the_actual_reply_id_and_index(tmp_path):
             assert "答 开场" in await send("/a history show " + key)
         assert "答 开场" not in await send("/a history show id=incoming")
         assert "答 开场" not in await send("/a history show idx=ask")
+        app.config.access.owners.append(BOB.user)
         assert "答 开场" not in await send("/a history show id=out1", BOB)
 
 
@@ -368,6 +378,7 @@ async def test_forwarded_files_use_scoped_filename_search_and_selection_without_
         assert loaded == [urls[1]] and "资料片段" in app.model.prompts[-1].context
         await send("/a read idx=file-index file=1 问题", GROUP)
         assert loaded == [urls[1], urls[0]]
+        app.config.access.owners.append(BOB.user)
         await send("/a read idx=file-index file=1 问题", BOB)
         assert len(loaded) == 2
         admin.archive.clear(GROUP, whole=True)
@@ -450,6 +461,7 @@ async def test_message_boundaries_use_time_and_sequence_and_never_cross_rooms(tm
         stamp = int(time.time()) - 90
         for i, when in enumerate([1, 2, 1, 1, 4]):
             admin.archive.record(Message(ALICE, f"m{i}", f"场次{i}", sent_at=stamp + when))
+        app.config.access.owners.append(BOB.user)
         admin.archive.record(Message(BOB, "someone", "另一份", sent_at=stamp + 1))
         middle = number(await send("/a history 场次2"))
         other = number(await send("/a history 另一份", BOB))

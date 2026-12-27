@@ -9,7 +9,7 @@ from test_engine import ALICE, LocalChat
 from test_runtime import request, response
 from test_streams import chunk, sse
 
-from kasumi.config import Chat, OpenAI, Settings
+from kasumi.config import QQ, Access, Chat, OpenAI, Settings
 from kasumi.core.conversation import Message
 from kasumi.core.engine import Engine
 from kasumi.core.sessions import Store
@@ -133,7 +133,13 @@ async def test_reasoning_only_limit_reaches_chat_and_jobs_without_saving_a_turn(
             return httpx.Response(200, json=data)
         return httpx.Response(200, json=response("听到啦！"))
 
-    cfg = Settings(home=tmp_path, chat=Chat(debounce_ms=0), openai=OpenAI(api_key="private key"))
+    cfg = Settings(
+        home=tmp_path,
+        qq=QQ(app_id=ALICE.bot),
+        access=Access(owners=[ALICE.user]),
+        chat=Chat(debounce_ms=0),
+        openai=OpenAI(api_key="private key"),
+    )
     channel = LocalChat()
     async with Runtime(cfg.openai, transport=httpx.MockTransport(provider)) as model:
         with closing(Store(cfg.database, 16, 10000)) as state:

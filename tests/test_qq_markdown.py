@@ -184,7 +184,7 @@ async def test_multibubble_code_is_literal_and_repeat_keeps_the_original_text(tm
 
     from test_engine import ALICE, ControlledModel
 
-    from kasumi.config import Chat, Settings
+    from kasumi.config import Access, Chat, Settings
     from kasumi.core.engine import Engine
     from kasumi.core.sessions import Store
 
@@ -192,6 +192,7 @@ async def test_multibubble_code_is_literal_and_repeat_keeps_the_original_text(tm
         settings = Settings(
             home=tmp_path,
             qq=api.config,
+            access=Access(owners=[ALICE.user]),
             chat=Chat(debounce_ms=0, bubble_chars=64, bubble_delay_ms=0),
         )
         with closing(Store(settings.database, 16, 18000)) as state:

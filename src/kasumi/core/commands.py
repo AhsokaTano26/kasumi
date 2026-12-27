@@ -6,6 +6,7 @@ from typing import NamedTuple
 from kasumi.core.conversation import Message
 
 HELP = """Kasumi · 私聊直接发消息，群里请 @我。
+除查询本人额度外，以下命令仅限主人使用。
 /a new [问题]  开新会话
 /a ls · /a 序号或ID · /a #固定编号  列出、切换会话
 /a last  重新显示上次回答
@@ -79,6 +80,11 @@ _ALIASES = {
 class Command(NamedTuple):
     name: str
     argument: str
+
+
+QUOTA_QUERY = Command("quota", "")
+DENIED = Command("denied", "")
+DENIED_NOTICE = "当前账号不能使用这条命令。可以用 /a quota 查询自己的额度。"
 
 
 def parse(text: str) -> Command | None:
@@ -206,9 +212,14 @@ def diagnosis(message: Message) -> Command | None:
     return None
 
 
-def parse_incoming(message: Message) -> Command | None:
+def parse_incoming(message: Message, *, owner: bool = False) -> Command | None:
+    """Authorize slash commands before the natural-language workflows.
+
+    A rejected command must never become a prompt, including the parser's
+    catch-all 'ask'. Discard the arguments before capturing the archive.
+    """
     if command := parse(message.text):
-        return command
+        return command if owner or command == QUOTA_QUERY else DENIED
     if not direct_text(message) or len(message.text) > 800:
         return None
     text = message.text.strip()

@@ -129,7 +129,7 @@ flowchart LR
 1. `uv run kasumi --check` 离线检查配置和必要变量，无法确认账号权限。
 2. `uv run --locked pytest -q` 包含[本机端到端测试](../tests/test_end_to_end.py)。在 `127.0.0.1` 模拟 QQ 网关和模型端点，使用真实 SDK 和数据库，验证重连、重复消息、后台交接及聊天隔离。
 3. 准备可用凭证后，用 `uv run kasumi chat "只回答 OK"` 验证 API 地址、模型与额度。
-4. 在测试 AppID 上启动 `uv run kasumi run`，检查 `kasumi health`、私聊 `/a id` 和群 @ 的 `/a help`。按需单独验证可选权限，避免在正式群内试运行自动审批规则。
+4. 在测试 AppID 上启动 `uv run kasumi run`，检查 `kasumi health`。用普通账号验证 `/a quota` 可查且 `/k help` 被拒绝，再用已配置的主人账号检查私聊 `/a id` 和群 @ 的 `/a help`。按需单独验证可选权限，避免在正式群内试运行自动审批规则。
 
 ## 参考资料
 

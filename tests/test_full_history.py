@@ -9,6 +9,7 @@ from test_management import event, options, server
 
 from kasumi.channels.qq import QQError
 from kasumi.config import HistoryOptions, Management
+from kasumi.core.commands import DENIED_NOTICE
 from kasumi.core.conversation import Message, Peer, Receipt
 
 
@@ -60,6 +61,45 @@ async def test_full_group_quota_without_mention_is_local_and_deduplicated(tmp_pa
             assert calls[-1][2]["content"] == body["content"]
         assert len(calls) == 4 and not app.model.prompts
         assert not app.groups.rooms.get(("123", "g1"))
+        assert app.store.db.execute("SELECT count(*) FROM quota_usage").fetchone() == (0,)
+
+
+async def test_guest_commands_never_feed_the_model_archive_content_or_group_context(
+    tmp_path, caplog
+):
+    caplog.set_level(logging.INFO, logger="kasumi")
+    opts = options(archive_groups=["g1"], member_history_groups=["g1"])
+    hist = HistoryOptions(record_all=True, profiles=True, model_search_groups=["g1"])
+    async with server(tmp_path, opts, history=hist) as (_, calls, app, gw, admin):
+        app.config.qq.full_groups = ["g1"]
+        app.config.chat.group_context = {"g1": 12}
+        gw._dispatch(ambient("/a new 隐藏正文", "silent", "bob"))
+        frame = ambient(
+            "/k queue 隐藏正文",
+            "direct",
+            "bob",
+            mentions=[{"is_you": True, "member_openid": "bot"}],
+            attachments=[
+                {
+                    "filename": "隐藏文件.jpg",
+                    "content_type": "image/jpeg",
+                    "url": "https://gchat.qpic.cn/private",
+                }
+            ],
+        )
+        gw._dispatch(frame)
+        gw._dispatch(frame)
+        await app.drain()
+        assert len(calls) == 1 and calls[0][2]["msg_id"] == "direct"
+        assert calls[0][2]["content"] == DENIED_NOTICE
+        assert history(app) == [
+            ("bob", "[命令 /a denied]", "command"),
+            ("bob", "[命令 /a denied]", "command"),
+            ("bot", "[命令回执 /a denied]", "notice"),
+        ]
+        assert "隐藏" not in caplog.text and "命令权限不足" in caplog.text
+        assert not admin.archive.media and not app.groups.rooms.get(("123", "g1"))
+        assert not app.model.prompts
         assert app.store.db.execute("SELECT count(*) FROM quota_usage").fetchone() == (0,)
 
 

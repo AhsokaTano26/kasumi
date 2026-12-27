@@ -119,7 +119,8 @@ async def test_guests_only_propose_then_same_room_owner_or_owner_dm_can_approve(
     assert ref in await app.send("改码列表", GROUP)
     assert ref not in await app.send("改码列表", OTHER)
     assert "找不到" in await app.send(f"/a code approve {ref}", OTHER)
-    assert "找不到" in await app.send(f"/a code show {ref}", BOB)
+    assert "不能使用" in await app.send(f"/a code show {ref}", BOB)
+    assert "找不到" in await app.send(f"查看改码 {ref}", BOB)
     assert "待审批" in await app.send(f"查看改码 {ref}", GUEST)
     assert not app.tickets and ref in await app.send("/a code list")
     await app.send(f"同意改码 {ref}", GROUP)
@@ -131,7 +132,9 @@ async def test_guests_only_propose_then_same_room_owner_or_owner_dm_can_approve(
 
 
 async def test_private_request_cannot_leak_to_or_be_approved_from_a_group(app):
-    response = await app.send("/k code request 只给主人看的需求", BOB)
+    assert "不能使用" in await app.send("/k code request 只给主人看的需求", BOB)
+    assert not app.book.db.execute("SELECT 1 FROM code_requests").fetchone()
+    response = await app.send("改代码：只给主人看的需求", BOB)
     ref = re.search(r"#([0-9a-f]{10})", response)[1]
     assert "找不到" in await app.send(f"查看改码 {ref}", GROUP)
     assert "找不到" in await app.send(f"批准改码 {ref}", GROUP)
@@ -146,6 +149,7 @@ async def test_approval_rechecks_owner_switch_and_is_time_bounded(app):
     ref = re.search(r"#([0-9a-f]{10})", response)[1]
     normal = app.path.read_text()
     app.path.write_text(normal.replace("alice", "someone"))
+    assert "不能使用" in await app.send(f"/k code approve {ref}", GROUP)
     assert "只有主人" in await app.send(f"批准改码 {ref}", GROUP)
     app.path.write_text(normal.replace("true", "false"))
     assert "没有开启" in await app.send(f"批准改码 {ref}", GROUP)

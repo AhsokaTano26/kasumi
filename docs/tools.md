@@ -63,7 +63,7 @@ audio_ids = []
 | `user 用户ID`、`group 群ID`、`bot 群ID` | 向 QQ 查询用户、群资料和机器人在群内的角色及接收设置 |
 | `members 群ID [页码] [段号]`、`member 群ID 成员ID` | 按游标分页查询群成员，单段最多 6 人。查询具体成员可查看角色和入群时间 |
 | `members 群ID 关键词 [page=页码]` | 按昵称、已见群名片、角色或成员 OpenID 搜索。每次最多新增 5 个平台页，按提示重复查询可继续。成员页在内存中复用 120 秒 |
-| `requests [页码]`、`resolve 请求ID` | 列出、办结访客登记的请求 |
+| `requests [页码]`、`resolve 请求ID` | 列出、办结已登记的请求 |
 | `send user 用户ID 正文`、`send group 群ID 正文` | 只向 `send_users` 或 `send_groups` 明确列出的目标主动发文字，需平台授权。群还必须在管理名单中 |
 | `send-image group 群ID 乐队/合照.png`、`send-image user 用户ID 乐队/合照.png` | 发送单张图片，要求发送者和目标同时获准使用该目录。上传失败不会再发文字 |
 | `send group 群ID reply=last 明天见` | 引用该目标最近一条已观察的非命令来信。可将 `last` 换为 QQ 消息 ID 或引用索引，文字和图片均可用。仅匹配内存中同一聊天一小时内可引用的消息，最多 2048 个查找键 |
@@ -71,13 +71,13 @@ audio_ids = []
 
 主动发送前同时检查本地拒收记录和平台的 [好友推送开关](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_info.get.html) 或 [群推送开关](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)。无法确认允许时不发送。按 [单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html) 和 [群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html) 分别限制每分钟 30 条，单聊另限每秒 5 条。同一目标每分钟最多 20 条、滚动 24 小时最多 1000 条。按发送尝试计数，跨重启保留目标和时间。平台可能另有限制。[原生表情表态](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/trans/emoji.html)只适用于频道，群聊和私聊不调用该接口。
 
-`member_query_groups` 可列出允许群成员用 `/a members [关键词]` 查本群名单的纳管群。不会显示完整成员 OpenID。此功能依赖 QQ [群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html)权限。只有再加入 `member_tool_groups` 的群才会向模型开放只读的 `qq_members` 查询，命中的昵称和角色会交给模型。两项默认都关闭。管理启用后，通讯录中的私聊昵称、手动查询的群名与人数按 `keep_days` 保留，不存头像或跨应用标识。
+`member_query_groups` 可列出允许主人用 `/a members [关键词]` 查本群名单的纳管群。不会显示完整成员 OpenID。此功能依赖 QQ [群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html)权限。只有再加入 `member_tool_groups` 的群才会向模型开放只读的 `qq_members` 查询，命中的昵称和角色会交给模型。两项默认都关闭。管理启用后，通讯录中的私聊昵称、手动查询的群名与人数按 `keep_days` 保留，不存头像或跨应用标识。
 
-`owner_alerts` 仅可填入 `[access].owners` 中的用户。默认为空。配置后会尝试主动通知关系变化和访客请求，发送前检查推送开关。`first_contact = true` 可单独开启首次私聊提示，默认只显示 OpenID。`preview_chars` 可加入最多 60 字私聊预览，启用前请告知聊天对象。命令内容不进入预览。
+`owner_alerts` 仅可填入 `[access].owners` 中的用户。默认为空。配置后会尝试主动通知关系变化和新登记的请求，发送前检查推送开关。`first_contact = true` 可单独开启首次私聊提示，默认只显示 OpenID。`preview_chars` 可加入最多 60 字私聊预览，启用前请告知聊天对象。命令内容不进入预览。
 
 如有固定的自动问候文本，可填入 `[management].auto_greetings`，默认空列表。另可设 `system_greetings = true` 识别常见的系统问候，例如“我通过了你的朋友验证请求，现在我们可以开始聊天了”。“我是来自群……”的固定介绍还需匹配群场景。[添加好友事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/friend_add.html)后的 120 秒内，只检查访客第一条私聊是否完整匹配。命令、引用、附件和主人消息照常处理。窗口重启后保留，按时间排除迟到的旧消息。仅记录来源类别，不读取分享回调参数作为验证附言。
 
-`requests = true` 允许访客在已准入的私聊或纳管群发送 `/a request 内容`，把文字和当前聊天标识提交给主人。最长 240 字，24 小时内最多 3 条，相同文字去重。事件和请求默认保留 30 天，关系状态会保留用于判断拒收。QQ 管理接口还受 [官方平台权限和频控](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 约束。
+`requests = true` 允许主人在已准入的私聊或纳管群发送 `/a request 内容`，登记文字和当前聊天标识。此设置不向其他成员开放命令。最长 240 字，24 小时内最多 3 条，相同文字去重。事件和请求默认保留 30 天，关系状态会保留用于判断拒收。QQ 管理接口还受 [官方平台权限和频控](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 约束。
 
 ### 阅读群文件
 
@@ -116,7 +116,7 @@ audio_ids = []
 
 主人还可在私聊使用 `/a qq profile 群ID 成员ID` 查看已纳管群内成员的本群画像。此命令要求 QQ 管理和个人画像均已开启，不能跨群或读取对方私聊画像。
 
-归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 允许各自检索本人的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许成员在群中检索本群记录，结果所有群成员可见。未开启全量长期归档时，收录未 @ 的普通发言还需平台开通全量接收权限并配置 `[qq].full_groups`。归档不依赖 `group_context`。
+归档和对话记忆分别配置。`[management]` 下的 `archive_private`、`archive_groups`、`member_history_groups` 均默认关闭或为空。启用前请告知相应聊天对象。`archive_private = true` 开启私聊归档，主人可用命令检索自己的私聊。`archive_groups` 指定纳管群，主人可在私聊用 `/a qq history 群ID 关键词` 检索。只有列入 `member_history_groups` 的群才允许主人在群中用命令检索本群记录，结果所有群成员可见。未开启全量长期归档时，收录未 @ 的普通发言还需平台开通全量接收权限并配置 `[qq].full_groups`。归档不依赖 `group_context`。
 
 **模型检索**　使用长期归档时，可以直接在 [`[history]`](configuration.md#长期归档与个人画像) 里配置 `model_search_groups` 和 `model_search_private`。已有管理配置也可以继续用 `[management]` 的 `history_tool_groups`（已开放群内检索的群）或 `history_tool_private = true`（已开启私聊归档）。任一途径授权即可。要撤销访问，检查两处和对应环境变量。
 

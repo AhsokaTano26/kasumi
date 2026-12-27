@@ -250,9 +250,9 @@ async def test_group_repeat_fuse_is_per_peer_and_recovers(tmp_path, monkeypatch)
 
 
 async def test_private_reference_indices_are_private_and_idempotent(tmp_path):
-    from test_engine import ALICE, BOB, running
+    from test_engine import ALICE, BOB, owner_chat
 
-    async with running(tmp_path) as (send, app, model, chat, _):
+    async with owner_chat(tmp_path) as (send, app, model, chat, _):
         app.submit(Message(ALICE, "one", "先学吉他", index="idx"))
         await app.drain()
         app.submit(Message(ALICE, "retry", "先学吉他", index="idx"))

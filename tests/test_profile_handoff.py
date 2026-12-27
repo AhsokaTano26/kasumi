@@ -138,7 +138,7 @@ async def test_owner_forward_runs_main_tool_and_immediate_observer_without_claim
             assert SUBMIT in {tool.get("name") for tool in requests[0].get("tools", [])}
             assert requests[0]["tool_choice"] == {"type": "function", "name": SUBMIT}
             assert len(requests) == 1 and "已提交" in reply(calls) and "已整理" not in reply(calls)
-            assert "待整理" in await send("/a profile", MEMBER)
+            assert "待整理" in admin.archive.portraits.command(MEMBER, "")
             assert await worker(admin, rt).step()
         assert len(requests) == 2
         small = requests[1]
@@ -154,7 +154,7 @@ async def test_owner_forward_runs_main_tool_and_immediate_observer_without_claim
         assert not db.execute("SELECT 1 FROM memory_progress").fetchone()
         assert db.execute("SELECT sum(amount) FROM memory_spend").fetchone() == (80000,)
         assert not db.execute("SELECT 1 FROM quota_usage").fetchone()
-        profile = await send("/a profile", MEMBER)
+        profile = admin.archive.portraits.command(MEMBER, "")
         assert "练琴为话题" in profile and "转述" in profile and "待核实" in profile
         assert "练琴为话题" not in await send("/a profile", GROUP)
         assert "练琴为话题" not in admin.archive.portraits.speaker(MEMBER).text
@@ -162,7 +162,9 @@ async def test_owner_forward_runs_main_tool_and_immediate_observer_without_claim
         await send("说说小夏的画像", GROUP)
         assert "练琴为话题" in app.model.prompts[-1].context
         assert "转述" in app.model.prompts[-1].context
-        assert "练琴为话题" not in (await send("/a profile", Peer("123", MEMBER.user, "g2")))
+        assert "练琴为话题" not in admin.archive.portraits.command(
+            Peer("123", MEMBER.user, "g2"), ""
+        )
 
 
 async def test_explicit_request_never_fakes_success_if_main_model_skips_tool(tmp_path):
@@ -280,7 +282,9 @@ async def test_confirmed_alias_and_forward_can_be_processed_after_the_normal_sca
         assert "不会重复" in enqueue(j, packet, "style", confirmed=names)
         assert "待整理 1" in status(j)
         assert "待整理" in await send(f"/a profile status #{n}", GROUP)
-        assert "找不到" in await send(f"/a profile status #{n}", Peer("123", "other", "g1"))
+        other = Peer("123", "other", "g1")
+        assert "不能使用" in await send(f"/a profile status #{n}", other)
+        assert "找不到" in admin.archive.portraits.command(other, f"status #{n}")
 
         def handler(req):
             text = json.loads(req.content)["input"]
@@ -307,7 +311,8 @@ async def test_confirmed_alias_and_forward_can_be_processed_after_the_normal_sca
         assert "不会重复" in reply(calls, "repost")
         assert len(app.model.prompts) == count
         assert db.execute("SELECT count(*) FROM memory_spend").fetchone() == (1,)
-        assert "已撤销" in await send(f"/a profile forget #{n}", MEMBER)
+        assert "不能使用" in await send(f"/a profile forget #{n}", MEMBER)
+        assert "已撤销" in await send(f"/a profile forget #{n}", GROUP)
         assert not db.execute("SELECT 1 FROM profile_aliases").fetchone()
         await send("说说xx的画像", GROUP)
         assert info not in app.model.prompts[-1].context
@@ -352,13 +357,13 @@ async def test_worker_reopens_queue_respects_budget_and_never_retries_a_started_
         async with backend(timeout) as rt:
             assert not await process_one(j, rt)
             assert not requests
-            assert "待整理" in await send("/a profile", MEMBER)
+            assert "待整理" in admin.archive.portraits.command(MEMBER, "")
             with j.db as db:
                 db.execute("UPDATE memory_spend SET stamp=0")
             assert await process_one(j, rt)
             assert not await process_one(j, rt)
         assert len(requests) == 1
-        assert "未完成" in await send("/a profile", MEMBER)
+        assert "未完成" in admin.archive.portraits.command(MEMBER, "")
         assert db.execute("SELECT count(*) FROM memory_extra").fetchone() == (1,)
         assert not db.execute("SELECT 1 FROM quota_usage").fetchone()
 
@@ -400,7 +405,8 @@ async def test_idle_worker_wakes_and_drops_revoked_request_in_flight(tmp_path, c
                 app.submit(request())
                 await app.drain()
                 await asyncio.wait_for(started.wait(), timeout=1)
-                assert "已清除" in await send("/a profile clear confirm", MEMBER)
+                assert "不能使用" in await send("/a profile clear confirm", MEMBER)
+                assert "已清除" in admin.archive.portraits.command(MEMBER, "clear confirm")
                 release.set()
                 await asyncio.wait_for(idle.wait(), timeout=1)
             finally:
@@ -480,7 +486,7 @@ async def test_unsafe_or_unsupported_summary_never_becomes_evidence(tmp_path, su
         await app.drain()
         async with backend(lambda r: report(summary, numbers)) as rt:
             assert await worker(admin, rt).step()
-        assert "未写入画像" in await send("/a profile", MEMBER)
+        assert "未写入画像" in admin.archive.portraits.command(MEMBER, "")
         assert admin.journal.db.execute(
             "SELECT status,summary,evidence FROM profile_materials"
         ).fetchone() == ("empty", "", "")
@@ -633,9 +639,9 @@ async def test_timeline_honors_blocked_sources_even_after_success(tmp_path):
         await app.drain()
         async with backend(lambda r: report()) as rt:
             assert await worker(admin, rt).step()
-        assert "练琴为话题" in await send("/a profile", MEMBER)
+        assert "练琴为话题" in admin.archive.portraits.command(MEMBER, "")
         app.config.memory.observer.budget_usd = 0
-        assert "练琴为话题" in await send("/a profile", MEMBER)
+        assert "练琴为话题" in admin.archive.portraits.command(MEMBER, "")
         for actor in [other, GROUP, MEMBER]:
             app.config.access.ignored_users = [actor.user]
             assert "练琴为话题" not in admin.archive.portraits.command(MEMBER, "")

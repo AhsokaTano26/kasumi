@@ -35,6 +35,12 @@ class Peer:
     def owner(self, access: Access) -> bool:
         return not self.group and (self.bot == "terminal" or self.user in access.owners)
 
+    def command_owner(self, app_id: str, access: Access) -> bool:
+        """Command access in this app, independent of spending and private-chat privileges."""
+        if self.bot == "terminal":
+            return self.user == "local" and not self.group
+        return self.bot == app_id and self.user in access.owners
+
     def permitted(self, scope: Scope, access: Access) -> bool:
         if not self.allowed(access):
             return False

@@ -52,7 +52,8 @@ async def test_forget_one_source_and_limit_model_profile_without_losing_history(
         summary = await send("/a profile")
         assert "小秋" in summary
         source = re.search(r"喜欢奶茶（#(\d+)）", summary)[1]
-        assert "没有" in await send("/a profile forget " + source, BOB)
+        assert "不能使用" in await send("/a profile forget " + source, BOB)
+        assert "没有" in admin.archive.portraits.command(BOB, "forget " + source)
         assert "已移除" in await send("/a profile forget #" + source)
         current = await send("/a profile")
         assert "小提琴" in current and "小秋" in current and "奶茶" not in current
@@ -82,7 +83,9 @@ async def test_disabling_sharing_keeps_portraits_in_their_original_chat_after_re
         profile = await send("/a profile", GROUP)
         assert "小夏" in profile and "弹吉他" in profile and "音乐" in profile
         assert "发言 2 条" in profile and "小雪" not in profile
-        assert "小雪" in await send("/a profile", Peer("123", "bob", "g1"))
+        bob = Peer("123", "bob", "g1")
+        assert "不能使用" in await send("/a profile", bob)
+        assert "小雪" in admin.archive.portraits.command(bob, "")
         await send("叫我星星吧。我喜欢咖啡。", ALICE)
         await send("我偏好简短的回答", ALICE)
     async with server(tmp_path, Management(), history=personal(shared=False)) as (
@@ -122,7 +125,7 @@ async def test_own_words_only_preference_corrections_and_ordering(tmp_path):
             "「我叫阿强」这句是谁说的？",
         ):
             await send(text, BOB)
-        profile = await send("/a profile", BOB)
+        profile = admin.archive.portraits.command(BOB, "")
         for term in (
             "阿强",
             "游泳",
@@ -138,11 +141,11 @@ async def test_own_words_only_preference_corrections_and_ordering(tmp_path):
         await send("现在叫我小雨吧！我不喜欢草莓了。", BOB)
         app.submit(Message(BOB, "late", "我叫旧名字。", sent_at=1))
         await app.drain()
-        profile = await send("/a profile", BOB)
+        profile = admin.archive.portraits.command(BOB, "")
         assert "小雨" in profile and "小明" not in profile and "旧名字" not in profile
         assert "不喜欢草莓" in profile and profile.count("草莓") == 1
         assert "#" in profile
-        assert "主人" not in await send("/a id", BOB)
+        assert "不能使用" in await send("/a id", BOB)
 
 
 async def test_profile_access_clear_memory_and_worker_share_retrieval_policy(tmp_path):
@@ -173,9 +176,9 @@ async def test_profile_access_clear_memory_and_worker_share_retrieval_policy(tmp
         assert "蓝莓" in await send("/a history 蓝莓", ALICE)
         await send("/a clear confirm", GROUP)
         assert "钢琴" not in await send("/a profile", GROUP)
-        assert "贝斯" in await send("/a profile", Peer("123", "bob", "g1"))
+        assert "贝斯" in await send("/a qq profile g1 bob")
         await send("/a qq history g1 clear confirm")
-        assert "贝斯" not in await send("/a profile", Peer("123", "bob", "g1"))
+        assert "贝斯" not in await send("/a qq profile g1 bob")
 
 
 async def test_disabled_portraits_and_revoked_access(tmp_path):

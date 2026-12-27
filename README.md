@@ -33,6 +33,8 @@ Kasumi（香澄）能看懂你引用的图片，记住私聊里的约定，也�
 
 ## 在 QQ 里试试
 
+普通聊天无需命令。在 QQ 里，所有获准聊天的成员都可以用 `/a quota` 查自己的额度。**其余 `/a` 和 `/k` 命令仅限[已配置的主人](docs/configuration.md#香澄和主人)**，群管理员和免额度成员也遵守这条规则。
+
 | 想做什么 | 试着发一条消息 |
 | --- | --- |
 | [阅读群文件](docs/configuration.md#群文件阅读)（需开启） | 引用排练安排的 PDF，发「@Kasumi 整理一下每个人的到场时间」 |
@@ -45,7 +47,7 @@ Kasumi（香澄）能看懂你引用的图片，记住私聊里的约定，也�
 | 看看还能聊多少 | 群里发 `@Kasumi /a quota` 查看[个人额度](docs/configuration.md#个人额度)百分比和恢复时间。全量接收的指定群可免 @，私聊可查金额 |
 | 在后台准备材料 | 主人私聊发送 `/a bg 列一份演出前的设备检查清单`，用 `/a jobs` 看进度 |
 
-在群里请用 QQ 的 @ 菜单选中机器人，手打名字不会触发回复。发送 `/a help` 查看帮助，或查阅[完整命令表](docs/usage.md#命令速查)。
+在群里请用 QQ 的 @ 菜单选中机器人，手打名字不会触发回复。主人可发送 `/a help` 查看帮助，也可查阅[完整命令表](docs/usage.md#命令速查)。
 
 ## 快速开始
 
@@ -122,9 +124,9 @@ uv run --locked kasumi up
 
 ### 3. 发出第一条消息
 
-等面板显示 **QQ WebSocket 在线**，私聊发送 `/a id` 核对身份，再问一句「今天想弹什么歌？」测试模型。
+等面板显示 **QQ WebSocket 在线**，私聊发送 `/a quota` 测试收发，再问一句「今天想弹什么歌？」测试模型。
 
-**设置主人（可选）**　编辑 `init` 创建的 `.kasumi/kasumi.toml`。如果启动目录已有 `kasumi.toml`，优先编辑那一份。在已有的 `[access]` 段中，把 `owners = []` 改成 `owners = ["你的用户OpenID"]`。请填入刚才查到的 OpenID，别填 QQ 号码。保存后重启，再发一次 `/a id` 确认身份。自定义了目录时，先确认[哪份配置生效](docs/configuration.md#配置文件与数据目录)。
+**设置主人（可选）**　编辑 `init` 创建的 `.kasumi/kasumi.toml`。如果启动目录已有 `kasumi.toml`，优先编辑那一份。在已有的 `[access]` 段中，把 `owners = []` 改成 `owners = ["你的用户OpenID"]`。请先[在本机核实 OpenID](docs/configuration.md#香澄和主人)，别填 QQ 号码。保存后重启，再私聊发 `/a id` 确认身份。自定义了目录时，先确认[哪份配置生效](docs/configuration.md#配置文件与数据目录)。
 
 ### 只试 OpenAI
 

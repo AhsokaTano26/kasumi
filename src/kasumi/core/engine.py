@@ -17,7 +17,10 @@ from kasumi.config import Settings
 from kasumi.core.attachments import DOCUMENTS, MOTION, DocumentError
 from kasumi.core.bubbles import clean_reply, has_code
 from kasumi.core.commands import (
+    DENIED,
+    DENIED_NOTICE,
     HELP,
+    QUOTA_QUERY,
     Command,
     diagnosis,
     direct_text,
@@ -42,7 +45,7 @@ from kasumi.core.harness import AgentHarness, AgentTurn
 from kasumi.core.image_errors import ImageFailure, image_notice
 from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
-from kasumi.core.quota import QuotaExceeded, Quotas, exempt, rate_exempt
+from kasumi.core.quota import QuotaExceeded, Quotas, rate_exempt
 from kasumi.core.sessions import Store
 from kasumi.core.turns import (
     Job,
@@ -189,8 +192,12 @@ class Engine:
 
         if reason := peer.denial(self.config.access):
             return filtered(reason)
+        command = parse_incoming(
+            message, owner=peer.command_owner(self.config.qq.app_id, self.config.access)
+        )
         if (
             self.admin
+            and command != DENIED
             and peer.group in self.config.qq.full_groups
             and peer.group in self.config.history.model_search_groups
         ):
@@ -207,17 +214,16 @@ class Engine:
             )
             log.info("仅归档 %s %s", message.log_id, reason)
             return
-        command = parse_incoming(message)
         if not command and self.inspector and self.inspector.allowed(peer):
             command = diagnosis(message)
         # Privileged actions only see the original envelope and the sender's own text.
-        if not command or command.name not in {"code", "restart", "diagnose"}:
+        if not command or command.name not in {"code", "restart", "diagnose", "denied"}:
             message = self.groups.expand(message)
         if message.ambient and command:
             # A standalone balance query is the only command that can omit @.
             # Continue through the usual replay, rate and archive checks below.
             if (
-                command != ("quota", "")
+                command != QUOTA_QUERY
                 or peer.group not in self.config.qq.full_groups
                 or message.body_kind != "text"
                 or message.has_media
@@ -263,6 +269,10 @@ class Engine:
         stop_only = command in (("stop", ""), ("stop", "current")) and not message.has_media
         if not stop_only and not rate_exempt(peer, self.config) and not self._within_rate(peer):
             return filtered("达到每分钟频率上限")
+        if command == DENIED:
+            filtered("命令权限不足")
+            self._notice(message, DENIED_NOTICE)
+            return
         if self.admin:
             legacy = self.admin.observe(message, command is not None)
             if archived or legacy:
@@ -576,12 +586,8 @@ class Engine:
                 reply = f"用户 OpenID {peer.user}"
                 if peer.group:
                     reply += f"\n群 OpenID {peer.group}"
-                elif peer.owner(self.config.access):
-                    reply += "\n身份：主人"
-                elif exempt(peer, self.config):
-                    reply += "\n身份：普通用户（免额度）"
                 else:
-                    reply += "\n身份：普通用户"
+                    reply += "\n身份：主人"
             case "status" | "jobs":
                 reply = status_page(self._status(peer, history=name == "jobs"), name, arg)
             case "quota":

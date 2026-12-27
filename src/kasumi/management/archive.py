@@ -217,7 +217,7 @@ class Archive:
             return 0
         self._expire_media()
         kind = msg.record_only or ("ambient" if msg.ambient else "message")
-        command = parse_incoming(msg)
+        command = parse_incoming(msg, owner=msg.peer.command_owner(self.bot, self.access))
         if command and (
             msg.ambient
             or not command.argument
@@ -232,7 +232,7 @@ class Archive:
         if not self._collects(msg.peer) or not receipt.id:
             return
         kind = "reply" if msg.id else "push"
-        if command := parse_incoming(msg):
+        if command := parse_incoming(msg, owner=msg.peer.command_owner(self.bot, self.access)):
             if command in (("clear", "confirm"), ("history", "clear confirm")):
                 return
             kind = "notice"

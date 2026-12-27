@@ -89,8 +89,8 @@ async def test_ordinary_bot_subscribes_no_extra_intents_and_commands_are_private
         assert "未开启" in await send("/a qq groups")
         assert not app.model.prompts and len(calls) == 1
     async with server(tmp_path) as (send, calls, app, gateway, admin):
-        for peer in (BOB, GROUP):
-            assert "主人" in await send("/a qq group g1", peer)
+        assert "不能使用" in await send("/a qq group g1", BOB)
+        assert "主人" in await send("/a qq group g1", GROUP)
         assert "权限" in await send("/a qq group g2")
         assert "权限" in await send("/a qq member g1 ../bad")
         assert not any(method == "GET" for method, _, _ in calls)
@@ -193,12 +193,14 @@ async def test_first_contact_opt_in_and_ticket_rate_limits(tmp_path):
             and "bob" in str(notifications)
             and "私聊" not in str(notifications[0]["content"]).replace("首次私聊", "")
         )
-        assert "已登记" in await send("/a request 检查琴弦", BOB)
-        assert "重复" in await send("/a request 检查琴弦", BOB)
-        assert "已登记" in await send("/a request 另一条", BOB)
-        assert "已登记" in await send("/a request 第三条", BOB)
-        assert "上限" in await send("/a request 第四条", BOB)
-        assert "主人" in await send("/a qq requests", BOB)
+        assert "不能使用" in await send("/a request 检查琴弦", BOB)
+        assert "不能使用" in await send("/a qq requests", BOB)
+        assert "检查琴弦" not in await send("/a qq requests")
+        assert "已登记" in await send("/a request 检查琴弦")
+        assert "重复" in await send("/a request 检查琴弦")
+        assert "已登记" in await send("/a request 另一条")
+        assert "已登记" in await send("/a request 第三条")
+        assert "上限" in await send("/a request 第四条")
         tickets = await send("/a qq requests")
         assert tickets.count("检查琴弦") == 1 and "第四条" not in tickets
         assert not [v for v in app.model.prompts if "检查琴弦" in v.text]
@@ -219,7 +221,7 @@ async def test_skip_only_first_configured_text_after_recent_friend_add(tmp_path)
         assert await send("自动问候", BOB) == "答 自动问候"
         assert "首次私聊" in admin.records.recent("events", 1)
         gateway._dispatch(event("FRIEND_ADD", now + 1, openid="bob"))
-        assert "OpenID" in await send("/a id", BOB)
+        assert "不能使用" in await send("/a id", BOB)
         assert await send("自动问候", BOB)
         gateway._dispatch(event("FRIEND_ADD", now, openid="alice"))
         assert await send("自动问候", ALICE)

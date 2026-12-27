@@ -50,7 +50,8 @@ async def test_proactive_references_are_scoped_and_distinct_from_passive_replies
         ]
         assert any(path.endswith("bot_state") for _, path, _ in calls)
         assert not any("reply=" in prompt.text for prompt in app.model.prompts)
-        await send("/a clear confirm", BOB)
+        app.config.access.owners.append(BOB.user)
+        assert "已清除" in await send("/a clear confirm", BOB)
         assert "引用" in await send("/a qq send user bob reply=private-origin 无效")
         assert len(deliveries(calls)) == 2
 
@@ -73,7 +74,7 @@ async def test_proactive_images_require_both_grants_and_check_rejection_during_u
         app.config.image_folders = {"band": folder}
         command = "/a qq send-image group g1 band/演出.png"
         assert "主人" in await send(command, GROUP)
-        assert "主人" in await send(command, BOB)
+        assert "不能使用" in await send(command, BOB)
         assert "权限" in await send("/a qq send-image user bob band/演出.png")
         folder.owner = True
         assert "权限" in await send(command)

@@ -38,14 +38,17 @@ async def test_searches_directory_names_and_ids_after_restart_and_respects_scope
         assert "轻音社" in await send("/a qq groups 轻音")
         assert "42" in await send("/a qq groups g1")
         assert "Guitar夏" not in await send("/a qq groups guitar")
-        await send("/a clear confirm", BOB)
+        assert "不能使用" in await send("/a clear confirm", BOB)
+        assert "Guitar夏" in await send("/a qq contacts")
+        app.config.access.owners.append(BOB.user)
+        assert "已清除" in await send("/a clear confirm", BOB)
         assert "Guitar夏" not in await send("/a qq contacts")
         app.config.management.groups.clear()
         assert "轻音社" not in await send("/a qq groups")
         assert not any(m == "GET" for m, *_ in calls)
 
 
-async def test_member_search_crosses_pages_and_guest_is_bound_to_current_group(tmp_path):
+async def test_member_search_crosses_pages_and_owner_is_bound_to_current_group(tmp_path):
     queries = []
 
     async def endpoint(req):
@@ -84,8 +87,9 @@ async def test_member_search_crosses_pages_and_guest_is_bound_to_current_group(t
         assert "鼓手" in await send("/a qq members g1 q=GUESTLAST")
         public = await send("/a members 鼓手", GROUP)
         assert "鼓手" in public and "GUESTLAST" not in public and "private" not in public
-        for peer in (Peer("123", "s", "other"), BOB):
-            assert "未开启" in await send("/a members 鼓手", peer)
+        for peer in (Peer("123", "s", "g1"), BOB):
+            assert "不能使用" in await send("/a members 鼓手", peer)
+        assert "未开启" in await send("/a members 鼓手", Peer("123", "alice", "other"))
         assert "主人" in await send("/a qq members g1", GROUP)
         assert "鼓手" not in await send("/a members g2", GROUP)
         assert queries == ["", "continued"]
@@ -194,12 +198,17 @@ async def test_members_recheck_scope_after_network_io(tmp_path, revoked):
         assert "g1" not in admin.directory.cache
 
 
-async def test_public_member_query_does_not_publish_after_revocation(tmp_path):
+@pytest.mark.parametrize("revoke_owner", [False, True])
+async def test_public_member_query_does_not_publish_after_revocation(tmp_path, revoke_owner):
     opts = options(member_query_groups=["g1"])
 
     async def endpoint(req):
-        opts.member_query_groups.clear()
+        if revoke_owner:
+            app.config.access.owners.clear()
+        else:
+            opts.member_query_groups.clear()
         return httpx.Response(200, json={"members": [{"member_openid": "bob", "username": "队长"}]})
 
     async with server(tmp_path, opts, endpoint) as (send, calls, app, gw, admin):
         assert "队长" not in await send("/a members", GROUP)
+        assert any(method == "GET" for method, *_ in calls)

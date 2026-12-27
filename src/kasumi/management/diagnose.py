@@ -545,9 +545,10 @@ class Inspector:
     async def handle(self, message: Message, channel: Channel):
         # Reconstruct intent from the outer envelope, never from a caller-supplied
         # argument, a merged prompt, archives, or the quoted message.
-        cmd = parse_incoming(message) or diagnosis(message)
+        allowed = self.allowed(message.peer)
+        cmd = parse_incoming(message, owner=allowed) or diagnosis(message)
         if (
-            not self.allowed(message.peer)
+            not allowed
             or not cmd
             or cmd.name != "diagnose"
             or not direct_text(message)

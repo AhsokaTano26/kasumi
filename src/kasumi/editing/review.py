@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kasumi.config import ConfigError, Settings, load
-from kasumi.core.commands import direct_text, parse_incoming
+from kasumi.core.commands import DENIED, DENIED_NOTICE, direct_text, parse_incoming
 from kasumi.core.conversation import Channel, Message, Peer
 from kasumi.notice import Ticket
 from kasumi.release import Failure
@@ -235,9 +235,6 @@ class Review:
             and not -30 <= now - msg.sent_at <= 240
         ):
             return "请直接发送一条新的文字指令。"
-        cmd = parse_incoming(msg)
-        if not cmd or cmd.name != "code":
-            return ""
         current = load(self.config)
         for cfg in (self.settings, current):
             if (
@@ -250,6 +247,11 @@ class Review:
             ):
                 return "当前没有开启改码。"
         owner = authorized(peer, self.settings) and authorized(peer, current)
+        cmd = parse_incoming(msg, owner=owner)
+        if cmd == DENIED:
+            return DENIED_NOTICE
+        if not cmd or cmd.name != "code":
+            return ""
         self.book.clean(now)
         parts = cmd.argument.split(maxsplit=1)
         if not parts or parts[0].lower() == "help":

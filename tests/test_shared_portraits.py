@@ -202,7 +202,9 @@ async def test_qq_union_identity_survives_restart_but_confers_no_permission(tmp_
         assert "link-not-a-name" not in "".join(app.store.db.iterdump())
         member = Peer("123", "member", "g1")
         assert not member.owner(app.config.access)
-        assert "主人" not in await send("/a id", member)
+        assert "不能使用" in await send("/a id", member)
+        assert "不能使用" in await send("/k status", member)
+        assert "5 小时剩余" in await send("/k 额度", member)
         await send("不带关联字段的下一条", member)
         assert "小满" in app.model.prompts[-1].context
         assert "小满" not in admin.archive.portraits.context(Peer("123", "stranger", "g1"))

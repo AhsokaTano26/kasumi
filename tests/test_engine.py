@@ -6,6 +6,7 @@ import pytest
 
 from kasumi.config import QQ, Access, Chat, OpenAI, Settings
 from kasumi.core import engine
+from kasumi.core.commands import DENIED_NOTICE, HELP
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.sessions import Store
 from kasumi.runtime import ModelError
@@ -72,7 +73,9 @@ class ControlledModel:
 async def running(tmp_path, *, access=None, chat=None, openai=None, qq=None):
     cfg = Settings(
         home=tmp_path,
-        qq=qq or QQ(),
+        # Owner fixtures belong to ALICE's app. Other suites inject events
+        # from different test apps and leave the default transport unbound.
+        qq=qq or QQ(app_id=ALICE.bot if access and access.owners else ""),
         chat=chat or Chat(debounce_ms=0, media_debounce_ms=0),
         access=access or Access(),
         openai=openai or OpenAI(),
@@ -93,6 +96,10 @@ async def running(tmp_path, *, access=None, chat=None, openai=None, qq=None):
     finally:
         await app.close()
         store.close()
+
+
+def owner_chat(tmp_path, **kwargs):
+    return running(tmp_path, access=Access(owners=[ALICE.user]), **kwargs)
 
 
 async def test_large_image_batches_release_capacity_on_cancel_without_blocking_text(tmp_path):
@@ -147,7 +154,7 @@ async def test_qq_owner_relationship_and_response_style_are_scoped_to_the_curren
 
 
 async def test_inactive_and_invalid_commands_never_make_paid_requests(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         ids = [
             send(t)
             for t in (
@@ -225,7 +232,7 @@ async def test_owner_context_images_and_urls_are_not_in_group_or_saved_in_db(tmp
 
 
 async def test_stop_cancels_active_and_queued_even_if_provider_ignores_cancel(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         old = send("ignore cancel")
         await model.started.wait()
         send("/a queue later")
@@ -238,7 +245,7 @@ async def test_stop_cancels_active_and_queued_even_if_provider_ignores_cancel(tm
 
 
 async def test_stop_also_discards_unsent_debounce(tmp_path):
-    async with running(tmp_path, chat=Chat(debounce_ms=100)) as (send, app, model, chat, _):
+    async with owner_chat(tmp_path, chat=Chat(debounce_ms=100)) as (send, app, model, chat, _):
         send("pending")
         stop = send("/a cancel")
         await app.drain()
@@ -246,7 +253,7 @@ async def test_stop_also_discards_unsent_debounce(tmp_path):
 
 
 async def test_queue_is_fifo_and_other_peers_do_not_wait_for_slow_generation(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         slow = send("slow")
         await model.started.wait()
         send("/a queue second")
@@ -263,7 +270,7 @@ async def test_queue_is_fifo_and_other_peers_do_not_wait_for_slow_generation(tmp
 
 
 async def test_fork_can_answer_while_main_is_busy_without_changing_main(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         send("base")
         await app.drain()
         sid = store.active(ALICE.key)
@@ -281,7 +288,7 @@ async def test_fork_can_answer_while_main_is_busy_without_changing_main(tmp_path
 
 
 async def test_takeover_silences_but_preserves_old_work_and_new_switch_clear(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         slow = send("slow")
         await model.started.wait()
         old = store.active(ALICE.key)
@@ -305,7 +312,7 @@ async def test_takeover_silences_but_preserves_old_work_and_new_switch_clear(tmp
 
 
 async def test_model_selection_is_scoped_and_only_valid_models_are_sent(tmp_path):
-    async with running(tmp_path, openai=OpenAI(model="default-model", models=["small"])) as ctx:
+    async with owner_chat(tmp_path, openai=OpenAI(model="default-model", models=["small"])) as ctx:
         send, app, model, chat, store = ctx
         send("/a model switch small")
         send("question")
@@ -379,28 +386,85 @@ async def test_pdf_is_opt_in_and_never_persisted_or_fetched_for_a_guest_in_owner
 
 
 async def test_last_shows_prior_answer_without_model_or_cross_chat_disclosure(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         send("secret")
         await app.drain()
         last = send("/a last")
         guest = send("/a last", BOB)
         await app.drain()
-        assert chat.answer(last) == ["答 secret"] and "secret" not in str(chat.answer(guest))
+        assert chat.answer(last) == ["答 secret"] and chat.answer(guest) == [DENIED_NOTICE]
+        app.config.access.owners.append(BOB.user)
+        other = send("/a last", BOB)
+        await app.drain()
+        assert "没有可以重发的回答" in chat.answer(other)[0]
         assert len(model.prompts) == 1
 
 
-async def test_stop_with_attachment_still_counts_as_a_new_generation(tmp_path):
+async def test_denied_stop_with_attachment_cannot_bypass_rate_limit(tmp_path):
     async with running(tmp_path, chat=Chat(max_per_minute=1, debounce_ms=0)) as ctx:
         send, app, model, chat, _ = ctx
         send("first")
         await app.drain()
-        send("/a stop", images=("ok",))
+        mid = send("/a stop", images=("ok",))
         await app.drain()
-        assert len(model.prompts) == 1 and not chat.downloaded
+        assert not chat.answer(mid) and len(model.prompts) == 1 and not chat.downloaded
+
+
+async def test_commands_use_only_configured_app_and_sender_not_role_or_shared_identity(tmp_path):
+    access = Access(owners=[ALICE.user], unlimited_users=[BOB.user])
+    async with running(tmp_path, access=access) as (send, app, model, chat, _):
+        for i, peer in enumerate((BOB, Peer("123", "bob", "g1"), Peer("456", "alice", "g1"))):
+            msg = Message(
+                peer,
+                f"deny{i}",
+                "/a id",
+                sender="alice",
+                role="owner",
+                union_key=b"same",
+                mentioned_users=("alice",),
+            )
+            app.submit(msg)
+            await app.drain()
+            assert chat.answer(msg.id) == [DENIED_NOTICE]
+        for peer in (ALICE, GROUP, Peer("terminal", "local")):
+            mid = send("/k", peer)
+            await app.drain()
+            assert chat.answer(mid)[0].startswith(HELP)
+        app.config.access.owners.clear()
+        mid = send("/a", ALICE)
+        quota = send("/k 额度", ALICE)
+        await app.drain()
+        assert chat.answer(mid) == [DENIED_NOTICE]
+        assert "5 小时剩余" in chat.answer(quota)[0]
+        assert not model.prompts
+
+
+async def test_denied_commands_do_not_interrupt_or_join_a_guests_conversation(tmp_path):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
+        slow = send("slow", BOB)
+        await model.started.wait()
+        sid = store.active(BOB.key)
+        denied = [
+            send(body, BOB)
+            for body in (
+                "/a cancel",
+                "/k queue 插入",
+                "/a new 新话题",
+                "/k 另一道问题",
+                "/a clear confirm",
+            )
+        ]
+        await chat.wait_for(len(denied))
+        assert all(chat.answer(mid) == [DENIED_NOTICE] for mid in denied)
+        assert not model.cancelled.is_set() and store.active(BOB.key) == sid
+        model.release.set()
+        await app.drain()
+        assert chat.answer(slow) == ["答 slow"]
+        assert [p.text for p in model.prompts] == ["slow"]
 
 
 async def test_live_status_tracks_phases_queue_and_private_activity(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         send("slow")
         await model.started.wait()
         send("/a queue later", quote="do not echo this")
@@ -474,7 +538,7 @@ async def test_progress_delivery_errors_do_not_lose_answer_or_repeat_sequence(tm
 
 
 async def test_stop_cancels_progress_and_records_only_metadata(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         app.config.chat.progress_seconds = 0.01
         old = send("slow")
         await model.started.wait()
@@ -487,7 +551,7 @@ async def test_stop_cancels_progress_and_records_only_metadata(tmp_path):
 
 
 async def test_side_branch_sees_live_state_and_syncs_once_without_overwriting_main(tmp_path):
-    async with running(tmp_path, openai=OpenAI(side_model="side-tiny")) as ctx:
+    async with owner_chat(tmp_path, openai=OpenAI(side_model="side-tiny")) as ctx:
         send, app, model, chat, store = ctx
         send("slow")
         await model.started.wait()
@@ -514,7 +578,7 @@ async def test_side_branch_sees_live_state_and_syncs_once_without_overwriting_ma
 
 
 async def test_takeover_handoff_and_deferred_result_use_new_main(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         old = send("slow")
         await model.started.wait()
         send("/a takeover 新内容")
@@ -530,7 +594,7 @@ async def test_takeover_handoff_and_deferred_result_use_new_main(tmp_path):
 
 
 async def test_pending_snapshot_redacts_links_and_replacement_carries_progress(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         send("look https://example.test/private?code=value")
         send("/a fork follow")
         await app.drain()
@@ -544,7 +608,7 @@ async def test_pending_snapshot_redacts_links_and_replacement_carries_progress(t
 
 
 async def test_takeover_can_report_to_original_request_when_enabled(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         app.config.chat.notify_takeover = True
         old = send("slow")
         await model.started.wait()
@@ -556,7 +620,7 @@ async def test_takeover_can_report_to_original_request_when_enabled(tmp_path):
 
 
 async def test_explicit_memory_search_forget_and_cross_session_privacy(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         write = send("/a remember 我喜欢栀子花")
         send("/a remember 我喜欢栀子花")
         search = send("/a memory 栀子")
@@ -581,7 +645,7 @@ async def test_explicit_memory_search_forget_and_cross_session_privacy(tmp_path)
 
 
 async def test_history_compacts_without_an_extra_request_and_respects_clear(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         store.turns = 1
         for text in ("项目名字叫雨天", "今天好热", "叫什么名字"):
             send(text)
@@ -643,7 +707,7 @@ async def test_scoped_markdown_retrieval_hot_reload_and_no_symlink_leak(tmp_path
 
 
 async def test_bubble_preference_survives_session_change_and_is_peer_scoped(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         send("/a bubbles short")
         x = send("/a new 你好呀！晚上好。")
         await app.drain()
@@ -731,7 +795,7 @@ async def test_router_cannot_starve_behind_a_single_busy_slot_or_outlive_that_tu
 @pytest.mark.parametrize("action", ["fork_side", "fork_takeover"])
 async def test_auto_fork_at_capacity_queues_on_original_session(tmp_path, action):
     opts = Chat(debounce_ms=0, queue_size=1)
-    async with running(tmp_path, chat=opts, openai=OpenAI(router_model="router")) as ctx:
+    async with owner_chat(tmp_path, chat=opts, openai=OpenAI(router_model="router")) as ctx:
         send, app, model, channel, store = ctx
         model.action = action
         send("slow")
@@ -777,7 +841,7 @@ async def test_quick_correction_skips_classifier_until_progress_or_media(tmp_pat
 
 async def test_only_adjacent_ordinary_queue_entries_merge_and_keep_attachment_and_quoting(tmp_path):
     opts = Chat(debounce_ms=0, media_debounce_ms=0, queue_merge_ms=5000)
-    async with running(tmp_path, chat=opts) as (send, app, model, channel, store):
+    async with owner_chat(tmp_path, chat=opts) as (send, app, model, channel, store):
         send("slow")
         await model.started.wait()
         send("待处理")
@@ -801,7 +865,7 @@ async def test_only_adjacent_ordinary_queue_entries_merge_and_keep_attachment_an
 
 
 async def test_stop_current_retains_queue_and_other_jobs_even_if_backend_ignores_cancel(tmp_path):
-    async with running(tmp_path) as (send, app, model, channel, store):
+    async with owner_chat(tmp_path) as (send, app, model, channel, store):
         first = send("ignore cancel")
         await model.started.wait()
         branch = send("/a fork slow")
@@ -816,7 +880,7 @@ async def test_stop_current_retains_queue_and_other_jobs_even_if_backend_ignores
 
 
 async def test_stop_current_does_not_interrupt_delivery_or_retry(tmp_path):
-    async with running(tmp_path) as (send, app, model, channel, store):
+    async with owner_chat(tmp_path) as (send, app, model, channel, store):
         entered, deliver = asyncio.Event(), asyncio.Event()
         original = channel.send
 
@@ -864,7 +928,7 @@ async def test_router_timeout_queues_question_and_quick_rewrite_never_exceeds_li
 async def test_recent_public_phases_visible_in_status_branch_and_handoff_but_reset_after_turn(
     tmp_path,
 ):
-    async with running(tmp_path) as (send, app, model, chat, store):
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         send("slow")
         await model.started.wait()
         for label in [

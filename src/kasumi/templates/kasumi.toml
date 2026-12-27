@@ -61,8 +61,8 @@ router_timeout_seconds = 5
 # transcription_model = "gpt-transcribe" # 仅在明确开启音频功能时使用
 
 [access]
-# QQ 官方 OpenID 为字符串，可用 /a id 查询。空白名单允许所有人。
-# 管理命令限主人私聊。主人也能在群内直接 @ 重启，或在启用改码后逐条授权。请填写用户 OpenID。
+# 填写已核实的用户 OpenID。首次设置见 docs/configuration.md「香澄和主人」。
+# 除查本人额度外，QQ 的 /a 和 /k 命令仅限 owners。留空时无人拥有命令管理权。
 owners = []
 unlimited_users = [] # 免额度成员的用户 OpenID，普通权限和每分钟频率限制仍生效
 # owner_name = "" # 仅有一位主人时可设固定称呼，群内不公开身份
@@ -133,7 +133,7 @@ enabled = false
 groups = [] # 可查询、管理的群 OpenID，空名单不管理任何群
 profile_groups = [] # 在指定纳管群按需补查群名和缺少的成员昵称，需 QQ 接口权限
 profile_private = false # 在私聊事件未给昵称时补查好友昵称
-member_query_groups = [] # 允许本群访客使用 /a members 的纳管群，不提供其他群或私聊查询
+member_query_groups = [] # 允许主人使用 /a members 的纳管群，不提供其他群或私聊查询
 member_tool_groups = [] # 上述群中可将成员昵称和角色作为查询结果传给模型的群
 owner_alerts = [] # 必须是 owners 的子集，需主动消息权限
 send_users = [] # 主人可通过 /a qq send 或 send-image 主动发送的目标用户
@@ -142,11 +142,11 @@ first_contact = false
 auto_greetings = [] # 可填添加好友后 120 秒内首条自动问候的完整文本
 system_greetings = false # 同一窗口内识别固定系统问候，来自群的介绍还要匹配加好友场景
 preview_chars = 0 # 首次私聊通知携带的正文长度，默认不带
-requests = false # 是否允许访客用 /a request 登记请求
+requests = false # 是否允许主人用 /a request 登记请求
 keep_days = 30
-archive_private = false # 各自私聊搜索
+archive_private = false # 启用私聊归档，搜索命令限主人
 archive_groups = [] # 纳管群中额外启用本地归档的群
-member_history_groups = [] # 上述群中允许所有成员在群内检索的群
+member_history_groups = [] # 上述群中允许主人在群内用命令检索的群
 history_tool_groups = [] # 允许模型查询本群历史，必须同时启用群内检索
 history_tool_private = false # 允许模型查询本人的私聊归档，需先开启 archive_private
 archive_limit = 5000 # 每个归档最多保留的消息条数
@@ -161,7 +161,7 @@ sync_seconds = 300 # 设为 0 关闭定时补查，审批前仍会核实状态
 # delay_seconds = 60
 # reason = ""
 
-# 可按目录授权图片。使用 /a image club/海报.png，配置前请确认整个目录可分享。
+# 可按目录授权图片。主人使用 /a image club/海报.png，配置前请确认整个目录可分享。
 # [image_folders.club]
 # path = "/srv/kasumi/photos"
 # owner = true

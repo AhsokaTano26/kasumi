@@ -7,7 +7,7 @@ import time
 
 import pytest
 from test_cli import cli
-from test_engine import running
+from test_engine import owner_chat, running
 
 from kasumi.config import QQ, ConfigError, Settings
 from kasumi.service import Health, serve
@@ -145,8 +145,7 @@ def test_write_failure_keeps_old_heartbeat_and_cleans_temporary_file(tmp_path, m
 
 
 async def test_shutdown_finishes_current_and_queued_turns_before_closing(tmp_path):
-    async with running(tmp_path) as (send, app, model, chat, store):
-        app.config.qq.app_id = "123"
+    async with owner_chat(tmp_path) as (send, app, model, chat, store):
         gw = FakeGateway()
         task = asyncio.create_task(serve(app, gw))
         await gw.started.wait()

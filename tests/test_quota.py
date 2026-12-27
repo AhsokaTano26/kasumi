@@ -22,6 +22,7 @@ from test_web_search import result as web_result
 from kasumi.channels.elements import decode
 from kasumi.config import QQ, Access, Chat, ConfigError, OpenAI, Quota, Settings, load
 from kasumi.core import quota
+from kasumi.core.commands import DENIED_NOTICE
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.drawing import Drawing
 from kasumi.core.engine import Engine
@@ -263,16 +264,19 @@ async def test_engine_cross_group_qq_commands_privacy_owner_and_no_history_on_de
         assert "5 小时" in await ask(OTHER, "试试", images=("ok",), sender=OWNER.user, role="owner")
         assert not channel.downloaded
         assert "剩余 0%" in await ask(ALICE, "/a 额度")
-        assert "7 天剩余 80%" in await ask(ALICE, "/a quota bob")
-        assert "已清除" in await ask(GROUP, "/a clear confirm")
+        assert "7 天剩余 80%" in await ask(ALICE, "/a quota")
+        assert "5 小时" in await ask(ALICE, "普通问题")
         for body in (
-            "普通问题",
+            "/a quota bob",
+            "/a clear confirm",
             "/a new 另一个问题",
             "/a queue 问题",
             "/a fork 问题",
             "/a stop 问题",
         ):
-            assert "额度" in await ask(ALICE, body)
+            assert await ask(ALICE, body) == DENIED_NOTICE
+        assert await ask(GROUP, "/a clear confirm") == DENIED_NOTICE
+        assert app.store.history(GROUP.key, app.store.active(GROUP.key))
         assert len(requests) == 1 and not app.failed_turns
         assert not app.store.history(ALICE.key, app.store.active(ALICE.key))
         assert await ask(BOB, "另一个人") == "收到"
@@ -335,6 +339,10 @@ async def test_budget_in_flight_is_visible_across_groups_and_cancel_releases_it(
         await channel.wait_for(2)
         assert channel.answer("independent") == ["收到"]
         app.submit(Message(GROUP, "stop", "/a stop"))
+        await channel.wait_for(3)
+        assert channel.answer("stop") == [DENIED_NOTICE]
+        assert app.jobs
+        app._stop(GROUP)
         await app.drain()
         app.submit(Message(ALICE, "retry", "重新提问"))
         await app.drain()

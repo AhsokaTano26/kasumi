@@ -133,9 +133,9 @@ async def test_unlimited_bypasses_empty_pool_without_owner_or_spam_privileges(cf
 
         app.quotas.set_plan("2027-01-11", "0")
         assert "共享" in await ask(Peer("123", "visitor", "g1"), "普通请求")
-        assert "不能设置" in await ask(direct, "/a quota set 2027-01-11 999")
-        assert "普通用户" in await ask(direct, "/a id")
-        assert "免额度" in await ask(direct, "/a id")
+        assert "不能使用" in await ask(direct, "/a quota set 2027-01-11 999")
+        assert "不能使用" in await ask(direct, "/a id")
+        assert "不占用" in await ask(direct, "/a quota")
         for peer in (group, OTHER, direct):
             assert "收到" == await ask(peer, "正常提问")
         assert not app.store.db.execute("SELECT 1 FROM quota_usage").fetchone()
