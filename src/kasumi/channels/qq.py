@@ -465,12 +465,16 @@ class QQClient(AbstractAsyncContextManager):
                     content=markdown.fallback(part) if message.markdown else plain_text(part),
                 )
             try:
-                result = await self._post_message(peer, data, log_id=message.log_id)
+                result = await self._post_message(
+                    peer, data, log_id=message.log_id, guard=message.delivery_guard
+                )
             except MarkdownRejected:
                 body = data.pop("markdown")["content"]
                 log.info("改发纯文本 %s seq=%d QQ 拒绝 Markdown", message.log_id, seq)
                 data.update(msg_type=0, content=markdown.fallback(body))
-                result = await self._post_message(peer, data, log_id=message.log_id)
+                result = await self._post_message(
+                    peer, data, log_id=message.log_id, guard=message.delivery_guard
+                )
             body = data.get("markdown", data).get(
                 "content", "[表情]" if isinstance(part, Path) else "[图片]"
             )

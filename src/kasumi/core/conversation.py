@@ -162,6 +162,10 @@ class Message:
     # Set on an admitted foreground request, never deserialized from the wire.
     profile_target: str = field(default="", compare=False, repr=False)
     file_issue: str = ""
+    # An ambient mention may be stripped from the rendered QQ text.
+    mentions_present: bool = field(default=False, compare=False, repr=False)
+    # Local-only final liveness check for a short-lived automatic response.
+    delivery_guard: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
     @property
     def has_media(self) -> bool:

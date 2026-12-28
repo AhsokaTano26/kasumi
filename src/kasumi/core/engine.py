@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kasumi.config import Settings
 from kasumi.core.attachments import DOCUMENTS, MOTION, DocumentError
 from kasumi.core.bubbles import clean_reply, has_code
+from kasumi.core.chime import Chimes
 from kasumi.core.commands import (
     DENIED,
     DENIED_NOTICE,
@@ -82,6 +83,7 @@ class Engine:
         self.admin = admin
         self.quotas = Quotas(config, store.db)
         self.groups = GroupContext(config.chat)
+        self.chimes = Chimes(self)
         self.group_files = GroupFiles(config, channel)
         if admin:
             admin.archive.on_clear = self._clear_context
@@ -141,6 +143,7 @@ class Engine:
                 self.observer = asyncio.create_task(worker.run(), name="kasumi-memory")
 
     async def _stop_observer(self):
+        self.chimes.stop()
         if self.observer:
             self.observer.cancel()
             await asyncio.gather(self.observer, return_exceptions=True)
@@ -181,6 +184,7 @@ class Engine:
         return True
 
     def _clear_context(self, peer: Peer, whole: bool = False) -> None:
+        self.chimes.interrupt(peer)
         self.groups.clear(peer, whole)
         self.group_files.clear(peer, whole)
 
@@ -191,6 +195,7 @@ class Engine:
             log.info("已过滤 %s %s", message.log_id, reason)
 
         if reason := peer.denial(self.config.access):
+            self.chimes.interrupt(peer)
             return filtered(reason)
         command = parse_incoming(
             message, owner=peer.command_owner(self.config.qq.app_id, self.config.access)
@@ -207,6 +212,7 @@ class Engine:
         if archived is None:
             return filtered("重复消息")
         if message.record_only:
+            self.chimes.interrupt(peer)
             reason = (
                 "普通发言，本群未列入 full_groups"
                 if message.record_only == "ambient"
@@ -220,6 +226,7 @@ class Engine:
         if not command or command.name not in {"code", "restart", "diagnose", "denied"}:
             message = self.groups.expand(message)
         if message.ambient and command:
+            self.chimes.interrupt(peer)
             # A standalone balance query is the only command that can omit @.
             # Continue through the usual replay, rate and archive checks below.
             if (
@@ -257,13 +264,16 @@ class Engine:
                     self.groups.add(message)
                 if self.admin:
                     self.admin.observe(message, False)
-                if context:
+                if context and self.chimes.offer(message):
+                    log.debug("低频接话 %s 等待本群对话停顿", message.log_id)
+                elif context:
                     log.info("不回复 %s 普通发言已加入本群上下文", message.log_id)
                 else:
                     log.info("仅归档 %s 未配置本群 group_context", message.log_id)
                 return
         if not self.store.accept(peer.key, message.id, message.index):
             return filtered("重复消息")
+        self.chimes.interrupt(peer, addressed=True)
         if self.admin and self.admin.skip_greeting(message, command is not None):
             return filtered("好友自动问候")
         stop_only = command in (("stop", ""), ("stop", "current")) and not message.has_media
@@ -719,6 +729,7 @@ class Engine:
         self._record_reply(message, text, receipts[0] if receipts else Receipt())
 
     def _record_reply(self, message: Message, body: str, receipt: Receipt) -> None:
+        self.chimes.interrupt(message.peer, addressed=True)
         if self.admin and not self.config.history.record_all:
             self.admin.archive.record(message, reply=body, receipt=receipt)
         self.groups.add(message, reply=body, index=receipt.index)

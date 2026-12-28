@@ -12,6 +12,27 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
+def test_proactive_chat_requires_each_group_to_opt_in(tmp_path):
+    from kasumi.cli import qq_features
+
+    assert config.load(env={}).chat.proactive_groups == []
+    (tmp_path / "kasumi.toml").write_text(
+        '[qq]\nfull_groups=["one", "two"]\n[chat]\ngroup_context={one=8, two=8}\n'
+        'proactive_groups=["one"]\n'
+    )
+    cfg = config.load(env={})
+    assert cfg.chat.proactive_groups == ["one"]
+    assert "低频接话 1 个群" in qq_features(cfg)
+    opts = {"KASUMI_PROACTIVE_GROUPS": "two, third"}
+    cfg = config.load(env=opts)
+    assert cfg.chat.proactive_groups == ["two", "third"]
+    assert "低频接话 1 个群" in qq_features(cfg)
+    cfg.access.allowed_groups = ["one"]
+    assert "低频接话 0 个群" in qq_features(cfg)
+    with pytest.raises(config.ConfigError, match="chat.proactive_groups"):
+        config.load(env={"KASUMI_PROACTIVE_GROUPS": "../bad"})
+
+
 def test_dns_defaults_to_system_and_accepts_dotenv_before_upgrade(tmp_path):
     assert config.load(env={}).service.dns_server is None
     (tmp_path / "kasumi.toml").write_text('[service]\ndns_server="2001:db8::1"')

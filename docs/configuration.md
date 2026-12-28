@@ -83,6 +83,30 @@ groups = false
 
 `allowed_users` 只限制私聊。`allowed_groups` 只限制群，群内按成员分开对话。空白名单表示不限，`ignored_users` 优先。主人在群内使用公开人格。
 
+## 低频接话
+
+默认关闭。开启后，群里即使没人 @ 香澄，她也可能在大家聊得正起劲时接一句。请先告知群成员，少量近期文字会交给 OpenAI 判断，保持安静也会产生模型费用。
+
+在 QQ 开放平台为该群启用[全量接收](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)。把群 OpenID 加入现有配置的以下三项，保留其他群原有的设置。
+
+```toml
+[qq]
+full_groups = ["GROUP_OPENID"]
+
+[chat]
+group_context = { "GROUP_OPENID" = 12 }
+proactive_groups = ["GROUP_OPENID"]
+```
+
+该群需通过聊天准入，群上下文至少容纳 3 条消息。只支持 OpenAI 官方 Responses 接口。首次从旧版升级时，可以在启动目录的 `.env` 设置 `KASUMI_PROACTIVE_GROUPS=GROUP_OPENID`，让旧版仍可读取原有 TOML 并回滚。非空值覆盖 `proactive_groups`，多个群用英文逗号分隔。要关闭，请移除环境变量和对应的 TOML 名单项，再重启。
+
+- **何时判断**　同群最近 3 分钟内至少两人有 3 条不同的普通发言，内容足够且停顿 6 秒后才考虑。刚有人直接提问或机器人刚回复时，至少安静 5 分钟。重启不会补发，冷群不会被定时唤醒。
+- **看哪些内容**　最多取 8 条、合计 900 字，仍受该群上下文的更小上限约束。发言人用临时代号区分，不附带账号和名片。跳过提及、引用、转发、附件、命令和识别到的敏感内容。不会调取个人会话、画像或工具。
+- **如何回复**　GPT-6 Luna 一次决定是否加入并拟好一句话。可以全天不说话。每次至多发一条、最多 48 字，不点名、不显示引用。期间有人接话、权限变化、原消息过期或判断失败就放弃。只用当前群消息的 [QQ 回复接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)，无需开启管理端主动推送。
+- **如何计费**　同一 AppID 下所有试点群按北京时间每天合计最多判断 6 次，两次至少间隔 2 小时。沉默、失败和中途放弃都占用当次判断，重启后接着计数。费用单独记录，不扣成员额度或后台记忆整理预算。
+
+运行 `uv run --locked kasumi --check` 查看生效群数。日志里搜索 `低频接话` 可看到判断次数、结果和估算美元金额，`sent` 表示 QQ 已返回消息编号，`quiet` 表示没有可发送的答复，`stale` 表示时机已过。用量缺失时显示「待核对」。
+
 ## 个人额度
 
 **免额度成员**　在已有的 `[access]` 段设置 `unlimited_users = ["USER_OPENID_A", "USER_OPENID_B"]`，填写[在本机核实的用户 OpenID](#香澄和主人)。默认名单为空。`--check` 可查看去重后的配置人数。重启后成员可以私聊发送 `/a quota` 核对自己的状态。群里不公开名单和身份。

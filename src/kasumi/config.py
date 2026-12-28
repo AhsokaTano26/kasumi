@@ -237,6 +237,7 @@ class Chat(Options):
     short_bubble_users: list[OpenID] = []
     bubble_delay_ms: int = Field(250, ge=0, le=5000)
     group_context: dict[OpenID, Annotated[int, Field(ge=1, le=100)]] = {}
+    proactive_groups: list[OpenID] = []
     group_context_chars: int = Field(2000, ge=128, le=8000)
     group_context_seconds: int = Field(1800, ge=60, le=86400)
     reply_to_bot: bool = True
@@ -614,6 +615,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raw["state_dir"] = Path(state).expanduser().absolute()
     for section, fields in {
         "access": {"owner_name": "KASUMI_OWNER_NAME"},
+        "chat": {},
         "history": {},
         "service": {"log_level": "KASUMI_LOG_LEVEL", "dns_server": "KASUMI_DNS_SERVER"},
         "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},
@@ -662,6 +664,8 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raw["access"]["unlimited_users"] = [user.strip() for user in users.split(",")]
     if groups := values.get("KASUMI_GROUP_FILE_GROUPS"):
         raw["qq"]["group_file_groups"] = [group.strip() for group in groups.split(",")]
+    if groups := values.get("KASUMI_PROACTIVE_GROUPS"):
+        raw["chat"]["proactive_groups"] = [group.strip() for group in groups.split(",")]
     try:
         return Settings.model_validate(raw)
     except ValidationError as exc:

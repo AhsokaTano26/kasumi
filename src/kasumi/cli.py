@@ -31,6 +31,7 @@ def display_path(path: Path) -> str:
 
 
 def qq_features(settings: Settings) -> str:
+    from kasumi.core.chime import DAILY_CHECKS, MODEL, active_groups
     from kasumi.management.chronicle import targets
     from kasumi.management.observer import features
 
@@ -40,6 +41,9 @@ def qq_features(settings: Settings) -> str:
     history = settings.history
     groups = settings.chat.group_context.keys()
     ambient = groups & set(settings.qq.full_groups)
+    chime = f"低频接话 {len(active_groups(settings))} 个群"
+    if settings.chat.proactive_groups:
+        chime += f"（{MODEL}，每天合计最多判断 {DAILY_CHECKS} 次）"
     search_groups = set(history.model_search_groups)
     search_private = history.model_search_private
     if settings.management.enabled:
@@ -68,6 +72,7 @@ def qq_features(settings: Settings) -> str:
         f" · 本地近义检索 {flag(history.semantic_search and bool(targets(settings)))}"
         f" · {features(settings)}"
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
+        f" · {chime}"
         f" · 群文件阅读 直接 @ 授权 {len(set(settings.qq.group_file_groups))} 个群"
         f"（本地提取，单份 {settings.qq.max_group_file_bytes:,} 字节，每轮 {settings.qq.group_file_chars:,} 字）"
         f" · 主人授权改码 {flag(settings.service.self_edit and bool(settings.access.owners))}"

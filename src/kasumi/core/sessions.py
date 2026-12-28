@@ -83,6 +83,11 @@ class Store:
                 PRIMARY KEY(peer,msg_id)
             );
             CREATE INDEX IF NOT EXISTS by_time ON received(ts);
+            CREATE TABLE IF NOT EXISTS chime_checks(
+                id INTEGER PRIMARY KEY, app BLOB NOT NULL, room BLOB NOT NULL, stamp INTEGER NOT NULL,
+                outcome TEXT NOT NULL DEFAULT 'reserved', amount INTEGER, signature BLOB
+            );
+            CREATE INDEX IF NOT EXISTS by_chime_time ON chime_checks(app,stamp);
             CREATE TABLE IF NOT EXISTS turn_log (
                 id INTEGER PRIMARY KEY, peer TEXT NOT NULL, sid TEXT NOT NULL,
                 role TEXT NOT NULL, result TEXT NOT NULL, elapsed INTEGER NOT NULL

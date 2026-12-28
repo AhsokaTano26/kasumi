@@ -418,6 +418,7 @@ def decode(
         quote,
         pdf,
         sender=_label(author),
+        mentions_present=bool(data.get("mentions")),
         mentioned_users=addressed_users(content, _items(data.get("mentions")))
         if group and addressed and body_kind != "other"
         else (),

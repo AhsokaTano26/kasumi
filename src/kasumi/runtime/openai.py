@@ -226,13 +226,21 @@ class Runtime(AbstractAsyncContextManager):
             await self.client.close()
 
     async def observe(self, options: dict) -> tuple[str, dict[str, int]]:
+        return await self._structured(options, "整理记忆")
+
+    async def chime(self, options: dict, log_id: str) -> tuple[str, dict[str, int]]:
+        return await self._structured(options, "群聊接话", log_id)
+
+    async def _structured(
+        self, options: dict, kind: str, log_id: str = "-"
+    ) -> tuple[str, dict[str, int]]:
         """One non-streaming structured read. The caller owns its independent budget."""
         if (
             self.config.protocol != "responses"
             or self.config.base_url != "https://api.openai.com/v1"
         ):
-            raise ValueError("记忆整理只支持 OpenAI Responses")
-        with ModelLog("整理记忆", options["model"]) as stats:
+            raise ValueError(f"{kind}只支持 OpenAI Responses")
+        with ModelLog(kind, options["model"], log_id) as stats:
             async with stats.budget(min(45, self.config.timeout_seconds)):
                 with stats.measure(options):
                     response = await self.client.responses.create(**options)
@@ -251,7 +259,7 @@ class Runtime(AbstractAsyncContextManager):
                         == "max_output_tokens"
                         else "输出不完整或拒答"
                     )
-                    log.warning("记忆整理本批无可用结果，%s", reason)
+                    log.warning("%s本批无可用结果，%s", kind, reason)
                     return "", stats.rounds[-1]
                 return _output(response, options["max_output_tokens"]), stats.rounds[-1]
 
