@@ -240,6 +240,7 @@ async def test_multiple_calls_exceeding_budget_are_never_executed(repo, protocol
     config = configured(repo)
     config.tools.max_calls = 1
     box = Toolbox.build(config, GROUP, "问题")
+    sent = []
 
     async def no_calls(*args):
         pytest.fail("over-budget tools should not start")
@@ -247,6 +248,7 @@ async def test_multiple_calls_exceeding_budget_are_never_executed(repo, protocol
     box.invoke = no_calls
 
     async def endpoint(req):
+        sent.append(json.loads(req.content))
         return httpx.Response(200, json=outgoing(protocol, number=2))
 
     async with Runtime(
@@ -254,6 +256,15 @@ async def test_multiple_calls_exceeding_budget_are_never_executed(repo, protocol
     ) as runtime:
         with pytest.raises(ModelError, match="上限"):
             await runtime.generate(request(tools=box))
+    assert len(sent) == 2 and sent[-1]["tool_choice"] == "none"
+    if protocol == "responses":
+        outputs = sent[-1]["input"][-2:]
+        assert [item["call_id"] for item in outputs] == ["call_0", "call_1"]
+        assert all("未执行" in item["output"] for item in outputs)
+    else:
+        outputs = sent[-1]["messages"][-2:]
+        assert [item["tool_call_id"] for item in outputs] == ["call_0", "call_1"]
+        assert all("未执行" in item["content"] for item in outputs)
 
 
 async def test_incorrect_argument_types_and_untrusted_state_never_widen_scope(repo):

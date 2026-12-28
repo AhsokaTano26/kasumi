@@ -434,7 +434,8 @@ async def test_billable_incomplete_response_vs_http_failure_and_rejected_oversiz
 
 
 @pytest.mark.parametrize("enough", [False, True])
-async def test_each_tool_continuation_reserves_again_and_bills_once(tmp_path, enough):
+@pytest.mark.parametrize("max_calls", [1, 2])
+async def test_each_tool_continuation_reserves_again_and_bills_once(tmp_path, enough, max_calls):
     cfg = settings(tmp_path)
     calls = []
 
@@ -454,7 +455,7 @@ async def test_each_tool_continuation_reserves_again_and_bills_once(tmp_path, en
         return "local result"
 
     tools = SimpleNamespace(
-        config=SimpleNamespace(max_rounds=2, max_calls=2),
+        config=SimpleNamespace(max_rounds=2, max_calls=max_calls),
         definitions=lambda: [],
         functions={},
         invoke=invoke,
@@ -464,6 +465,9 @@ async def test_each_tool_continuation_reserves_again_and_bills_once(tmp_path, en
             prompt = replace(request(tools=tools), model=MODEL)
             if enough:
                 assert await app.model.generate(prompt) == "收到"
+                assert (json.loads(calls[-1].content).get("tool_choice") == "none") == (
+                    max_calls == 1
+                )
                 expected = cost(MODEL, token_counts(usage())) + 300 * 8000 + 100 * 40000
             else:
                 with pytest.raises(QuotaExceeded, match="5 小时"):

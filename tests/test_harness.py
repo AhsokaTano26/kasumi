@@ -176,7 +176,10 @@ async def test_harness_drops_reply_when_authorization_changes_midflight(tmp_path
 
 
 @pytest.mark.parametrize("chat", [True, False])
-async def test_step_loop_has_one_budget_and_rejects_replays_before_running_any_tool(chat):
+@pytest.mark.parametrize("max_calls", [2, 3])
+async def test_step_loop_has_one_budget_and_rejects_replays_before_running_any_tool(
+    chat, max_calls
+):
     seen = []
     results = []
 
@@ -184,7 +187,7 @@ async def test_step_loop_has_one_budget_and_rejects_replays_before_running_any_t
         seen.append(query)
         return "local result"
 
-    tools = Toolbox(Tools(max_rounds=2, max_calls=3))
+    tools = Toolbox(Tools(max_rounds=2, max_calls=max_calls))
     tools.functions["read"] = lookup("read", "查询本地历史", read)
     loop = Calls(Request("model", "instructions", [], "?", tools=tools))
 

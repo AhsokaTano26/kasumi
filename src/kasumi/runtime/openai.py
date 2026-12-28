@@ -512,9 +512,7 @@ class Runtime(AbstractAsyncContextManager):
                     outputs
                     and plan.comparison
                     and features.tool_breakpoints
-                    and loop.toolset
-                    and loop.rounds < loop.toolset.config.max_rounds
-                    and loop.count < loop.toolset.config.max_calls
+                    and not loop.final_only
                     and cache.can_mark_batch(request, outputs)
                 ):
                     original = plan.inputs + outputs
@@ -540,9 +538,9 @@ class Runtime(AbstractAsyncContextManager):
                             client.responses,
                             input=plan.inputs,
                             prompt_cache_key=routing_key or openai.omit,
-                            instructions=plan.instructions or openai.omit,
+                            instructions=plan.instructions + loop.guidance or openai.omit,
                             tools=plan.tools or openai.omit,
-                            tool_choice=plan.choice or openai.omit,
+                            tool_choice="none" if loop.final_only else plan.choice or openai.omit,
                             include=["reasoning.encrypted_content"]
                             if request.tools or plan.choice
                             else openai.omit,
@@ -672,12 +670,19 @@ class Runtime(AbstractAsyncContextManager):
                 reasoning_effort=effort or openai.omit,
                 store=False,
                 tools=tools or openai.omit,
+                tool_choice="none" if loop.final_only else openai.omit,
             )
             while True:
+                current = messages
+                if hint := loop.guidance:
+                    current = [
+                        dict(messages[0], content=messages[0]["content"] + hint),
+                        *messages[1:],
+                    ]
                 try:
                     result = await exchange.run(
                         client.chat.completions,
-                        messages=messages,
+                        messages=current,
                         prompt_cache_key=routing_key or openai.omit,
                         **options,
                     )

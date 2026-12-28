@@ -140,7 +140,11 @@ def estimate(kind: str, model: str, options: dict) -> Estimate:
             fixed = 32 + _tokens(options.get("tools")) + _tokens(options["input"][0])
             base += fixed * price.input * 5 // 4
     tools = options.get("tools")
-    if isinstance(tools, list) and any(t.get("type") == "web_search" for t in tools):
+    if (
+        options.get("tool_choice") != "none"
+        and isinstance(tools, list)
+        and any(t.get("type") == "web_search" for t in tools)
+    ):
         base += SEARCH
     limit = options.get("max_output_tokens") or options.get("max_completion_tokens") or 256
     return Estimate(base, price.output, limit)

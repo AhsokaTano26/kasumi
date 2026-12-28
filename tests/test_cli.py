@@ -174,6 +174,7 @@ def test_large_images_have_process_local_limits_and_no_offline_relaunch(tmp_path
 def test_offline_check_shows_effective_token_budget_and_reasoning_only_for_selected_model(tmp_path):
     (tmp_path / "kasumi.toml").write_text(
         '[openai]\nmax_output_tokens=4096\nreasoning_effort_by_model={"gpt-6.3-astra"="low"}\n'
+        "[tools]\nmax_rounds=12\nmax_calls=24\n"
     )
     for model, effort in [("gpt-6.3-astra", "low"), ("custom", "默认")]:
         result = cli(
@@ -184,6 +185,7 @@ def test_offline_check_shows_effective_token_budget_and_reasoning_only_for_selec
         )
         assert result.returncode == 0 and "4096" in result.stdout
         assert f"推理强度 {effort}" in result.stdout
+        assert "本地工具最多 12 轮、24 次" in result.stdout
         assert "secret-for-test" not in result.stdout + result.stderr
 
 

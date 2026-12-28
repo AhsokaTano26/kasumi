@@ -127,7 +127,8 @@ async def test_idle_stream_closes_on_timeout():
 
 
 @pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
-async def test_streaming_tool_calls_reuse_the_same_budget_and_finalise_once(protocol):
+@pytest.mark.parametrize("max_calls", [1, 6])
+async def test_streaming_tool_calls_reuse_the_same_budget_and_finalise_once(protocol, max_calls):
     from kasumi.config import Tools
     from kasumi.tools import Function, Toolbox
 
@@ -137,7 +138,7 @@ async def test_streaming_tool_calls_reuse_the_same_budget_and_finalise_once(prot
         invoked.append(args)
         return "found"
 
-    box = Toolbox(Tools())
+    box = Toolbox(Tools(max_calls=max_calls))
     box.functions["lookup"] = Function(
         "test",
         {"type": "object", "properties": {}, "additionalProperties": False},
@@ -185,6 +186,7 @@ async def test_streaming_tool_calls_reuse_the_same_budget_and_finalise_once(prot
         prompt = replace(request(tools=box, concise=True), model=cfg.model)
         assert await model.generate(prompt) == "hello world"
     assert len(requests) == 2 and invoked == [{}] and "found" in str(requests[-1])
+    assert (requests[-1].get("tool_choice") == "none") == (max_calls == 1)
     for body in requests:
         assert (body["text"] if protocol == "responses" else body)["verbosity"] == "low"
 

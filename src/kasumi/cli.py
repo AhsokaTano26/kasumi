@@ -114,6 +114,7 @@ def model_limits(settings: Settings) -> str:
         f" · 建连上限 {opts.connect_timeout_seconds:g}s · 建连重试 {opts.setup_retries} 次"
         f" · 临时重试 {opts.retry_transient} 次 · 进度提醒间隔 {settings.chat.progress_seconds}s"
         f" · 默认模型缓存优化 {cache} · 聊天短答 {concise}"
+        f" · 本地工具最多 {settings.tools.max_rounds} 轮、{settings.tools.max_calls} 次"
         f" · 个人额度 {budget}"
     )
 
