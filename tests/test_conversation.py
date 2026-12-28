@@ -137,6 +137,19 @@ def test_smart_bubbles_short_mode_urls_brackets_and_markup():
     assert chat.bubbles("```python\nprint(1)\n```", {}, short) == ["print(1)"]
 
 
+@pytest.mark.parametrize("markdown", [True, False])
+def test_playful_final_parenthesis_stays_with_its_sentence(markdown):
+    short = Chat(bubble_style="short")
+    for text in ("我就再听一遍（", "我就再听一遍！（", "我就再听一遍！ （"):
+        assert chat.bubbles(text, {}, short, markdown=markdown) == [text]
+    assert chat.bubbles("再听一遍！（真的）", {}, short, markdown=markdown) == [
+        "再听一遍！",
+        "（真的）",
+    ]
+    quoted = "原文「答应了（）」和 f()"
+    assert chat.bubbles(quoted, {}, short, markdown=markdown) == [quoted]
+
+
 def test_markdown_maintains_structure_and_removes_only_internal_control_markers():
     body = "## 今天\n\n" + "- 试试 **这个节奏！**\n" * 8 + "- [曲谱](https://example.com/score)"
     raw = "<analysis>私密</analysis>" + body + "[[split]]**加油！**[[noreply]]"

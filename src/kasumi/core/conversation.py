@@ -272,6 +272,8 @@ def reply_guide(*, group: bool, style: str, markdown: bool, concise: bool = True
     return (
         f"日常闲聊{rhythm}，通常在 {target} 字以内。招呼简短接一句，能说完就收住。"
         "不要复述问题、用客服套话或每次都以反问结尾。"
+        "中文闲聊想在句末用空括号打趣时，优先只写左括号「（」，比如「我就再听一遍（」。"
+        "少用「（）」，不必刻意加。正常注释、代码和引文里的括号照原样保留。"
         f"{detail}{layout}确需分开发送时用 [[split]]，最多三条。"
         "确实无需回应时只输出 [[noreply]]。"
     )

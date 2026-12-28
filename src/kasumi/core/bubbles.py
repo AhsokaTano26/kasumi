@@ -109,6 +109,9 @@ def _cut(text: str, start: int, size: int, style: str, spans: re.Pattern[str]) -
                 while i < end and text[i] in _END + _CLOSE:
                     i += 1
                 if style != "plain" and i - start >= target:
+                    # A trailing playful “（” belongs to the preceding sentence.
+                    if end == len(text) and text[i:].strip() == "（":
+                        return end
                     return i
             if strong or ch.isspace() or ch in "，、；,;":
                 previous = i

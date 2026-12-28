@@ -93,6 +93,8 @@ async def test_same_harness_handles_foreground_and_worker_with_different_context
         await app.workers.wait()
         assert [turn.background for turn in asked] == [False, True]
         assert model.prompts[0].concise and not model.prompts[1].concise
+        assert "左括号「（」" in model.prompts[0].instructions
+        assert "左括号「（」" not in model.prompts[1].instructions
         assert all("喜欢弹吉他" in prompt.context for prompt in model.prompts)
         assert "仅完成当前独立子任务" in model.prompts[-1].instructions
         assert "仅完成当前独立子任务" not in model.prompts[0].instructions
@@ -115,11 +117,13 @@ async def test_concise_chat_preserves_the_persona_and_prefix_even_for_detailed_r
         assert prefix == b.instructions[: b.stable_chars]
         assert a.concise and b.concise and "户山香澄" in prefix and "QQ Markdown" in prefix
         assert f"{target} 字" in prefix and "本轮明确要求" in prefix and "完整代码" in prefix
+        assert "左括号「（」" in prefix and "「（）」" in prefix and "注释、代码和引文" in prefix
         assert "写一篇长文" not in prefix and "详细解释一下" in b.text
         app.config.chat.concise_replies = False
         await app.harness.ask(AgentTurn(msg, sid, app.config.openai.model, style=style))
         default = model.prompts[-1]
         assert not default.concise and f"{target} 字" not in default.instructions
+        assert "左括号「（」" in default.instructions
 
 
 async def test_harness_gates_direct_invocations_and_rechecks_lease(tmp_path):
