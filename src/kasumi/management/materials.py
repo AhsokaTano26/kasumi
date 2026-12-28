@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from kasumi.core.commands import material_subject, material_target
 from kasumi.core.conversation import Message, Peer
+from kasumi.management import profile_receipts as receipts
 from kasumi.management.archive import room
 from kasumi.management.evidence import SENSITIVE, safe_text
 from kasumi.management.history_assets import digest
@@ -21,13 +22,6 @@ HEADER = re.compile(r"^\[第 \d+ 层 · 节点 \d+ · [^·\n]+ · [^\]\n]{0,48}\
 MARKS = re.compile(
     r"\[(?:未附正文|空消息|未解析的消息|转发消息|聊天记录|图片|文件|链接|视频|语音|引用消息)\]"
 )
-STATUS = {
-    "queued": "已提交，待整理",
-    "running": "已交给整理模型，结果尚未确认",
-    "done": "已整理 · 转述待核实",
-    "empty": "没有提取到可靠的补充，未写入画像",
-    "failed": "整理未完成，未写入画像",
-}
 
 
 def install(db: sqlite3.Connection):
@@ -122,6 +116,7 @@ class Packet:
     original: int | None
     target: str
     lines: tuple[str, ...]
+    code: str
 
     @property
     def fingerprint(self):
@@ -176,7 +171,7 @@ def read_packet(
     if not target or not authorized(j, peer, target):
         raise ValueError("当前聊天不能提交这份群内画像材料。")
     row = j.db.execute(
-        """SELECT h.body,r.mid,r.parent FROM qq_history h JOIN qq_history_meta m USING(n)
+        """SELECT h.body,r.mid,r.parent,h.stamp FROM qq_history h JOIN qq_history_meta m USING(n)
            JOIN qq_history_refs r USING(n) WHERE h.n=? AND h.bot=? AND h.room=? AND h.peer=?
            AND h.sender=? AND m.kind='message' AND m.hidden=0
            AND NOT EXISTS(SELECT 1 FROM memory_fallback f WHERE f.n=h.n)""",
@@ -184,7 +179,7 @@ def read_packet(
     ).fetchone()
     if not row:
         raise ValueError("找不到本群有效的提交记录。")
-    body, mid, parent = row
+    body, mid, parent, stamp = row
     outer, _, quote = body.partition("\n[引用]\n")
     subject = material_subject(outer).removeprefix("@")
     if not mid or not subject:
@@ -231,7 +226,7 @@ def read_packet(
         )
         if owner in j.cfg.access.owners and owner not in j.cfg.access.ignored_users
     )
-    return Packet(peer, n, original, target, _lines(quote, labels))
+    return Packet(peer, n, original, target, _lines(quote, labels), receipts.code(stamp, mid))
 
 
 def prepare(j: "Journal", msg: Message) -> Packet:
@@ -247,13 +242,18 @@ def prepare(j: "Journal", msg: Message) -> Packet:
 
 def prior_receipt(j: "Journal", p: Packet) -> str:
     prior = j.db.execute(
-        """SELECT n,status FROM profile_materials
-           WHERE bot=? AND room=? AND target=? AND fingerprint=?""",
+        """SELECT h.stamp,r.mid,p.status,p.owner FROM profile_materials p
+           JOIN qq_history h USING(n) JOIN qq_history_refs r USING(n)
+           WHERE p.bot=? AND p.room=? AND p.target=? AND p.fingerprint=?""",
         (p.peer.bot, room(p.peer), p.target, p.fingerprint),
     ).fetchone()
     if not prior:
         return ""
-    return f"这份材料已登记 #{prior[0]} · {STATUS[prior[1]]}，不会重复提交。"
+    stamp, mid, state, owner = prior
+    if owner != p.peer.user:
+        return "这份材料已由其他人登记，不会重复提交。"
+    hint = receipts.query_hint(receipts.code(stamp, mid))
+    return f"这份材料已登记 · {receipts.STATUS[state]}，不会重复提交。\n{hint}"
 
 
 def enqueue(j: "Journal", packet: Packet, focus: str, *, confirmed: tuple[str, ...] = ()) -> str:
@@ -283,11 +283,63 @@ def enqueue(j: "Journal", packet: Packet, focus: str, *, confirmed: tuple[str, .
             raise ValueError("该消息已处理。")
         j.db.executemany("INSERT INTO profile_aliases VALUES(?,?)", [(p.n, a) for a in confirmed])
     j.wake.set()
-    return f"已提交给整理模型啦♪ 本群画像补充 #{p.n}，会标为转述待核实。用 /a profile status #{p.n} 查看进度。"
+    return f"已提交给整理模型啦♪ 本群画像补充会标为转述待核实。\n{receipts.query_hint(p.code)}"
+
+
+def _task_command(j: "Journal", peer: Peer, arg: str) -> str:
+    missing = "找不到可查看的画像补充。"
+    match = receipts.COMMAND.fullmatch(arg.strip())
+    if not match:
+        if arg.lower().split(maxsplit=1)[:1] == ["status"]:
+            return (
+                "用 /a profile status YYYYMMDD-SHA 查询，也支持旧数字编号。群里请先点选 @Kasumi。"
+            )
+        return ""
+    action, ref, page = match.groups()
+    forget = action.lower() == "forget"
+    if forget and page:
+        return "撤销请只填一个编号，不要附加页码。"
+    if not peer.group and forget:
+        # A numeric source may belong to the caller's private self-reports.
+        return "撤销群内补充请回到原群点选 @Kasumi。" if "-" in ref else ""
+    if not peer.command_owner(j.cfg.qq.app_id, j.cfg.access) or not peer.allowed(j.cfg.access):
+        # Internal removal of a speaker's own numeric source still belongs to
+        # Portraits. Only the command parser admits slash commands from QQ.
+        return "" if forget and ref.isdecimal() else missing
+    try:
+        item = receipts.find(j.db, peer, ref)
+    except ValueError as exc:
+        return str(exc)
+    if not item:
+        if forget:
+            return "找不到可撤销的画像补充。" if "-" in ref else ""
+        return missing
+    if forget:
+        with j.db:
+            j.db.execute("DELETE FROM profile_materials WHERE n=?", (item.n,))
+        if j.archive:
+            j.archive.revision += 1
+        return f"已撤销本群画像补充 {item.code}，原始聊天记录仍在。"
+    origin = Peer(peer.bot, item.owner, item.room.removeprefix("g:"))
+    if not _visible(j, origin, item.target):
+        return missing
+    if peer.group:
+        return f"本群画像补充 {item.code} · {receipts.STATUS[item.state]}"
+    # Private inspection requires the exact submitting account and the original
+    # room's current access. Never expand aliases or trust a linked portrait.
+    try:
+        packet = read_packet(j, origin, item.n, item.target)
+    except ValueError:
+        return missing
+    if packet.original != item.original or packet.fingerprint != item.fingerprint:
+        return missing
+    return receipts.details(j.db, item, packet, int(page or 1))
 
 
 def profile(j: "Journal", peer: Peer, arg: str) -> str:
     """Expose pending and reported material only to the submitter or subject."""
+    if arg and arg != "clear confirm":
+        return _task_command(j, peer, arg)
     if not peer.group:
         return ""
     scope = (peer.bot, room(peer))
@@ -297,30 +349,10 @@ def profile(j: "Journal", peer: Peer, arg: str) -> str:
             (*scope, peer.user, peer.user),
         )
         return ""
-    if arg:
-        match = re.fullmatch(r"(forget|status) #?([0-9]{1,18})", arg)
-        if not match:
-            return ""
-        n = int(match[2])
-        row = j.db.execute(
-            """SELECT owner,target,status FROM profile_materials
-                        WHERE bot=? AND room=? AND n=? AND (owner=? OR target=?)""",
-            (*scope, n, peer.user, peer.user),
-        ).fetchone()
-        if match[1] == "forget":
-            if not row:
-                return ""
-            with j.db:
-                j.db.execute("DELETE FROM profile_materials WHERE n=?", (n,))
-            if j.archive:
-                j.archive.revision += 1
-            return f"已撤销本群画像补充 #{n}，原始聊天记录仍在。"
-        if row and _visible(j, Peer(peer.bot, row[0], peer.group), row[1]):
-            return f"本群画像补充 #{n} · {STATUS[row[2]]}"
-        return "找不到可查看的画像补充。"
     result = []
-    for n, owner, state, summary, source in j.db.execute(
-        """SELECT p.n,p.owner,p.status,p.summary,o.sender FROM profile_materials p
+    for stamp, mid, owner, state, summary, source in j.db.execute(
+        """SELECT h.stamp,r.mid,p.owner,p.status,p.summary,o.sender FROM profile_materials p
+           JOIN qq_history h USING(n) JOIN qq_history_refs r USING(n)
            LEFT JOIN qq_history o ON o.n=p.original WHERE p.bot=? AND p.room=?
            AND p.target=? ORDER BY p.n DESC LIMIT 5""",
         (*scope, peer.user),
@@ -328,5 +360,6 @@ def profile(j: "Journal", peer: Peer, arg: str) -> str:
         if source not in j.cfg.access.ignored_users and _visible(
             j, Peer(peer.bot, owner, peer.group), peer.user
         ):
-            result.append(f"本群补充 #{n} · {STATUS[state]}" + (" · " + summary if summary else ""))
+            line = f"本群补充 {receipts.code(stamp, mid)} · {receipts.STATUS[state]}"
+            result.append(line + (" · " + summary if summary else ""))
     return "\n".join(result)

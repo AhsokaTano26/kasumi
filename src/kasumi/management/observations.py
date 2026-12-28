@@ -16,6 +16,7 @@ from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
 from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants, visible_sources
+from kasumi.management.profile_receipts import code as profile_code
 from kasumi.management.recall_query import Plan, Query, overview
 from kasumi.management.temporal import HISTORY, across_months, calendar_day, stale, turning_point
 
@@ -670,8 +671,9 @@ def render(
             request or re.search(r"画像|印象|转述|言论|语录|用语|风格|口头禅|兴趣|偏好|梗", q.text)
         )
     ):
-        for n, owner, summary, source in db.execute(
-            """SELECT p.n,p.owner,p.summary,o.sender FROM profile_materials p JOIN qq_history h USING(n)
+        for stamp, mid, owner, summary, source in db.execute(
+            """SELECT h.stamp,r.mid,p.owner,p.summary,o.sender FROM profile_materials p
+               JOIN qq_history h USING(n) JOIN qq_history_refs r USING(n)
                LEFT JOIN qq_history o ON o.n=p.original
                WHERE p.bot=? AND p.room=? AND p.target=? AND p.status='done' AND p.n<?
                AND h.stamp>=? AND h.stamp<? ORDER BY p.n DESC LIMIT 8""",
@@ -694,7 +696,7 @@ def render(
                 )
             ):
                 continue
-            line = f"所指群友〔本群补充 · 他人转述待核实，不能作为本人自述〕{summary}（据 #{n}）"
+            line = f"所指群友〔本群补充 · 他人转述待核实，不能作为本人自述〕{summary}（补充 {profile_code(stamp, mid)}）"
             if len(line) + 1 <= left - (size * 2 // 3 if span and choices else 0):
                 lines.append(line)
                 left -= len(line) + 1

@@ -437,7 +437,12 @@ class Portraits:
                     self.on_remove(peer, n)
             return f"已移除画像中来自 #{n} 的自述，历史消息仍在。"
         if arg:
-            return "用 /a profile 查看本人画像，/a profile forget #编号 移除一条来源，/a profile clear confirm 仅清除画像。"
+            return (
+                "/a profile 查看本人画像\n"
+                "/a profile status 编号 查询补充，原群点选 @Kasumi 查进度，提交人私聊查详情\n"
+                "/a profile forget 编号 在原聊天移除一条来源\n"
+                "/a profile clear confirm 仅清除画像"
+            )
         if not person:
             return "还没有在这里记录到发言。"
         first = time.strftime("%Y-%m-%d", time.localtime(person.first))
@@ -450,5 +455,6 @@ class Portraits:
         return (
             f"{label} {person.display} · {first} 至 {last}\n"
             f"发言 {person.messages} 条 · 直接交流 {person.direct} 条 · 带附件 {person.media} 条\n"
-            f"{summary}\n/a profile forget #编号 移除一条来源，/a profile clear confirm 清除画像"
+            f"{summary}\n/a profile status 编号 查询画像补充\n"
+            "/a profile forget 编号 移除一条来源，/a profile clear confirm 清除画像"
         )

@@ -299,9 +299,13 @@ async def test_confirmed_alias_and_forward_can_be_processed_after_the_normal_sca
         assert db.execute("SELECT through_n FROM memory_progress").fetchone() == (n,)
         assert "已整理 1" in status(j)
         assert "已整理" in await send(f"/a profile status #{n}", GROUP)
+        details = await send(f"/a profile status {packet.code}", ALICE)
+        assert info in details and "已确认别名" in details and "★ 10." in details
+        assert "转发说明" not in details and "评论者的结论" not in details
         for text in ["说说xx的画像", "小夏的迷惑言论", "xx的说话风格", "@xx的画像"]:
             await send(text, GROUP)
             assert info in app.model.prompts[-1].context, text
+            assert packet.code in app.model.prompts[-1].context
         assert info in await lookup(app.model.prompts[-1].tools, "timeline name=xx")
         await send("你今天吃了什么", GROUP)
         assert info not in app.model.prompts[-1].context
@@ -309,6 +313,7 @@ async def test_confirmed_alias_and_forward_can_be_processed_after_the_normal_sca
         app.submit(request(id="repost", text="让小模型把这条加入XX的画像", quote=quote))
         await app.drain()
         assert "不会重复" in reply(calls, "repost")
+        assert packet.code in reply(calls, "repost")
         assert len(app.model.prompts) == count
         assert db.execute("SELECT count(*) FROM memory_spend").fetchone() == (1,)
         assert "不能使用" in await send(f"/a profile forget #{n}", MEMBER)
