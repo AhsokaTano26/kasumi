@@ -238,8 +238,19 @@ def verify(root: Path):
         assert "没有完成升级" in wait("invalid", 2)
         assert (log.parent / "current").resolve(strict=True) == current
         assert (root / TARGET).read_bytes() == good
-        send("mine", "owner", "改代码：broken", group=False)
-        assert "原版本" in wait("mine", 2)
+        # The failure notice can arrive just before the updater exits. Only an
+        # explicit busy response means this next request was never accepted.
+        for attempt in range(10):
+            mid = f"mine-{attempt}"
+            send(mid, "owner", "改代码：broken", group=False)
+            receipt = wait(mid)
+            if receipt != "正在发布，请稍后再试。":
+                assert receipt.startswith("收到改码 #"), receipt
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("updater still busy after rejected edit")
+        assert "原版本" in wait(mid, 2)
         assert (log.parent / "current").resolve(strict=True) == current
         assert (root / TARGET).read_bytes() == good
         assert (root / "started").read_text().splitlines() == ["original", "good", "broken", "good"]
