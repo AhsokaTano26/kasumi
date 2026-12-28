@@ -288,11 +288,32 @@ def enqueue(j: "Journal", packet: Packet, focus: str, *, confirmed: tuple[str, .
 
 def _task_command(j: "Journal", peer: Peer, arg: str) -> str:
     missing = "找不到可查看的画像补充。"
-    match = receipts.COMMAND.fullmatch(arg.strip())
+    arg = arg.strip()
+    can_inspect = peer.command_owner(j.cfg.qq.app_id, j.cfg.access) and peer.allowed(j.cfg.access)
+    if listing := receipts.LIST.fullmatch(arg):
+        if not can_inspect:
+            return missing
+        if peer.group:
+            rooms = {room(peer)} if _visible(j, peer, "") else set()
+        else:
+            from kasumi.management.observer import _rooms
+
+            rooms = {
+                key
+                for key in _rooms(j.cfg)
+                if key.startswith("g:") and _visible(j, Peer(peer.bot, peer.user, key[2:]), "")
+            }
+        return receipts.submissions(
+            j.db, peer, int(listing[1] or 1), rooms=rooms, ignored=set(j.cfg.access.ignored_users)
+        )
+    match = receipts.COMMAND.fullmatch(arg)
     if not match:
+        if re.match(r"status\s+page=", arg, re.I):
+            return "页码请用正整数，例如 /a profile status page=2。"
         if arg.lower().split(maxsplit=1)[:1] == ["status"]:
             return (
-                "用 /a profile status YYYYMMDD-SHA 查询，也支持旧数字编号。群里请先点选 @Kasumi。"
+                "用 /a profile status 列出你提交的任务，/a profile status YYYYMMDD-SHA 查单项。"
+                "也支持旧数字编号。群里请先点选 @Kasumi。"
             )
         return ""
     action, ref, page = match.groups()
@@ -302,7 +323,7 @@ def _task_command(j: "Journal", peer: Peer, arg: str) -> str:
     if not peer.group and forget:
         # A numeric source may belong to the caller's private self-reports.
         return "撤销群内补充请回到原群点选 @Kasumi。" if "-" in ref else ""
-    if not peer.command_owner(j.cfg.qq.app_id, j.cfg.access) or not peer.allowed(j.cfg.access):
+    if not can_inspect:
         # Internal removal of a speaker's own numeric source still belongs to
         # Portraits. Only the command parser admits slash commands from QQ.
         return "" if forget and ref.isdecimal() else missing

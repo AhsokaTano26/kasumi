@@ -22,6 +22,7 @@ MID = "m-submission-one"
 STAMP = int(datetime(2025, 12, 31, 16, tzinfo=UTC).timestamp())
 CODE = "20260101-" + hashlib.sha256(MID.encode()).hexdigest()[:8]
 STATUS = f"/a profile status {CODE}"
+LIST = "/a profile status"
 SUMMARY = "材料里提到练习指弹"
 
 
@@ -73,16 +74,139 @@ async def test_ambiguous_short_sha_never_reads_or_deletes_the_wrong_task(tmp_pat
             db.execute("UPDATE qq_history_refs SET mid=? WHERE n=?", (prefix + bytes(28), second))
         for peer in (GROUP, ALICE):
             assert "多份" in await send(STATUS, peer)
+            listing = await send(LIST, peer)
+            assert listing.count(CODE) == 2
+            assert f"旧号 #{first}" in listing and f"旧号 #{second}" in listing
         assert "多份" in await send(f"/a profile forget {CODE}", GROUP)
         assert db.execute("SELECT count(*) FROM profile_materials").fetchone() == (2,)
         assert "另一首歌曲" not in await send(f"/a profile status {first}", ALICE)
         assert "已撤销" in await send(f"/a profile forget #{first}", GROUP)
         assert "另一首歌曲" in await send(STATUS, ALICE)
         assert "找不到" in await send("/a profile status 20260229-00000000", ALICE)
-        assert "YYYYMMDD-SHA" in await send("/a profile status", ALICE)
+        assert "YYYYMMDD-SHA" in await send("/a profile status bad-id", ALICE)
+        assert CODE in await send(LIST, ALICE)
 
 
-async def test_gateway_only_private_submitter_gets_details_and_group_needs_mention(tmp_path):
+async def test_status_lists_only_own_submissions_in_current_scope(tmp_path):
+    history = enabled(profiles=True, model_search_groups=["g1", "g2"])
+    async with server(tmp_path, Management(), history=history) as (send, _, app, _, admin):
+        enable(app.config)
+        assert "暂无" in await send(LIST)
+        assert "不能使用" in await send(LIST, BOB)
+        app.config.access.owners.extend([BOB.user, MEMBER.user])
+        app.config.memory.observer.groups.append("g2")
+        admin.records.remember_name("group", "g1", "音乐社")
+        record(admin.archive, "下午好", 2)
+        first, _ = submit(admin)
+        _, second = submit(admin, mid="next", peer=Peer("123", "alice", "g2"), stamp=STAMP - 1)
+        _, other = submit(admin, mid="other", peer=Peer("123", "bob", "g1"), quote="别人的材料")
+        db = admin.journal.db
+        with db:
+            db.execute(
+                "UPDATE profile_materials SET status='done',summary='转述摘要' WHERE n=?", (first,)
+            )
+        second_code, other_code = re.findall(r"[0-9]{8}-[a-f0-9]{8}", second + other)
+        private = await send(LIST)
+        assert private.index(CODE) < private.index(second_code) and "共 2 项" in private
+        assert "00:00 · 群 音乐社 · 成员 小夏" in private
+        assert "已整理 1" in private and "待整理 1" in private
+        assert not any(term in private for term in (other_code, "转述摘要", "指弹", "别人的材料"))
+        group = await send("/k profile STATUS", GROUP)
+        assert CODE in group and "共 1 项" in group and "已整理" in group
+        assert not any(
+            term in group
+            for term in (
+                second_code,
+                other_code,
+                "音乐社",
+                "小夏",
+                MEMBER.user,
+                "转述摘要",
+                "指弹",
+                "待整理",
+            )
+        )
+        assert other_code in await send(LIST, BOB)
+        assert "暂无" in await send(LIST, Peer("123", MEMBER.user))
+        assert "暂无" in await send(LIST, MEMBER)
+        app.config.memory.observer.groups.remove("g2")
+        reduced = await send(LIST)
+        assert second_code not in reduced and "共 1 项" in reduced and "待整理" not in reduced
+        assert "已撤销" in await send(f"/a profile forget {CODE}", GROUP)
+        assert "暂无" in await send(LIST)
+        assert not app.model.prompts
+        assert not db.execute("SELECT 1 FROM memory_spend").fetchone()
+
+
+async def test_status_list_uses_only_visible_task_metadata(tmp_path):
+    async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
+        _,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        enable(app.config)
+        origin = record(admin.archive, "归档材料", 2, index="original")
+        submit(admin, quote="")
+        second, _ = submit(admin, mid="other", quote="另一份材料", ref="")
+        db = admin.journal.db
+        command = admin.archive.portraits.command
+        with db:
+            db.execute("INSERT INTO memory_fallback VALUES(?)", (origin,))
+        assert "共 1 项" in command(ALICE, "status")
+        assert CODE not in command(GROUP, "status")
+        with db:
+            db.execute("INSERT INTO memory_fallback VALUES(?)", (second,))
+        assert "暂无" in command(ALICE, "status")
+        with db:
+            db.execute("DELETE FROM memory_fallback WHERE n=?", (origin,))
+        # Inspect a list without opening the quote, the summary or the caller's profile.
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            text = command(ALICE, "status")
+        finally:
+            db.set_trace_callback(None)
+        assert CODE in text and "共 1 项" in text
+        assert not re.search(r"\b(body|summary|evidence)\b", "\n".join(statements), re.I)
+        assert not app.model.prompts
+
+
+async def test_status_lists_every_state_and_every_page_without_changing_numeric_lookup(tmp_path):
+    async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
+        send,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        enable(app.config)
+        codes = []
+        for i in range(23):
+            n, text = submit(admin, mid=f"task-{i}", quote=f"练习第{i}段")
+            codes.append(re.search(r"[0-9]{8}-[a-f0-9]{8}", text)[0])
+            state = ("queued", "running", "done", "empty", "failed")[i % 5]
+            with admin.journal.db as db:
+                db.execute("UPDATE profile_materials SET status=? WHERE n=?", (state, n))
+        for peer in (ALICE, GROUP):
+            pages = [await send(LIST, peer)]
+            while follow := re.search(r"/a profile status page=\d+", pages[-1]):
+                assert len(pages) < 3
+                pages.append(await send(follow[0], peer))
+            assert len(pages) == 3 and all("共 23 项" in p and len(p) <= 1900 for p in pages)
+            assert re.findall(r"[0-9]{8}-[a-f0-9]{8}", "\n".join(pages)) == codes[::-1]
+            assert all("待整理 5 · 等待结果 5 · 已整理 5 · 未提取 4 · 失败 4" in p for p in pages)
+            assert "共 3 页" in await send(LIST + " page=4", peer)
+            assert "页码" in await send(LIST + " page=0", peer)
+            assert codes[1] in await send(LIST + " 2", peer)
+        assert not app.model.prompts
+
+
+@pytest.mark.parametrize("listing", [False, True])
+async def test_gateway_only_private_submitter_gets_details_and_group_needs_mention(
+    tmp_path, listing
+):
     async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
         _,
         calls,
@@ -93,22 +217,26 @@ async def test_gateway_only_private_submitter_gets_details_and_group_needs_menti
         enable(app.config)
         app.config.qq.full_groups = ["g1"]
         n, _ = submit(admin, quote="练琴啦")
-        gw._dispatch(ambient(STATUS, mid="silent"))
+        command = LIST if listing else STATUS
+        gw._dispatch(ambient(command, mid="silent"))
         gw._dispatch(
-            ambient(STATUS, mid="asked", mentions=[{"is_you": True, "member_openid": "bot"}])
+            ambient(command, mid="asked", mentions=[{"is_you": True, "member_openid": "bot"}])
         )
         gw._dispatch(
             event(
                 "C2C_MESSAGE_CREATE",
                 id="dm",
                 author={"user_openid": "alice"},
-                content=f"/a profile status #{n}",
+                content=LIST if listing else f"/a profile status #{n}",
             )
         )
         await app.drain()
         assert not reply(calls, "silent")
         assert CODE in reply(calls, "asked") and "练琴啦" not in reply(calls, "asked")
-        assert CODE in reply(calls, "dm") and "练琴啦" in reply(calls, "dm")
+        private = reply(calls, "dm")
+        assert CODE in private
+        assert ("练琴啦" in private) == (not listing)
+        assert ("共 1 项" in private) == listing
         assert len(calls) == 2 and not app.model.prompts
 
 
@@ -175,6 +303,7 @@ async def test_private_inspection_returns_verified_lines_cost_and_source_only_to
         assert all(body["msg_type"] == 0 for _, _, body in calls)
         j.db.execute("UPDATE qq_history_meta SET hidden=1 WHERE n=?", (origin,))
         assert "找不到" in await send(STATUS)
+        assert "暂无" in await send(LIST)
 
 
 async def test_long_receipts_have_complete_pages_and_no_raw_untrusted_content(tmp_path):
@@ -251,6 +380,7 @@ async def test_private_details_recheck_access_and_source(change, tmp_path):
         record(admin.archive, "隐去这句练琴记录", 3, peer=other, index="original")
         n, _ = submit(admin, quote="")
         assert "隐去这句" in await send(STATUS)
+        assert CODE in await send(LIST)
         if change == "owner":
             cfg.access.owners.clear()
         elif change == "room":
@@ -263,6 +393,8 @@ async def test_private_details_recheck_access_and_source(change, tmp_path):
             admin.journal.db.execute("UPDATE qq_history SET body=body||'新内容' WHERE n=?", (n,))
         else:
             cfg.history.profiles = False
+        if change != "changed":
+            assert CODE not in await send(LIST)
         for ref in (CODE, f"#{n}"):
             text = await send(f"/a profile status {ref}", ALICE)
             assert all(

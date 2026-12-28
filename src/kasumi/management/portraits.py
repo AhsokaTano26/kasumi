@@ -422,10 +422,10 @@ class Portraits:
                 if self.on_remove:
                     self.on_remove(peer, None)
             return "已清除本人在当前聊天的画像，历史消息仍在。新发言会重新记录。"
-        person = self._get(peer)
         reported = self.supplements(peer, arg) if self.supplements else ""
-        if reported and (arg or not person):
+        if reported and arg:
             return reported
+        person = self._get(peer)
         if match := re.fullmatch(r"forget #?([0-9]{1,18})", arg):
             n = int(match[1])
             if not person or not any(source == n for _, source, _ in person.facts.values()):
@@ -439,12 +439,13 @@ class Portraits:
         if arg:
             return (
                 "/a profile 查看本人画像\n"
+                "/a profile status 列出我提交的补充，翻页可加 page=2\n"
                 "/a profile status 编号 查询补充，原群点选 @Kasumi 查进度，提交人私聊查详情\n"
                 "/a profile forget 编号 在原聊天移除一条来源\n"
                 "/a profile clear confirm 仅清除画像"
             )
         if not person:
-            return "还没有在这里记录到发言。"
+            return reported or "还没有在这里记录到发言。"
         first = time.strftime("%Y-%m-%d", time.localtime(person.first))
         last = time.strftime("%Y-%m-%d", time.localtime(person.last))
         label = "本群画像" if peer.group else "私聊画像"
@@ -455,6 +456,6 @@ class Portraits:
         return (
             f"{label} {person.display} · {first} 至 {last}\n"
             f"发言 {person.messages} 条 · 直接交流 {person.direct} 条 · 带附件 {person.media} 条\n"
-            f"{summary}\n/a profile status 编号 查询画像补充\n"
+            f"{summary}\n/a profile status 查看我提交的补充，加编号查单项\n"
             "/a profile forget 编号 移除一条来源，/a profile clear confirm 清除画像"
         )

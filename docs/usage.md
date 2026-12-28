@@ -44,6 +44,7 @@
 | `/a memory [关键词]` | 列出或搜索笔记。用 `/a memory page 2` 翻页 |
 | `/a forget 编号` | 删除自己的笔记。`/a forget all confirm` 清空全部私聊笔记 |
 | `/a profile` | 查看本人在当前聊天的画像和自述来源。群内回复公开可见 |
+| `/a profile status` | 按提交时间从新到旧列出自己提交的画像补充和进度。私聊汇总仍获授权的群，在群里点选 @Kasumi 只列本群。每页 10 项，用 `/a profile status page=2` 翻页 |
 | `/a profile status 编号 [page=页码]` | [画像补充](configuration.md#把引用交给整理模型)使用 `YYYYMMDD-SHA` 编号，旧数字仍有效。原群点选 @Kasumi 查进度，提交人可用原主人账号私聊查详情 |
 | `/a profile forget 编号` | 在原聊天移除本人的自述，或在原群撤销本人提交或收到的补充。保留历史原文 |
 | `/a profile clear confirm` | 单独清除本人的当前画像，后续发言重新积累 |

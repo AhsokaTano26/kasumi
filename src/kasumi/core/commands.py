@@ -31,6 +31,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a history show · /a read quoted file=1 问题  查看引用消息或重读其附件
 /a remember 内容 · /a memory [关键词] · /a forget 编号  私聊笔记
 /a profile  查看本人在当前聊天的画像，群内结果公开可见
+/a profile status [page=页码]  列出我提交的画像补充和进度，群里只列本群
 /a profile status 编号  原群 @ 查进度，提交人私聊查详情，可加 page=页码
 /a profile forget 编号  在原聊天移除自述或撤销补充，支持 YYYYMMDD-SHA 和旧数字
 /a bubbles [smart|short|plain|reset]  设置气泡
