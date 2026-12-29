@@ -1,6 +1,7 @@
 """Exercise two-input budgeting through the same ledgers used by real QQ calls."""
 
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -14,7 +15,7 @@ from test_quota import OTHER, OWNER, QUESTION, book, completion, running, settin
 from test_shared_budget import TOML, midnight
 
 from kasumi.config import ConfigError, HistoryOptions, Management, load
-from kasumi.core import budget, quota
+from kasumi.core import budget, quota, sessions
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.quota import FIVE_HOURS, HOLD, WEEK, QuotaExceeded, Quotas
 from kasumi.core.sessions import Store
@@ -24,7 +25,10 @@ from kasumi.runtime.pricing import Estimate
 @pytest.fixture
 def clock(monkeypatch):
     point = SimpleNamespace(now=midnight("2026-12-22") + 23 * 3600)
-    monkeypatch.setattr(quota, "time", SimpleNamespace(time=lambda: point.now))
+    # Store.accept prunes seven-day usage before the quota code reads it.
+    simulated = SimpleNamespace(time=lambda: point.now, time_ns=time.time_ns)
+    monkeypatch.setattr(quota, "time", simulated)
+    monkeypatch.setattr(sessions, "time", simulated)
     return point
 
 
@@ -312,11 +316,7 @@ def test_budget_per_app_old_connections_and_cleanup_does_not_reissue(ledger, clo
         book(guest, 70_000_000)
         assert "已用 $0.0700" in private(ledger)
         clock.now += 35 * 86400
-        from kasumi.core import sessions
-
-        with pytest.MonkeyPatch.context() as changed:
-            changed.setattr(sessions, "time", SimpleNamespace(time=lambda: clock.now))
-            second.accept("key", "id")
+        second.accept("key", "id")
         assert second.db.execute("SELECT count(*) FROM quota_usage").fetchone() == (0,)
         assert "已用 $0.0700" in private(ledger)
         assert "本期剩余 $45.8300" in private(ledger)
