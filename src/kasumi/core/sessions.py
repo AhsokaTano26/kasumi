@@ -88,6 +88,7 @@ class Store:
                 outcome TEXT NOT NULL DEFAULT 'reserved', amount INTEGER, signature BLOB
             );
             CREATE INDEX IF NOT EXISTS by_chime_time ON chime_checks(app,stamp);
+            CREATE INDEX IF NOT EXISTS by_chime_room_time ON chime_checks(room,app,stamp);
             CREATE TABLE IF NOT EXISTS turn_log (
                 id INTEGER PRIMARY KEY, peer TEXT NOT NULL, sid TEXT NOT NULL,
                 role TEXT NOT NULL, result TEXT NOT NULL, elapsed INTEGER NOT NULL

@@ -31,7 +31,7 @@ def display_path(path: Path) -> str:
 
 
 def qq_features(settings: Settings) -> str:
-    from kasumi.core.chime import DAILY_CHECKS, MODEL, active_groups
+    from kasumi.core.chime import CHECK_INTERVAL, DAILY_CHECKS, MODEL, active_groups
     from kasumi.management.chronicle import targets
     from kasumi.management.observer import features
 
@@ -43,7 +43,9 @@ def qq_features(settings: Settings) -> str:
     ambient = groups & set(settings.qq.full_groups)
     chime = f"低频接话 {len(active_groups(settings))} 个群"
     if settings.chat.proactive_groups:
-        chime += f"（{MODEL}，每天合计最多判断 {DAILY_CHECKS} 次）"
+        chime += (
+            f"（{MODEL}，每群每天最多判断 {DAILY_CHECKS} 次，间隔至少 {CHECK_INTERVAL // 60} 分钟）"
+        )
     search_groups = set(history.model_search_groups)
     search_private = history.model_search_private
     if settings.management.enabled:

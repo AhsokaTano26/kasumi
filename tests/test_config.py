@@ -23,6 +23,10 @@ def test_proactive_chat_requires_each_group_to_opt_in(tmp_path):
     cfg = config.load(env={})
     assert cfg.chat.proactive_groups == ["one"]
     assert "低频接话 1 个群" in qq_features(cfg)
+    assert "每群每天最多判断 48 次，间隔至少 15 分钟" in qq_features(cfg)
+    both = config.load(env={"KASUMI_PROACTIVE_GROUPS": "one,two"})
+    assert "低频接话 2 个群" in qq_features(both)
+    assert "每群每天最多判断 48 次，间隔至少 15 分钟" in qq_features(both)
     opts = {"KASUMI_PROACTIVE_GROUPS": "two, third"}
     cfg = config.load(env=opts)
     assert cfg.chat.proactive_groups == ["two", "third"]

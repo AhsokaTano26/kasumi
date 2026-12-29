@@ -25,8 +25,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 MODEL = "gpt-6-luna"
-DAILY_CHECKS = 6
-CHECK_INTERVAL = 2 * 3600
+DAILY_CHECKS = 48
+CHECK_INTERVAL = 15 * 60
 QUIET_SECONDS = 6
 MAX_AGE = 30
 MAX_LINES = 8
@@ -147,15 +147,15 @@ class Check:
 
 
 def _window(db: sqlite3.Connection, peer: Peer, now: int) -> tuple[int, int, int]:
-    """Earliest next check, today's attempts for this bot and sends in this room."""
+    """Earliest next check, today's attempts and sends for this bot in this room."""
     start = int(
         datetime.fromtimestamp(now, BEIJING).replace(hour=0, minute=0, second=0).timestamp()
     )
     count, sent, last = db.execute(
         """SELECT count(*) FILTER (WHERE stamp>=?),
-                  count(*) FILTER (WHERE stamp>=? AND room=? AND outcome='sent'),max(stamp)
-           FROM chime_checks WHERE app=? AND stamp>=?""",
-        (start, start, _room(peer), app_key(peer.bot), min(start, now - CHECK_INTERVAL)),
+                  count(*) FILTER (WHERE stamp>=? AND outcome='sent'),max(stamp)
+           FROM chime_checks WHERE app=? AND room=? AND stamp>=?""",
+        (start, start, app_key(peer.bot), _room(peer), min(start, now - CHECK_INTERVAL)),
     ).fetchone()
     after = last + CHECK_INTERVAL if last is not None else 0
     if count >= DAILY_CHECKS:
@@ -164,7 +164,7 @@ def _window(db: sqlite3.Connection, peer: Peer, now: int) -> tuple[int, int, int
 
 
 def reserve(db: sqlite3.Connection, peer: Peer, now: int) -> Check | None:
-    """One shared limit for this application. A crash or a silent vote still counts."""
+    """Reserve atomically for the group. A crash or a silent vote still counts."""
     with db:
         db.execute("BEGIN IMMEDIATE")
         after, count, sent = _window(db, peer, now)
@@ -221,7 +221,7 @@ class Chimes:
         self.recent: dict[str, tuple[Line, ...]] = {}
         self.waiting: dict[str, asyncio.Task] = {}
         self.paused: dict[str, int] = {}
-        self.next_check: int | None = None
+        self.next_check: dict[str, int] = {}
 
     def _cancel(self, group: str):
         # Once a paid request starts, let it settle. The snapshot identity check
@@ -262,12 +262,11 @@ class Chimes:
         if group not in self.cfg.chat.proactive_groups:
             return False
         now = int(time.time())
-        # Do not keep starting timers all evening after the sixth vote or a restart.
-        # The transaction in reserve() is still authoritative across processes.
-        if self.next_check is None:
-            self.next_check = _window(self.db, peer, now)[0]
+        # Restore each room lazily. reserve() rechecks under the SQLite write lock.
+        if group not in self.next_check:
+            self.next_check[group] = _window(self.db, peer, now)[0]
         if (
-            now < max(self.next_check, self.paused.get(group, 0))
+            now < max(self.next_check[group], self.paused.get(group, 0))
             or msg.sent_at is None
             or not self._eligible(peer)
             or not _plain(msg, now)
@@ -319,7 +318,7 @@ class Chimes:
                 return
             now = int(time.time())
             slot = reserve(self.db, msg.peer, now)
-            self.next_check = _window(self.db, msg.peer, now)[0]
+            self.next_check[group] = _window(self.db, msg.peer, now)[0]
             if not slot:
                 log.debug("低频接话 %s 间隔或当日判断次数已达上限", msg.log_id)
                 return
@@ -333,8 +332,15 @@ class Chimes:
     async def _decide(
         self, msg: Message, lines: tuple[Line, ...], slot: Check, check: Callable[[], None]
     ):
+        # Use the configured position for diagnostics, never log a group OpenID.
+        number = self.cfg.chat.proactive_groups.index(msg.peer.group) + 1
         log.info(
-            "低频接话 %s 判断=%d/%d 发言=%d", msg.log_id, slot.number, DAILY_CHECKS, len(lines)
+            "低频接话 %s 试点群=%d 判断=%d/%d 发言=%d",
+            msg.log_id,
+            number,
+            slot.number,
+            DAILY_CHECKS,
+            len(lines),
         )
         outcome = "error"
         amount = None
@@ -382,4 +388,4 @@ class Chimes:
                     (outcome, amount, slot.row),
                 )
             cost = "待核对" if amount is None else f"{amount / pricing.USD:.9f}"
-            log.info("低频接话 %s 结果=%s 估算美元=%s", msg.log_id, outcome, cost)
+            log.info("低频接话 %s 试点群=%d 结果=%s 估算美元=%s", msg.log_id, number, outcome, cost)

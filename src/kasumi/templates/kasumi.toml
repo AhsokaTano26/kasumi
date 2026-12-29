@@ -201,7 +201,7 @@ timeout_seconds = 10
 [chat]
 # concise_replies = true # 默认简短回答，要求详细说明或完整成品时再展开
 group_context = {} # 如 { "群OpenID" = 12 }，允许共享本群最近 12 条发言
-proactive_groups = [] # 低频接话，须同时启用 full_groups 和本群 group_context。Luna 每天合计最多判断 6 次
+proactive_groups = [] # 低频接话，须启用 full_groups 和本群 group_context。Luna 每群每天最多判断 48 次，同群至少间隔 15 分钟
 group_context_chars = 2000
 group_context_seconds = 1800
 group_repeat_limit = 3 # 相同群成员短时重复同一文本的容许次数，0 关闭
