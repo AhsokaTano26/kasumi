@@ -186,7 +186,7 @@ tail -F .kasumi/background/kasumi.log
 
 收到 SIGTERM 后停止接收消息并等待收尾，默认 `[service].shutdown_seconds = 60`，Compose 预留 90 秒。超过宽限期后前台任务会停止，独立任务归还队列。
 
-`uv run kasumi backup ./.kasumi/backups/kasumi-20261214.sqlite3` 使用 SQLite 在线备份，检查完整性，拒绝覆盖已有文件。备份可能包含聊天、私聊笔记、管理记录和未结束任务，请妥善保护。手写的人格、记忆、表情库和私有配置需另行备份。恢复时请先停服，并核对快照中的未完成任务和待审申请。
+`uv run kasumi backup ./.kasumi/backups/kasumi-20261214.sqlite3` 使用 SQLite 在线备份，检查完整性，拒绝覆盖已有文件。备份可能包含聊天、私聊笔记、QQ 收藏的表情图片及标注账本、管理记录和未结束任务，请妥善保护。手写的人格、记忆、手工放在 `stickers/` 的图片和私有配置需另行备份。恢复时请先停服，并核对快照中的未完成任务和待审申请。
 
 ## Docker Compose
 

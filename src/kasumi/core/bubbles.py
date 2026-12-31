@@ -6,8 +6,9 @@ from pathlib import Path
 from kasumi.config import Chat
 from kasumi.core.drawing import GeneratedImage
 from kasumi.core.local_images import LocalImage, select
+from kasumi.core.sticker_store import SavedSticker
 
-type Bubble = str | Path | LocalImage | GeneratedImage
+type Bubble = str | Path | LocalImage | GeneratedImage | SavedSticker
 
 _URL = re.compile(r"https?://[^\s，。！？；、（）【】《》「」“”<>]+", re.I)
 _INLINE = re.compile(
@@ -177,7 +178,7 @@ def _fit(
 
 def bubbles(
     text: str,
-    stickers: dict[str, Path],
+    stickers: dict[str, Path | SavedSticker],
     chat: Chat,
     *,
     group: bool = False,
@@ -216,6 +217,7 @@ def bubbles(
                                 markdown=True,
                             )
                         )
+                mixed = _one_sticker(mixed)
                 if len(mixed) <= limit:
                     return mixed
             # When separate sends would exceed QQ's reply quota, preserve all the code
@@ -244,6 +246,7 @@ def bubbles(
             parts.extend(
                 _wrap(token.strip(), size, mode, prefix if not parts else "", markdown=markdown)
             )
+    parts = _one_sticker(parts)
     # A few words split into several notifications read poorly, especially in
     # groups. Preserve deliberate short/plain mode, stickers and long answers.
     if style == "smart" and len(parts) > 1 and all(isinstance(p, str) for p in parts):
@@ -258,6 +261,18 @@ def bubbles(
         mode = "packed" if len(original) <= size * limit else "plain"
         parts = _wrap(original, size, mode, prefix, markdown=markdown)
     return _fit(parts, size, limit, prefix, markdown=markdown)
+
+
+def _one_sticker(parts: list[Bubble]) -> list[Bubble]:
+    chosen = False
+    result = []
+    for part in parts:
+        if isinstance(part, Path | SavedSticker):
+            if chosen:
+                continue
+            chosen = True
+        result.append(part)
+    return result
 
 
 def fit_stream(

@@ -238,6 +238,7 @@ class Chat(Options):
     bubble_delay_ms: int = Field(250, ge=0, le=5000)
     group_context: dict[OpenID, Annotated[int, Field(ge=1, le=100)]] = {}
     proactive_groups: list[OpenID] = []
+    sticker_budget_usd: float = Field(0.0, ge=0, le=100, allow_inf_nan=False)
     group_context_chars: int = Field(2000, ge=128, le=8000)
     group_context_seconds: int = Field(1800, ge=60, le=86400)
     reply_to_bot: bool = True
@@ -666,6 +667,11 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raw["qq"]["group_file_groups"] = [group.strip() for group in groups.split(",")]
     if groups := values.get("KASUMI_PROACTIVE_GROUPS"):
         raw["chat"]["proactive_groups"] = [group.strip() for group in groups.split(",")]
+    if amount := values.get("KASUMI_STICKER_BUDGET_USD"):
+        try:
+            raw["chat"]["sticker_budget_usd"] = float(amount)
+        except ValueError:
+            raise ConfigError("KASUMI_STICKER_BUDGET_USD 应为每月美元金额。") from None
     try:
         return Settings.model_validate(raw)
     except ValidationError as exc:

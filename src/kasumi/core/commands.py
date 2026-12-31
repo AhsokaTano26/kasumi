@@ -24,6 +24,8 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a model · /a model remote · /a model switch 模型名
 /a id  查看当前 OpenID
 /a image 目录别名/文件名  发送已授权的本地图片
+/a sticker add [序号]  附图或引用图片收藏，所有聊天可用
+/a sticker list [页码] · /a sticker status  查看收藏和标注预算
 /a qq  管理帮助（主人私聊）
 /a members [关键词]  在已开启的群查询本群成员
 /a request 内容  向主人登记请求（需开启）
@@ -49,6 +51,7 @@ _COMMANDS = {
     "read",
     "id",
     "image",
+    "sticker",
     "ls",
     "last",
     "status",
@@ -76,6 +79,8 @@ _ALIASES = {
     "帮助": "help",
     "limit": "quota",
     "额度": "quota",
+    "stickers": "sticker",
+    "表情": "sticker",
 }
 
 
@@ -214,6 +219,42 @@ def diagnosis(message: Message) -> Command | None:
     return None
 
 
+_COLLECT = re.compile(
+    r"(?:(?:kasumi|香橙|香澄)[，,]?)?(?:请|麻烦)?你?(?:帮我)?"
+    r"(?:(?:把|将)?(?P<before>这[个张只]?|第[0-9]{1,2}张)?(?:图片?|表情包?)?"
+    r"(?:收藏|收录)(?:一下|起来|下来)?(?:为|成|到|进)?(?:表情包?库?)?"
+    r"|(?:收藏|收录)(?:一下)?(?P<after>这[个张只]?|第[0-9]{1,2}张)(?:图片?|表情包?)?"
+    r"|(?:收藏|收录|保存|添加)(?:一下)?(?P<as_sticker>这[个张只]?|第[0-9]{1,2}张)?"
+    r"(?:图片?)?(?:到|为|成|进)?表情包?库?"
+    r"|(?:把|将)?(?P<add>这[个张只]?|第[0-9]{1,2}张)?(?:图片?|表情包?)?"
+    r"(?:加入|加到|添加到|存入|存到|放进)表情包?库)"
+    r"(?:吧|哦|啦)?[。！!~～]*",
+    re.I,
+)
+
+
+def collect_request(message: Message) -> Command | None:
+    """An explicit request in the original QQ envelope, never text from a quote."""
+    if (
+        not message.id.strip()
+        or message.ambient
+        or message.record_only
+        or message.archive_number
+        or message.handoff
+        or len(message.text) > 64
+    ):
+        return None
+    text = re.sub(r"[ \t　]+", "", message.text.strip())
+    if "表情" not in text and not (
+        message.images or message.ref or any(f.kind == "gif" for f in message.files)
+    ):
+        return None
+    if match := _COLLECT.fullmatch(text):
+        selected = next((g for g in match.groups() if g and g.startswith("第")), None)
+        return Command("sticker", f"add {selected[1:-1]}" if selected else "add")
+    return None
+
+
 def parse_incoming(message: Message, *, owner: bool = False) -> Command | None:
     """Authorize slash commands before the natural-language workflows.
 
@@ -222,6 +263,8 @@ def parse_incoming(message: Message, *, owner: bool = False) -> Command | None:
     """
     if command := parse(message.text):
         return command if owner or command == QUOTA_QUERY else DENIED
+    if command := collect_request(message):
+        return command if owner else DENIED
     if not direct_text(message) or len(message.text) > 800:
         return None
     text = message.text.strip()

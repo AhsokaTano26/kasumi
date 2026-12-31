@@ -12,6 +12,7 @@ from typing import NamedTuple
 from kasumi.core.attachments import attachment_labels
 from kasumi.core.background import Queue, Wake
 from kasumi.core.memory import Notebook
+from kasumi.core.sticker_store import install as install_stickers
 
 
 class Session(NamedTuple):
@@ -105,6 +106,7 @@ class Store:
             );
         """)
         install_quota(self.db)
+        install_stickers(self.db)
         self.memory = Notebook(self.db)
         self.background = Queue(self.db)
         self.next_cleanup = 0

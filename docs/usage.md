@@ -14,6 +14,11 @@
 | --- | --- |
 | `/a` 或 `/a help` | 列出帮助 |
 | `/a id` | 私聊显示本人的 OpenID 和身份，群内仅显示本人的 OpenID 和群 OpenID |
+| `/a sticker add [序号]` | 附图或引用图片后加入[共享表情库](configuration.md#表情库)。多张图从 1 开始选 |
+| `/a sticker list [页码]` · `/a sticker show #编号` | 查看收藏的标题、简介、发送次数，或预览一张已启用的表情 |
+| `/a sticker disable #编号` · `/a sticker enable #编号` | 立即停用或恢复指定收藏 |
+| `/a sticker remove #编号 confirm` | 永久删除指定收藏，不影响已发的 QQ 消息 |
+| `/a sticker status` | 查看容量、发送次数和独立标注预算 |
 | `/a diagnose` | [开启只读排查](operations.md#只读排查)后，主人私聊查看统计，群内直接 @ 只给结论，不调用模型 |
 | `/a diagnose 问题` 或「查一下运行日志和源码」 | 主人私聊或群内直接 @，按需查看脱敏日志和经核验的源码。可问「最近图片读取失败的原因」 |
 | `改代码：需求` 或 `/a code request 需求` | [启用改码](operations.md#主人授权改码)后，主人直接发起，其他人仅可用自然语言提交待审批申请 |

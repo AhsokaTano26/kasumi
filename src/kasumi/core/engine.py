@@ -17,6 +17,7 @@ from kasumi.config import Settings
 from kasumi.core.attachments import DOCUMENTS, MOTION, DocumentError
 from kasumi.core.bubbles import clean_reply, has_code
 from kasumi.core.chime import Chimes
+from kasumi.core.collection import Collection
 from kasumi.core.commands import (
     DENIED,
     DENIED_NOTICE,
@@ -48,6 +49,7 @@ from kasumi.core.live import LiveReply
 from kasumi.core.local_images import IMAGE_MARKER, LocalImage, folders, select
 from kasumi.core.quota import QuotaExceeded, Quotas, rate_exempt
 from kasumi.core.sessions import Store
+from kasumi.core.sticker_store import MARKER, SavedSticker
 from kasumi.core.turns import (
     Job,
     Pending,
@@ -84,6 +86,7 @@ class Engine:
         self.quotas = Quotas(config, store.db)
         self.groups = GroupContext(config.chat)
         self.chimes = Chimes(self)
+        self.collection = Collection(config, store.db, channel, model)
         self.group_files = GroupFiles(config, channel)
         if admin:
             admin.archive.on_clear = self._clear_context
@@ -187,6 +190,7 @@ class Engine:
         self.chimes.interrupt(peer)
         self.groups.clear(peer, whole)
         self.group_files.clear(peer, whole)
+        self.collection.clear(peer, whole)
 
     def submit(self, message: Message) -> None:
         peer = message.peer
@@ -260,6 +264,7 @@ class Engine:
                 if not self.store.accept(peer.key, message.id, message.index):
                     return filtered("重复消息")
                 if context:
+                    self.collection.remember(message)
                     self.group_files.remember(message)
                     self.groups.add(message)
                 if self.admin:
@@ -301,6 +306,7 @@ class Engine:
         elif private_identity_question(message, self.config.access):
             self._notice(message, "这件事我只在和本人私聊时说哦♪")
         elif not self.groups.repeated(message):
+            self.collection.remember(message)
             self.group_files.remember(message)
             self._debounce(self.groups.add(message))
         else:
@@ -328,6 +334,9 @@ class Engine:
         context = await asyncio.to_thread(
             persona, self.config.home, message.peer, self.config.access
         )
+        if match := MARKER.search(answer):
+            sticker = SavedSticker(int(match[1]), message.peer, self.config, self.store.db)
+            context.stickers["#" + match[1]] = sticker
         parts = bubbles(
             answer,
             context.stickers,
@@ -547,6 +556,9 @@ class Engine:
                 else:
                     self._spawn(self.restart.request(self.channel, message))
                     return
+            case "sticker":
+                self._spawn(self.collection.handle(message, arg))
+                return
             case "image":
                 roots = folders(self.config, peer)
                 if not roots:
@@ -1052,6 +1064,8 @@ class Engine:
                 receipts.extend(tail or ())
             for i, part in enumerate(parts):
                 receipt = receipts[i] if receipts and i < len(receipts) else Receipt()
+                if isinstance(part, SavedSticker) and not receipt.id:
+                    continue
                 body = (
                     part
                     if isinstance(part, str)

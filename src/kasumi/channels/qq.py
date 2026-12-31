@@ -30,6 +30,8 @@ from kasumi.core.drawing import GeneratedImage, ImageUploadError
 from kasumi.core.image_errors import ImageFailure
 from kasumi.core.live import StreamUnavailable
 from kasumi.core.local_images import DIRECT_LIMIT, LocalImage
+from kasumi.core.sticker_store import SavedSticker, Unavailable
+from kasumi.core.stickers import MAX_BYTES as STICKER_BYTES
 
 API = "https://api.bot.qq.com"
 log = logging.getLogger(__name__)
@@ -231,7 +233,7 @@ class QQClient(AbstractAsyncContextManager):
             path.parent.is_symlink()
             or path.is_symlink()
             or not path.is_file()
-            or path.stat().st_size > 4_000_000
+            or path.stat().st_size > STICKER_BYTES
         ):
             raise QQError("表情不可用")
         data = path.read_bytes()
@@ -239,10 +241,20 @@ class QQClient(AbstractAsyncContextManager):
             raise QQError("无效表情")
         return data
 
+    @staticmethod
+    def _saved_sticker(sticker: SavedSticker) -> bytes:
+        # The SQLite connection belongs to the event loop. No filesystem paths here.
+        data = sticker.payload()
+        if len(data) > STICKER_BYTES or not (
+            _image_type(data) or data.startswith((b"GIF87a", b"GIF89a"))
+        ):
+            raise Unavailable
+        return data
+
     async def _upload(
         self,
         target: str,
-        path: Path | LocalImage | GeneratedImage,
+        path: Path | LocalImage | GeneratedImage | SavedSticker,
         *,
         guard: Callable[[], None] | None = None,
     ) -> str:
@@ -253,6 +265,8 @@ class QQClient(AbstractAsyncContextManager):
                     raise QQError("生成图片不能上传")
             elif isinstance(path, LocalImage):
                 data = await asyncio.to_thread(path.read)
+            elif isinstance(path, SavedSticker):
+                data = self._saved_sticker(path)
             else:
                 data = await asyncio.to_thread(self._read_sticker, path)
             payload = {
@@ -435,13 +449,32 @@ class QQClient(AbstractAsyncContextManager):
                 target_ref = message.index
             if seq == message.seq and target_ref:
                 data["message_reference"] = {"message_id": target_ref}
-            if isinstance(part, (Path, LocalImage, GeneratedImage)):
+            guard = message.delivery_guard
+            if isinstance(part, SavedSticker):
+                if part.peer != peer or peer.bot != self.config.app_id:
+                    raise QQError("表情不属于当前回复。")
+
+                def guard(sticker=part):
+                    if message.delivery_guard:
+                        message.delivery_guard()
+                    sticker.check()
+
+            if isinstance(part, (Path, LocalImage, GeneratedImage, SavedSticker)):
                 try:
-                    info = await self._upload(_target(peer), part)
+                    info = await self._upload(_target(peer), part, guard=guard)
+                except Unavailable:
+                    receipts.append(Receipt())
+                    continue
                 except (QQError, httpx.HTTPError, OSError, ValueError) as exc:
                     if isinstance(part, GeneratedImage):
                         log.warning("QQ 生成图片上传失败 %s %s", message.log_id, type(exc).__name__)
                         raise ImageUploadError from None
+                    if isinstance(part, SavedSticker) and (
+                        len(parts) > 1 or message.delivery_guard
+                    ):
+                        log.warning("QQ 表情上传失败 %s，跳过配图", message.log_id)
+                        receipts.append(Receipt())
+                        continue
                     log.warning("QQ 图片上传失败，改用文字")
                     data.update(
                         msg_type=0,
@@ -465,9 +498,10 @@ class QQClient(AbstractAsyncContextManager):
                     content=markdown.fallback(part) if message.markdown else plain_text(part),
                 )
             try:
-                result = await self._post_message(
-                    peer, data, log_id=message.log_id, guard=message.delivery_guard
-                )
+                result = await self._post_message(peer, data, log_id=message.log_id, guard=guard)
+            except Unavailable:
+                receipts.append(Receipt())
+                continue
             except MarkdownRejected:
                 body = data.pop("markdown")["content"]
                 log.info("改发纯文本 %s seq=%d QQ 拒绝 Markdown", message.log_id, seq)
@@ -476,13 +510,15 @@ class QQClient(AbstractAsyncContextManager):
                     peer, data, log_id=message.log_id, guard=message.delivery_guard
                 )
             body = data.get("markdown", data).get(
-                "content", "[表情]" if isinstance(part, Path) else "[图片]"
+                "content", "[表情]" if isinstance(part, (Path, SavedSticker)) else "[图片]"
             )
             receipts.append(
                 self._record(
                     message, result, body, data.get("message_reference", {}).get("message_id", "")
                 )
             )
+            if isinstance(part, SavedSticker) and data["msg_type"] == 7 and receipts[-1].id:
+                part.delivered()
         return receipts
 
     async def _read_media(
@@ -559,6 +595,17 @@ class QQClient(AbstractAsyncContextManager):
             return await self._read_media(url, limit)
         except _MediaError as error:
             log.warning("QQ 附件读取失败 原因=%s", error)
+            return None
+
+    async def load_sticker(self, file: Attachment) -> bytes | None:
+        """Only an explicitly selected image, including a GIF in its original form."""
+        limit = min(self.config.max_image_bytes, STICKER_BYTES)
+        if not self.config.images or file.kind not in {"image", "gif"} or file.size > limit:
+            return None
+        try:
+            return await self._read_media(file.url, limit, image=True, document=True)
+        except _MediaError as error:
+            log.warning("QQ 收藏图片读取失败 原因=%s", error)
             return None
 
     async def _load_image(

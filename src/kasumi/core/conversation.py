@@ -11,6 +11,7 @@ from kasumi.config import TEMPLATES, Access, Scope, Settings
 from kasumi.core.bubbles import Bubble as Bubble
 from kasumi.core.bubbles import bubbles as bubbles
 from kasumi.core.image_errors import ImageFailure
+from kasumi.core.sticker_store import SavedSticker
 from kasumi.core.stickers import catalogue
 
 # A transport and buffering bound, independent of the selected model's tokenizer.
@@ -188,12 +189,13 @@ class Channel(Protocol):
     async def load_voice(self, url: str) -> bytes | None: ...
     async def load_attachment(self, file: Attachment) -> str | None: ...
     async def load_group_file(self, group: str, file: Attachment) -> str: ...
+    async def load_sticker(self, file: Attachment) -> bytes | None: ...
 
 
 @dataclass(frozen=True)
 class Persona:
     instructions: str
-    stickers: dict[str, Path]
+    stickers: dict[str, Path | SavedSticker]
     stable: str = field(default="", repr=False)
 
 

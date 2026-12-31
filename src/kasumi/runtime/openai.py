@@ -228,6 +228,9 @@ class Runtime(AbstractAsyncContextManager):
     async def observe(self, options: dict) -> tuple[str, dict[str, int]]:
         return await self._structured(options, "整理记忆")
 
+    async def label_sticker(self, options: dict, log_id: str) -> tuple[str, dict[str, int]]:
+        return await self._structured(options, "表情标注", log_id)
+
     async def chime(self, options: dict, log_id: str) -> tuple[str, dict[str, int]]:
         return await self._structured(options, "群聊接话", log_id)
 
