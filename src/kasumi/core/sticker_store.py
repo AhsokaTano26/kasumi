@@ -5,6 +5,7 @@ import logging
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from zlib import crc32
@@ -147,6 +148,7 @@ def menu(
     *,
     recent: str = "",
     proactive: bool = False,
+    exclude: Callable[[int], bool] | None = None,
 ) -> Menu:
     """Shortlist by relevance and variety. The model alone decides whether and what to send."""
     if not peer.bot or peer.bot != cfg.qq.app_id or not peer.allowed(cfg.access) or limit <= 0:
@@ -166,6 +168,8 @@ def menu(
     cutoff = int(time.time()) - REPEAT_SECONDS
     ranked = []
     for n, title, description, last, *tags in rows:
+        if exclude and exclude(n):
+            continue
         named = title.casefold() in current.text
         repeat = not proactive and (str(n) in requested or (named and "发" in current.text))
         if last is not None and last > cutoff and not repeat:
