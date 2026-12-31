@@ -325,6 +325,8 @@ class _Summary:
                     self.events["resumed_records"] += 1
             if tags.get("工具后置") == "1":
                 self.events["late_tools_records"] += 1
+            if tags.get("跳过个人写入") == "1":
+                self.events["cold_trimmed"] += 1
             if rule := _RULE_LOCATIONS.get(tags.get("历史规则")):
                 self.events[rule] += 1
             for kind in ("cache_hit", "cache_miss", "comparison_response_not_found", "unavailable"):

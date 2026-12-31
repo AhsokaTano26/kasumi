@@ -78,6 +78,47 @@ def cost(model: str, usage: dict[str, int], searches: int = 0) -> int:
     return total + searches * SEARCH
 
 
+@dataclass(frozen=True)
+class CacheValue:
+    total: int
+    credit: int
+    premium: int
+
+
+def cache_value(model: str, rounds: list[dict[str, int]], searches: int) -> CacheValue | None:
+    """Standard price estimate per response vs identical input with no reads or writes."""
+    if not rounds or re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model) not in _STANDARD:
+        return None
+    total = searches * SEARCH
+    credit = premium = 0
+    for usage in rounds:
+        inp = usage.get("input_tokens", -1)
+        read = usage.get("cached_tokens", -1)
+        written = usage.get("cache_write_tokens", -1)
+        short = usage.get("ttl_30m_tokens")
+        long = usage.get("ttl_12h_tokens")
+        if (
+            inp <= 0
+            or read < 0
+            or written < 0
+            or read + written > inp
+            or usage.get("output_tokens", -1) < 0
+        ):
+            return None
+        # An unreported split may include premium long writes. Never silently
+        # count them as short writes, or guess a missing read counter is zero.
+        if (short or 0) < 0 or (long or 0) < 0 or (short or 0) + (long or 0) != written:
+            return None
+        price = rates(model, inp)
+        actual = cost(model, usage)
+        saved = read * (price.input - price.cached)
+        plain = inp * price.input + usage["output_tokens"] * price.output
+        total += actual
+        credit += saved
+        premium += actual - plain + saved
+    return CacheValue(total, credit, premium)
+
+
 def _tokens(item: object) -> int:
     """Local admission estimate only. Never serialize a second copy of media or call the API."""
     if isinstance(item, str):

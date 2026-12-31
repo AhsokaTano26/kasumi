@@ -7,7 +7,7 @@ import unicodedata
 from pathlib import Path
 from typing import TextIO
 
-from kasumi.metrics import cache_label
+from kasumi.metrics import cache_cost_label, cache_label
 from kasumi.panel_log import LogFeed
 
 LOGO = (
@@ -127,6 +127,8 @@ def render(
             line(f"搜索   {number('searches')} 次", cache_label(stats)),
         )
     )
+    if len(rows) + 2 <= height and (cost := cache_cost_label(stats)):
+        rows.append(line(cost))
     if len(rows) + 2 <= height:
         rows.append(line("─" * room, tone=244))
     return "\n".join([*rows[: height - 1], foot])

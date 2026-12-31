@@ -408,6 +408,7 @@ class Comparison:
     window_phase: int | None
     sections: _Sections | None
     rule_location: str
+    cold_trimmed: bool = False
 
     @property
     def deferred(self) -> bool:
@@ -674,6 +675,18 @@ class PromptCache:
             messages[0]["content"][0]["prompt_cache_breakpoint"]["ttl"] = "12h"
         previous = self._seen.get(request.cache_scope)
         active = self._hash(tools if available is None else available)
+        # After two short TTLs without a completed turn, avoid buying a first
+        # personal write. Keep the exact input and all shared lookup points.
+        # A follow-up, including a tool continuation, uses normal marks again.
+        cold_trimmed = False
+        if previous is None and (request.idle_seconds or 0) >= 2 * _SHORT:
+            for i in marked.copy():
+                kind = layout[i + 1][0]
+                if kind == "工具说明" or (kind == "群摘录" and not request.room_single_reader):
+                    continue
+                messages[i]["content"][0].pop("prompt_cache_breakpoint")
+                marked.remove(i)
+                cold_trimmed = True
         streak = 0
         if history and marked and layout[marked[-1] + 1][0] == "历史证据":
             streak = _changing_evidence(previous, layout, active, now) + 1
@@ -720,6 +733,7 @@ class PromptCache:
             window_phase=window_phase,
             sections=sections,
             rule_location=rule_location,
+            cold_trimmed=cold_trimmed,
         )
 
     def finish(self, comparison: Comparison, response, log_id: str):
@@ -797,7 +811,7 @@ class PromptCache:
             "input_tokens=%s cached_tokens=%s cache_write_tokens=%s "
             "diagnostic=%s reason=%s comparison_reusable_tokens=%s cache_missed_tokens=%s "
             "前缀时长=%s 背景断点=%d 群分块=%d 档案分段=%d 证据分段=%d 断点对齐=%d 工具后置=%d "
-            "跨轮对齐=%d 跳过证据断点=%d 历史附录=%d 资料后置=%d 历史规则=%s",
+            "跨轮对齐=%d 跳过证据断点=%d 历史附录=%d 资料后置=%d 历史规则=%s 跳过个人写入=%d",
             log_id,
             comparison.history,
             common,
@@ -822,4 +836,5 @@ class PromptCache:
             comparison.appendix,
             int(comparison.deferred),
             comparison.rule_location,
+            int(comparison.cold_trimmed),
         )

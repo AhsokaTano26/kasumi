@@ -261,7 +261,7 @@ class AgentHarness:
             context.extend((msg.handoff, *turn.excerpts, *turn.context))
         room = turn.room if not turn.background else GroupExcerpt()
         background = _join(recalled, hints.text if hints else "", *context, room.text)
-        offset, history = self.store.window(peer.key, turn.sid)
+        offset, history, idle = self.store.timed_window(peer.key, turn.sid)
         evidence = (
             await channel.recall.context(msg, history, background, turn.sid) if channel else None
         )
@@ -419,6 +419,7 @@ class AgentHarness:
             stable_chars=len(stable),
             history_offset=offset,
             history_full=bool(history) and len(history) == self.store.turns,
+            idle_seconds=idle,
             cache_context=sourced,
             concise=concise,
             drawing_blocked=not (turn.background or turn.file_check or drawing)

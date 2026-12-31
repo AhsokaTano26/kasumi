@@ -14,7 +14,7 @@ from pathlib import Path
 
 from kasumi.config import Settings, config_files
 from kasumi.dashboard import Screen
-from kasumi.metrics import cache_label
+from kasumi.metrics import cache_cost_label, cache_label
 from kasumi.release import Failure, Manager, PanelClosed, release_name, run_step
 from kasumi.service import (
     LAUNCH_ENV,
@@ -387,6 +387,8 @@ def execute(settings: Settings, args) -> int:
             print(detail)
             if stats := host.health.snapshot(launch).get("stats"):
                 print(cache_label(stats))
+                if cost := cache_cost_label(stats):
+                    print(cost)
             return code
         panel = None
         with ExitStack() as lifetime:

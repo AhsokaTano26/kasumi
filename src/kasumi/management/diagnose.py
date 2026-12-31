@@ -15,7 +15,7 @@ from kasumi.config import ConfigError, Options, Settings, Tools, load
 from kasumi.core.commands import diagnosis, direct_text, parse_incoming
 from kasumi.core.conversation import Channel, Message, Peer
 from kasumi.editing.workspace import Snapshot
-from kasumi.metrics import Counters, cache_label
+from kasumi.metrics import Counters, cache_cost_label, cache_label
 from kasumi.runtime import Backend, ModelError, Request
 from kasumi.tools import Function, Toolbox
 from kasumi.tools.inspection import private_line, runtime_source
@@ -320,6 +320,8 @@ class Report:
             f"模型调用 {live['calls']} 次，失败 {live['failed']} 次。",
             f"{cache_label(live)}，有效样本 {live['cache_records']} 次。",
         ]
+        if cost := cache_cost_label(live):
+            result.append(cost)
         if live["write_records"]:
             result.append(
                 f"其中 {live['write_records']} 次报告缓存写入，共 {live['cache_written']:,} Token。"
@@ -341,6 +343,8 @@ class Report:
                 f"群发言分块 {current.get('room_records', 0)} 次，"
                 f"首处差异在群摘录 {current.get('room_changed', 0)} 次。"
             )
+        if current.get("cold_trimmed"):
+            result.append(f"低频会话跳过个人缓存写入 {current['cold_trimmed']} 次。")
         if current.get("aligned_records") or current.get("late_tools_records"):
             result.append(
                 f"请求中断点对齐 {current.get('aligned_records', 0)} 次，"

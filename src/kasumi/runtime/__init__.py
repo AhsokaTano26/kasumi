@@ -54,6 +54,8 @@ class Request:
     room_single_reader: bool = False
     # Public conditional rules only. Material, targets and privileges stay live.
     history_rules: str = field(default="", repr=False)
+    # Age of this exact personal conversation, never provider metadata.
+    idle_seconds: int | None = field(default=None, repr=False, compare=False)
 
 
 class ModelError(Exception):

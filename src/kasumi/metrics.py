@@ -27,6 +27,10 @@ class Counters:
     cached: int = 0
     cache_written: int = 0
     write_records: int = 0
+    priced_records: int = 0
+    chat_cost: int = 0
+    read_credit: int = 0
+    write_premium: int = 0
 
     def cache(self, rounds: list[dict[str, int]]):
         """Count whole successful text generations, with the same denominator as the log."""
@@ -80,6 +84,30 @@ def cache_label(stats: dict[str, int]) -> str:
     if total and 0 <= read <= total:
         return f"缓存命中 {read / total:.1%}  读取 {read:,} / {total:,}"
     return "缓存命中 –"
+
+
+def cache_cost_label(stats: dict[str, int]) -> str:
+    """Only complete, priced main generations, in billionths of a dollar."""
+    count = stats.get("priced_records", 0)
+    samples = stats.get("cache_records", 0)
+    if (
+        not 0 < count <= samples
+        or not {"read_credit", "write_premium", "chat_cost"} <= stats.keys()
+    ):
+        return ""
+
+    def amount(value: int) -> str:
+        return f"${value / 1e9:.4f}" if value < 1_000_000_000 else f"${value / 1e9:.2f}"
+
+    saved = stats["read_credit"]
+    extra = stats["write_premium"]
+    net = saved - extra
+    word = "净省" if net >= 0 else "净增"
+    coverage = "" if count == samples else f" ({count}/{samples})"
+    return (
+        f"缓存{word} {amount(abs(net))}  读取省 {amount(saved)}  写入溢价 {amount(extra)}"
+        f"  对话约 {amount(stats['chat_cost'])}{coverage}"
+    )
 
 
 @contextmanager

@@ -259,13 +259,23 @@ class Store:
 
     def window(self, peer: str, sid: str) -> tuple[int, History]:
         """Absolute start offset and retained turns from the same SQLite snapshot."""
+        offset, history, _ = self.timed_window(peer, sid)
+        return offset, history
+
+    def timed_window(self, peer: str, sid: str) -> tuple[int, History, int | None]:
         row = self.db.execute(
-            "SELECT turns,history FROM sessions WHERE peer=? AND id=?", (peer, sid)
+            """SELECT s.turns,s.history,m.updated FROM sessions s LEFT JOIN session_meta m
+            ON s.id=m.id AND m.peer=s.peer WHERE s.peer=? AND s.id=?""",
+            (peer, sid),
         ).fetchone()
         if not row:
-            return 0, []
+            return 0, [], None
         kept = self._trim(json.loads(row[1]))
-        return max(0, row[0] - len(kept)), kept
+        # Very old session_meta migrations used rowid rather than epoch nanoseconds.
+        idle = None
+        if row[0] and row[2] and row[2] >= 10**18:
+            idle = max(0, (time.time_ns() - row[2]) // 1_000_000_000)
+        return max(0, row[0] - len(kept)), kept, idle
 
     def notes(self, peer: str, sid: str) -> tuple[int, list[str]]:
         if not self.retains_history:

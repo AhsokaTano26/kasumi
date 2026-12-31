@@ -196,10 +196,20 @@ class ModelLog:
         failure = exc is not None and not isinstance(
             exc, (asyncio.CancelledError, quota.QuotaExceeded)
         )
+        value = (
+            pricing.cache_value(self.model, self.rounds, self.search_calls)
+            if self.kind == "生成" and exc_type is None and self.observed == len(self.rounds)
+            else None
+        )
         if stats := metrics.current.get():
             stats.model(self.elapsed, failure, self.search_calls, self.rounds)
             if self.kind == "生成" and exc_type is None:
                 stats.cache(self.rounds)
+                if value:
+                    stats.priced_records += 1
+                    stats.chat_cost += value.total
+                    stats.read_credit += value.credit
+                    stats.write_premium += value.premium
         if isinstance(exc, asyncio.CancelledError):
             result = "取消"
         elif isinstance(exc, quota.QuotaExceeded):
@@ -235,6 +245,13 @@ class ModelLog:
             )
             if self.deferred_context:
                 breakdown += f" 资料后置=1 首轮写入={first.get('cache_write_tokens', '-')}"
+            if value:
+                breakdown += (
+                    f" 对话估算美元={value.total / pricing.USD:.9f}"
+                    f" 读取节省美元={value.credit / pricing.USD:.9f}"
+                    f" 写入溢价美元={value.premium / pricing.USD:.9f}"
+                    f" 缓存净省美元={(value.credit - value.premium) / pricing.USD:.9f}"
+                )
         log.log(
             logging.WARNING if failure else logging.INFO,
             "%s %s%s model=%s%s%s 模型耗时=%dms 轮次=%d 用量返回=%d/%d "
