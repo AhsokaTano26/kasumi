@@ -51,6 +51,11 @@ _STANDARD = {
 }
 
 
+def priced_text_model(model: str) -> bool:
+    name = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model)
+    return name in _STANDARD and not (name.startswith("gpt-image-") or "transcribe" in name)
+
+
 def rates(model: str, tokens: int) -> Rates:
     name = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model)
     price = _STANDARD.get(name, _ASTRA)
@@ -87,7 +92,7 @@ class CacheValue:
 
 def cache_value(model: str, rounds: list[dict[str, int]], searches: int) -> CacheValue | None:
     """Standard price estimate per response vs identical input with no reads or writes."""
-    if not rounds or re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model) not in _STANDARD:
+    if not rounds or not priced_text_model(model):
         return None
     total = searches * SEARCH
     credit = premium = 0

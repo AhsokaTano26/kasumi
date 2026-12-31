@@ -19,6 +19,7 @@
 | `/a sticker disable #编号` · `/a sticker enable #编号` | 立即停用或恢复指定收藏 |
 | `/a sticker remove #编号 confirm` | 永久删除指定收藏，不影响已发的 QQ 消息 |
 | `/a sticker status` | 查看容量、发送次数和独立标注预算 |
+| `/a sticker relabel #编号` | 让主模型重新理解这张已启用的表情，成功后替换说明和标签，计入标注预算 |
 | `/a diagnose` | [开启只读排查](operations.md#只读排查)后，主人私聊查看统计，群内直接 @ 只给结论，不调用模型 |
 | `/a diagnose 问题` 或「查一下运行日志和源码」 | 主人私聊或群内直接 @，按需查看脱敏日志和经核验的源码。可问「最近图片读取失败的原因」 |
 | `改代码：需求` 或 `/a code request 需求` | [启用改码](operations.md#主人授权改码)后，主人直接发起，其他人仅可用自然语言提交待审批申请 |

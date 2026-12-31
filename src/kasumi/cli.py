@@ -75,7 +75,7 @@ def qq_features(settings: Settings) -> str:
         f" · {features(settings)}"
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
         f" · {chime}"
-        f" · 表情收藏 标注预算每月 ${settings.chat.sticker_budget_usd:g}"
+        f" · 表情收藏 标注预算每月 ${settings.chat.sticker_budget_usd:g} · 标注主模型 {settings.openai.model}"
         f" · 群文件阅读 直接 @ 授权 {len(set(settings.qq.group_file_groups))} 个群"
         f"（本地提取，单份 {settings.qq.max_group_file_bytes:,} 字节，每轮 {settings.qq.group_file_chars:,} 字）"
         f" · 主人授权改码 {flag(settings.service.self_edit and bool(settings.access.owners))}"

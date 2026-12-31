@@ -357,7 +357,16 @@ class Chimes:
         amount = None
         token = quota.current.set(None)
         try:
-            choices = menu(self.db, self.cfg, msg.peer, lines[-1].text, msg.id, limit=4)
+            choices = menu(
+                self.db,
+                self.cfg,
+                msg.peer,
+                lines[-1].text,
+                msg.id,
+                limit=4,
+                recent="\n".join(line.text for line in lines[:-1]),
+                proactive=True,
+            )
             async with asyncio.timeout(14):
                 raw, usage = await self.engine.model.chime(
                     options(lines, slot.sent, choices.text), msg.log_id

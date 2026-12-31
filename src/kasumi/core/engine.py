@@ -335,7 +335,9 @@ class Engine:
             persona, self.config.home, message.peer, self.config.access
         )
         if match := MARKER.search(answer):
-            sticker = SavedSticker(int(match[1]), message.peer, self.config, self.store.db)
+            sticker = SavedSticker(
+                int(match[1]), message.peer, self.config, self.store.db, repeat=True
+            )
             context.stickers["#" + match[1]] = sticker
         parts = bubbles(
             answer,

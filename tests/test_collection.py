@@ -27,9 +27,19 @@ from kasumi.core.budget import BEIJING
 from kasumi.core.commands import DENIED, DENIED_NOTICE, parse_incoming
 from kasumi.core.conversation import Attachment, Message, Peer
 from kasumi.core.sessions import Store
+from kasumi.runtime import pricing
 
 URL = "https://gchat.qpic.cn/pic?private-token=redacted"
-LABEL = {"shareable": True, "title": "星星眼", "description": "眼里有星星，适合表达期待和心动。"}
+LABEL = {
+    "shareable": True,
+    "title": "星星眼",
+    "description": "眼里有星星，适合表达期待和心动。",
+    "emotion": "期待",
+    "scene": "盼新作上线",
+    "tone": "兴奋",
+    "intensity": 2,
+    "keywords": ["好想要", "快点上线"],
+}
 USAGE = {"input_tokens": 400, "output_tokens": 50, "total_tokens": 450}
 REPLY = json.dumps(LABEL, ensure_ascii=False)
 SECOND = Peer("123", "bob", "g2")
@@ -180,7 +190,7 @@ async def test_group_quote_and_real_responses_client_to_another_group_and_privat
         assert count(app) == 1 and not app.model.prompts
         assert "已收藏 #1" in calls[-1][2]["content"] and "所有聊天可用" in calls[-1][2]["content"]
         [job] = jobs
-        assert job["model"] == "gpt-6-luna" and job["store"] is False
+        assert job["model"] == app.config.openai.model == "gpt-5.4-mini" and job["store"] is False
         assert "tools" not in job and job["text"]["format"]["strict"]
         image = job["input"][0]["content"][1]
         assert image["detail"] == "low" and image["image_url"].startswith("data:image/jpeg;base64,")
@@ -192,7 +202,10 @@ async def test_group_quote_and_real_responses_client_to_another_group_and_privat
         )
         assert "private-token" not in caplog.text and "星星眼" not in caplog.text
         db = app.store.db
-        assert db.execute("SELECT amount,settled FROM sticker_spend").fetchone() == (65000, 1)
+        assert db.execute("SELECT amount,settled FROM sticker_spend").fetchone() == (
+            pricing.cost(app.config.openai.model, USAGE),
+            1,
+        )
         assert db.execute("SELECT count(*) FROM quota_usage").fetchone() == (0,)
         assert db.execute("SELECT count(*) FROM memory_spend").fetchone() == (0,)
         assert "星星眼" in await send("/a sticker list")
@@ -302,7 +315,9 @@ async def test_invalid_labels_and_errors_are_not_published(tmp_path, result, cap
             "SELECT amount,settled FROM sticker_spend"
         ).fetchone()
         assert (amount, settled) == (
-            (labels.HOLD, 0) if isinstance(result, Exception) else (65000, 1)
+            (labels.hold(app.config.openai.model), 0)
+            if isinstance(result, Exception)
+            else (pricing.cost(app.config.openai.model, USAGE), 1)
         )
         assert "SECRET-FAILURE" not in caplog.text + str(ch.answer("m"))
 
@@ -351,7 +366,7 @@ async def test_revocation_during_label_and_failed_usage_report(tmp_path):
         await app.drain()
         assert not count(app) and not ch.messages
         assert app.store.db.execute("SELECT amount,settled FROM sticker_spend").fetchone() == (
-            labels.HOLD,
+            labels.hold(app.config.openai.model),
             0,
         )
 
@@ -362,7 +377,7 @@ async def test_monthly_budget_persists_and_rolls_over_on_the_configured_day(tmp_
     async with owner_chat(tmp_path) as (_, app, model, _, _):
         cfg = app.config
         cfg.memory.observer.reset_day = 11
-        cfg.chat.sticker_budget_usd = labels.HOLD / 1e9
+        cfg.chat.sticker_budget_usd = labels.hold(cfg.openai.model) / 1e9
         db = app.store.db
         labels._reserve(cfg, db)
         with closing(sqlite3.connect(cfg.database)) as second:

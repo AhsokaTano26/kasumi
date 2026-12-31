@@ -12,6 +12,7 @@ from kasumi.config import Settings
 from kasumi.core import sticker_images, sticker_labels, sticker_store
 from kasumi.core.conversation import Attachment, Channel, Message, Peer
 from kasumi.core.sticker_labels import CollectionError
+from kasumi.core.sticker_match import Traits
 from kasumi.core.sticker_store import MAX_ITEMS, MAX_TOTAL_BYTES, SavedSticker
 from kasumi.core.stickers import MAX_BYTES
 from kasumi.runtime import Backend
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 _HELP = """表情收藏 · 所有聊天可用
 附图或引用图片说「收藏这张表情包」，多张用 /a sticker add 2 选第 2 张
 /a sticker list [页码] · /a sticker show #编号
+/a sticker relabel #编号  让主模型重新理解一张已启用的表情，计入标注预算
 /a sticker disable #编号 · /a sticker enable #编号
 /a sticker remove #编号 confirm 永久移除
 /a sticker status 查看标注预算"""
@@ -180,8 +182,34 @@ class Collection:
                 "INSERT INTO sticker_library(bot,digest,data,title,description) VALUES(?,?,?,?,?)",
                 (bot, digest, picture.data, label.title, label.description),
             ).lastrowid
+            sticker_store.save_traits(self.db, n, label)
         log.info("表情收藏 %s 编号=%d 大小=%d", msg.log_id, n, len(picture.data))
         return f"已收藏 #{n}「{label.title}」· 所有聊天可用\n{label.description}"
+
+    async def _relabel(self, msg: Message, n: int) -> str:
+        """Never resubmit existing images on startup, ordinary use, or duplicate collection."""
+        self._check(msg, None)
+        item = SavedSticker(n, msg.peer, self.cfg, self.db, repeat=True)
+        try:
+            picture = await asyncio.to_thread(sticker_images.prepare, item.payload())
+            self._check(msg, None)
+            item.check()
+        except (sticker_store.Unavailable, ValueError):
+            raise CollectionError("这张表情不可用，未重新标注。") from None
+        label = await sticker_labels.describe(
+            self.cfg, self.db, self.backend, picture.preview, msg.log_id
+        )
+        self._check(msg, None)
+        with self.db:
+            write = self.db.execute(
+                """UPDATE sticker_library SET title=?,description=?
+                    WHERE bot=? AND id=? AND enabled=1""",
+                (label.title, label.description, msg.peer.bot, n),
+            )
+            if not write.rowcount:
+                raise CollectionError("表情已停用或移除，没有保存新标注。")
+            sticker_store.save_traits(self.db, n, label)
+        return f"已重新标注 #{n}「{label.title}」\n{label.description}"
 
     def _capacity(self, bot: str, size: int):
         count, total = sticker_store.space(self.db, bot)
@@ -204,16 +232,18 @@ class Collection:
             page = int(match[1] or 1)
             count, _ = sticker_store.space(self.db, bot)
             rows = self.db.execute(
-                """SELECT id,title,description,enabled,uses FROM sticker_library
+                """SELECT id,title,description,enabled,uses,emotion,scene,tone,intensity,keywords
+                   FROM sticker_library LEFT JOIN sticker_traits ON id=sticker
                    WHERE bot=? ORDER BY id DESC LIMIT 6 OFFSET ?""",
                 (bot, (page - 1) * 6),
             ).fetchall()
             if not rows:
                 return "这一页没有表情。" if count else "还没有收藏。\n" + _HELP
             lines = [f"表情收藏 · 第 {page}/{(count + 5) // 6} 页"]
-            for n, title, description, enabled, uses in rows:
+            for n, title, description, enabled, uses, *tags in rows:
                 state = f"已发 {uses} 次" if enabled else "已停用"
-                lines.append(f"#{n} {title} · {state}\n{description}")
+                hint = Traits(*tags).hint() if tags[0] is not None else "旧版简介"
+                lines.append(f"#{n} {title} · {state}\n{description}（{hint}）")
             return "\n".join(lines)
         if not (
             match := re.fullmatch(
@@ -228,7 +258,11 @@ class Collection:
         if not row:
             return "找不到这张收藏。"
         if op == "show":
-            return SavedSticker(n, peer, self.cfg, self.db) if row[0] else "这张表情已停用。"
+            return (
+                SavedSticker(n, peer, self.cfg, self.db, repeat=True)
+                if row[0]
+                else "这张表情已停用。"
+            )
         with self.db:
             if op == "remove":
                 if not match[3]:
@@ -249,6 +283,9 @@ class Collection:
             if match := re.fullmatch(r"add(?:\s+([0-9]{1,2}))?", arg):
                 async with self._lock:
                     answer = await self._add(msg, int(match[1]) if match[1] else None)
+            elif match := re.fullmatch(r"relabel\s+#?([1-9][0-9]{0,14})", arg):
+                async with self._lock:
+                    answer = await self._relabel(msg, int(match[1]))
             else:
                 answer = self._manage(msg.peer, arg)
         except CollectionError as error:

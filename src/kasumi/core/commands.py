@@ -26,6 +26,7 @@ HELP = """Kasumi · 私聊直接发消息，群里请 @我。
 /a image 目录别名/文件名  发送已授权的本地图片
 /a sticker add [序号]  附图或引用图片收藏，所有聊天可用
 /a sticker list [页码] · /a sticker status  查看收藏和标注预算
+/a sticker relabel #编号  主模型重新标注单张表情，计入标注预算
 /a qq  管理帮助（主人私聊）
 /a members [关键词]  在已开启的群查询本群成员
 /a request 内容  向主人登记请求（需开启）

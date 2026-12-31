@@ -199,7 +199,7 @@ timeout_seconds = 10
 # groups = []
 
 [chat]
-# 主人指定图片后用 Luna 标注。0 关闭新增收藏，已经启用的表情可供全部聊天选用。
+# 主人指定图片后用 [openai].model 看图标注。0 关闭新增与重标，已启用的表情仍可用。
 # sticker_budget_usd = 1.0
 # concise_replies = true # 默认简短回答，要求详细说明或完整成品时再展开
 group_context = {} # 如 { "群OpenID" = 12 }，允许共享本群最近 12 条发言
