@@ -71,7 +71,7 @@ def verify(tmp: Path):
     config.write_text(
         '[access]\nowners=["alice"]\n[history]\nrecord_all=true\n[qq]\nmax_image_bytes=10_000_000\n'
     )
-    credentials = "QQ_BOT_ID=123\nQQ_BOT_SECRET=offline-only\nOPENAI_API_KEY=offline-only\n"
+    credentials = "QQ_BOT_ID=123\nQQ_BOT_SECRET=offline-only\nOPENAI_API_KEY=offline-only\nKASUMI_AUTO_CLEANUP=true\n"
     (source / ".env").write_text(credentials + "KASUMI_UNLIMITED_USERS=friend-17\n")
     env = {
         k: v
@@ -100,6 +100,16 @@ def verify(tmp: Path):
 
     def state():
         return json.loads((home / "state/qq-123.json").read_text())
+
+    def cleaned(count):
+        until = time.monotonic() + 12
+        while time.monotonic() < until:
+            if (links / "kasumi.log").read_text().count(
+                "升级后清理 自动备份="
+            ) == count and active_id(links / "release.lock") is None:
+                return
+            time.sleep(0.1)
+        raise AssertionError((links / "kasumi.log").read_text()[-1500:])
 
     def started():
         return (source / "started").read_text().splitlines()
@@ -208,6 +218,10 @@ def verify(tmp: Path):
         raise AssertionError("Leaked a dashboard, worker or upgrade lock")
 
     try:
+        # Simulate an installed controller predating the private backup receipts.
+        daemon = source / "src/kasumi/daemon.py"
+        current_daemon = daemon.read_text()
+        daemon.write_text(current_daemon.replace("record_backup(self.root, folder / name)", "pass"))
         update("one")
         invoke("up")
         assert started() == ["one"]
@@ -218,12 +232,16 @@ def verify(tmp: Path):
         request("unchanged", success, "one")
         assert started() == ["one", "one"] and one == (links / "current").resolve(strict=True)
         assert not (links / "previous").exists()
+        daemon.write_text(current_daemon)
         update("two")
         request("changed", success, "two")
         invoke("status")
         two = (links / "current").resolve(strict=True)
         assert one != two and (links / "previous").resolve(strict=True) == one
         assert started() == ["one", "one", "two"], started()
+        cleaned(1)
+        assert len(list((links / "backup-receipts").iterdir())) == 1
+        assert "仅预览" in invoke("cleanup").stdout
         migrated = config.read_text().replace("[access]", '[access]\nunlimited_users=["friend-17"]')
         config.write_text(migrated)
         (source / ".env").write_text(credentials)
@@ -239,6 +257,8 @@ def verify(tmp: Path):
         assert started()[-2:] == ["broken", "two"]
         invoke("rollback")
         assert started()[-1] == "one" and (links / "current").resolve(strict=True) == one
+        assert len(list((links / "releases").iterdir())) == 3
+        cleaned(1)
         assert config.read_text() == migrated and (source / ".env").read_text() == credentials
         assert "免额度成员 1 人" in invoke("rollback", check=True).stdout
         assert len((source / "ack").read_text().splitlines()) == 6
@@ -260,9 +280,13 @@ def verify(tmp: Path):
         with terminal() as (panel, output):
             owner = active_id(links / "panel.lock")
             assert started()[-1] == "panel"
+            cleaned(2)
+            assert len(list((links / "releases").iterdir())) == 2
             update("remote", origin / gateway.relative_to(source))
             git(origin, "commit", "-qam", "fast forward")
             request("fast-forward", success, "remote")
+            cleaned(3)
+            assert len(list((links / "releases").iterdir())) == 2
             assert active_id(links / "panel.lock") == owner and panel.poll() is None
             assert "VERSION = " + repr("remote") in gateway.read_text()
             assert "已快进到远端版本" in (links / "kasumi.log").read_text()
@@ -271,6 +295,7 @@ def verify(tmp: Path):
         print("Verified foreground PTY, local Git fast-forward and Ctrl+C after handoff")
         with terminal() as (panel, _):
             before = (links / "current").resolve(strict=True)
+            cleaned(4)
             update("interrupt")
             (source / "restart").write_text("during-upgrade")
             deadline = time.monotonic() + 35
@@ -284,6 +309,7 @@ def verify(tmp: Path):
             panel.wait(timeout=15)
         stopped()
         assert (links / "current").resolve(strict=True) == before
+        assert len(list((links / "releases").iterdir())) == 3
         assert (source / "ack").read_text().count("during-upgrade") == 1
         assert not list((home / "state").glob(".restart-*.json"))
         print("Verified Ctrl+C during upgrade restores links without relaunch or success notice")

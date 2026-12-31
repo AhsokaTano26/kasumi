@@ -179,6 +179,7 @@ class Manager:
         build_root = checkout or self.project
         before = digest(build_root)
         dest = self.version(name, prepared=False)
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         dest.mkdir(parents=True, mode=0o700, exist_ok=False)
         env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(dest)}
         env.pop("VIRTUAL_ENV", None)

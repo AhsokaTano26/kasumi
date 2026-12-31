@@ -79,6 +79,7 @@ def qq_features(settings: Settings) -> str:
         f" · 群文件阅读 直接 @ 授权 {len(set(settings.qq.group_file_groups))} 个群"
         f"（本地提取，单份 {settings.qq.max_group_file_bytes:,} 字节，每轮 {settings.qq.group_file_chars:,} 字）"
         f" · 主人授权改码 {flag(settings.service.self_edit and bool(settings.access.owners))}"
+        f" · 升级后自动清理 {flag(settings.service.auto_cleanup)}"
         f" · 只读排查 {flag(settings.service.diagnostics and bool(settings.access.owners))}"
         f" · {images}"
         f" · {drawing}"
@@ -336,6 +337,8 @@ def main() -> int:
     )
     save = actions.add_parser("backup", help="在线备份本机 SQLite 数据库，不覆盖旧备份")
     save.add_argument("destination", type=Path)
+    preview = actions.add_parser("cleanup", help="只读预览后台版本、自动备份和日志保留计划")
+    preview.add_argument("--dry-run", action="store_true", help="仅预览（默认行为）")
     health = actions.add_parser("health", help="读取本机 QQ 连接健康状态")
     probe = health.add_mutually_exclusive_group()
     probe.add_argument("--idle", action="store_true", help="任务仍在运行时返回 3")
@@ -401,6 +404,18 @@ def main() -> int:
             logging.getLogger(name).setLevel(external)
         if args.action == "quota":
             print(quota_command(settings, args))
+            return 0
+        if args.action == "cleanup":
+            if os.name != "posix":
+                raise ConfigError("后台版本管理需要 macOS 或 Linux。")
+            from kasumi.release import Failure
+            from kasumi.retention import inventory
+
+            print("成功升级后自动清理", "开" if settings.service.auto_cleanup else "关")
+            try:
+                print(inventory(settings).describe())
+            except Failure as error:
+                raise ConfigError(str(error)) from None
             return 0
         if args.action == "backup":
             try:

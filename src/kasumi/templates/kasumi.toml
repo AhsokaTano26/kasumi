@@ -122,6 +122,7 @@ keep_days = 7
 poll_seconds = 5
 
 [service]
+# auto_cleanup = false # up 成功升级后清理旧版本和自动备份，启用日志轮转。先用 kasumi cleanup --dry-run 预览
 log_level = "INFO" # DEBUG / INFO / WARNING / ERROR / CRITICAL，输出到标准错误
 # dns_server = "192.168.1.1" # 仅机器人运行时使用。指定后解析失败不回退系统 DNS
 shutdown_seconds = 60 # 停止接收新事件后等待已接收任务的最长时间

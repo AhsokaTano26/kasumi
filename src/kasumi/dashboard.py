@@ -29,6 +29,7 @@ PHASES = {
     "backup": "备份状态库",
     "switch": "切换实例",
     "verify": "确认连接稳定",
+    "cleanup": "整理旧版本和自动备份",
     "recover": "正在回滚",
     "stop": "正在停止",
 }

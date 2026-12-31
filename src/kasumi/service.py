@@ -365,6 +365,11 @@ async def serve(app: "Engine", gateway: "Gateway", *, health: Health | None = No
 async def _serve(app: "Engine", gateway: "Gateway", health: Health):
     health.write("connecting")
     app.start(app.config.qq.app_id)
+    upkeep = None
+    if os.name == "posix" and health.launch and app.config.service.auto_cleanup:
+        from kasumi import maintenance
+
+        upkeep = maintenance.start(app.config, health)
     watch = asyncio.create_task(health.watch(app, gateway, parent=asyncio.current_task()))
     try:
         await gateway.run()
@@ -376,6 +381,9 @@ async def _serve(app: "Engine", gateway: "Gateway", health: Health):
             # Let an in-flight decision receive its acknowledgement, but start no new ones.
             app.admin.reviews.stopping.set()
         watch.cancel()
+        if upkeep:
+            upkeep.cancel()
+            await asyncio.gather(upkeep, return_exceptions=True)
         await asyncio.gather(watch, return_exceptions=True)
         try:
             health.write_shutdown("stopping")

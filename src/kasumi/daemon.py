@@ -176,6 +176,10 @@ class Daemon:
             backup(self.settings, folder / name)
         except (OSError, sqlite3.Error) as exc:
             raise Failure("数据库备份失败，未切换。") from exc
+        if self.settings.service.auto_cleanup:
+            from kasumi.retention import record_backup
+
+            record_backup(self.root, folder / name)
         print("数据库备份已校验", folder / name, flush=True)
 
     def start(self, version: Path):

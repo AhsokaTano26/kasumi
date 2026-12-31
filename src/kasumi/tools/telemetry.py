@@ -127,12 +127,9 @@ _CHANGES = {
 }
 
 
-def _tail(home: Path) -> bytes:
-    if os.name != "posix":
-        return b""
-    path = home.resolve() / "background" / "kasumi.log"
+def _part(path: Path, limit: int) -> bytes | None:
     if path.resolve(strict=True) != path:
-        return b""
+        return None
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if (
@@ -141,11 +138,37 @@ def _tail(home: Path) -> bytes:
             or info.st_nlink != 1
             or info.st_mode & 0o077
         ):
-            return b""
-        offset = max(0, info.st_size - _LIMIT)
+            return None
+        offset = max(0, info.st_size - limit)
         stream.seek(offset)
-        data = stream.read(_LIMIT)
+        data = stream.read(limit)
     return data.partition(b"\n")[2] if offset else data
+
+
+def _tail(home: Path) -> bytes:
+    if os.name != "posix":
+        return b""
+    root = home.resolve() / "background"
+    current = root / "kasumi.log"
+    before = current.lstat()
+    data = _part(current, _LIMIT)
+    if data is None:
+        return b""
+    if before.st_size < _LIMIT and (root / "log-history").is_dir():
+        from kasumi.retention import archives
+
+        # Only refill unused space after rotation and don't splice partial
+        # lines or count the same inode twice during a concurrent cutover.
+        try:
+            files = archives(root)
+            available = _LIMIT - len(data) - 1
+            if files and available > 0 and not os.path.samestat(before, files[0].info):
+                prior = _part(files[0].path, available)
+                if prior and os.path.samestat(before, current.lstat()):
+                    data = prior + b"\n" + data
+        except (OSError, RuntimeError):
+            pass
+    return data
 
 
 type Event = dict[str, str | int]

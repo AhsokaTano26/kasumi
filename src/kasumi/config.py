@@ -447,6 +447,7 @@ class Management(Options):
 
 class Service(Options):
     shutdown_seconds: float = Field(60, ge=0, le=600)
+    auto_cleanup: bool = False
     log_level: LogLevel = "INFO"
     dns_server: str | None = None
     self_edit: bool = False
@@ -641,6 +642,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             if values.get(var):
                 options[key] = values[var]
     for section, field, name in (
+        ("service", "auto_cleanup", "KASUMI_AUTO_CLEANUP"),
         ("service", "self_edit", "KASUMI_SELF_EDIT"),
         ("service", "diagnostics", "KASUMI_DIAGNOSTICS"),
         ("history", "model_search_private", "KASUMI_HISTORY_SEARCH_PRIVATE"),

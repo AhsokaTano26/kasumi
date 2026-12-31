@@ -46,10 +46,11 @@ class InvalidToken(QQError):
 
 
 class QQHTTPError(QQError):
-    def __init__(self, status: int, *, service_error: bool = False):
+    def __init__(self, status: int, *, service_error: bool = False, code: str = ""):
         super().__init__(f"QQ HTTP {status}")
         self.status = status
         self.service_error = service_error
+        self.code = code if code.isascii() and code.isdecimal() and len(code) <= 6 else ""
 
 
 class PushDenied(QQError):
@@ -112,7 +113,9 @@ def _check(response: httpx.Response, *, rich: bool = False) -> dict:
     ):
         raise MarkdownRejected(codes[0])
     if not response.is_success:
-        raise QQHTTPError(response.status_code, service_error=bool(codes))
+        raise QQHTTPError(
+            response.status_code, service_error=bool(codes), code=codes[0] if codes else ""
+        )
     if not isinstance(body, dict):
         raise QQError("QQ 响应结构错误")
     if codes:
@@ -359,6 +362,8 @@ class QQClient(AbstractAsyncContextManager):
             raise
         except (QQError, httpx.HTTPError, OSError) as exc:
             reason = f"HTTP {exc.status}" if isinstance(exc, QQHTTPError) else type(exc).__name__
+            if isinstance(exc, QQHTTPError) and exc.code:
+                reason += f" QQ错误码={exc.code}"
             log.warning("发送未确认 %s %s", label, reason)
             raise
         if not _receipt_id(result):

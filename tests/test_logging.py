@@ -18,6 +18,35 @@ from kasumi.core.conversation import Message, Peer
 from kasumi.runtime import ModelError
 
 
+@pytest.mark.parametrize(
+    "code,visible",
+    [
+        (40023, True),
+        ("123456", True),
+        ("private-code", False),
+        ("123456789", False),
+        ("１２３", False),
+        (None, False),
+    ],
+)
+async def test_qq_http_error_preserves_only_a_bounded_numeric_service_code(code, visible, caplog):
+    caplog.set_level(logging.WARNING, logger="kasumi")
+
+    def handler(req):
+        if req.url.path.endswith("getAppAccessToken"):
+            return httpx.Response(200, json={"access_token": "private-token", "expires_in": 300})
+        return httpx.Response(400, json={"err_code": code, "message": "private-response"})
+
+    async with QQClient(QQ_CONFIG, transport=httpx.MockTransport(handler)) as api:
+        dm = Message(Peer(QQ_CONFIG.app_id, "private-user"), "private-mid", "private-input")
+        with pytest.raises(QQHTTPError):
+            await api.send(dm, ["private-text"])
+    assert "HTTP 400" in caplog.text and "private-" not in caplog.text
+    assert ("QQ错误码=" in caplog.text) == visible
+    if visible:
+        assert f"QQ错误码={code}" in caplog.text
+
+
 def test_log_level_default_file_and_environment(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     env = {"KASUMI_HOME": str(tmp_path)}
