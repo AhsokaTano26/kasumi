@@ -249,13 +249,19 @@ def details(db: sqlite3.Connection, task: Task, packet: "Packet", page: int) -> 
         lines.append("引用来源　随消息附带的引用或转发")
     lines.append("整理方向　" + _FOCUS[focus])
     charge = db.execute(
-        """SELECT s.stamp,s.amount FROM memory_extra e JOIN memory_spend s ON e.charge=s.id
+        """SELECT s.stamp,s.amount,r.state FROM memory_extra e JOIN memory_spend s ON e.charge=s.id
+           LEFT JOIN model_reservations r ON r.ledger='memory' AND r.charge=s.id
            WHERE e.bot=? AND s.bot=e.bot AND e.purpose=? AND e.batch='single'""",
         (peer.bot, f"profile-material-{task.n}"),
     ).fetchone()
     if charge:
-        stamp, amount = charge
-        kind = "预留" if task.state in ("running", "failed") else "估算"
+        stamp, amount, state = charge
+        kind = {
+            "released": "未发出已释放",
+            "uncertain": "预留待核对",
+            "reserved": "预留",
+            "settled": "估算",
+        }.get(state, "预留" if task.state in ("running", "failed") else "估算")
         cost = f"{amount / USD:.9f}".rstrip("0").rstrip(".")
         lines.append(f"整理记账　{_time(stamp)} · {kind} ${cost}（仅后台整理）")
     else:

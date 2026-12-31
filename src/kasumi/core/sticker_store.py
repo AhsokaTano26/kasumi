@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from zlib import crc32
 
 from kasumi.config import Settings
+from kasumi.core import charges
 
 if TYPE_CHECKING:
     from kasumi.core.conversation import Peer
@@ -20,6 +21,7 @@ MARKER = re.compile(r"\[sticker:#([0-9]{1,15})\]")
 
 
 def install(db: sqlite3.Connection) -> None:
+    charges.install(db)
     # AUTOINCREMENT prevents an old reply from pointing at a replacement after removal.
     db.executescript("""
         CREATE TABLE IF NOT EXISTS sticker_library(

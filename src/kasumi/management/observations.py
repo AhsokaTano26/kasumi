@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from kasumi.config import Settings
+from kasumi.core import charges
 from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
@@ -194,6 +195,7 @@ class Journal:
                 UNIQUE(bot,purpose,batch)
             );
         """)
+        charges.install(self.db)
         install(self.db)
         chronicle.install(self.db)
         self._install_retirements()

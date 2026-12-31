@@ -11,7 +11,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from kasumi.config import Settings
-from kasumi.core import quota
+from kasumi.core import charges
 from kasumi.core.budget import BEIJING, _boundary, _midnight
 from kasumi.runtime import Backend, pricing
 
@@ -104,43 +104,33 @@ def status(cfg: Settings, db: sqlite3.Connection) -> str:
     return (
         f"本期标注 {calls} 次 · 已计 ${total / pricing.USD:.6f} / ${limit / pricing.USD:g}"
         f"（含 {pending} 次预留）· 每月 {cfg.memory.observer.reset_day} 日重置"
+        "\n" + charges.summary(db, "sticker", cfg.qq.app_id, start)
     )
 
 
 def _reserve(cfg: Settings, db: sqlite3.Connection) -> int:
     now, start, limit = _cycle(cfg)
     with db:
-        insert = db.execute(
-            """INSERT INTO sticker_spend(bot,stamp,amount)
-               SELECT ?,?,? WHERE ? + coalesce((
-                   SELECT sum(amount) FROM sticker_spend WHERE bot=? AND stamp>=?
-               ),0)<=?""",
-            (cfg.qq.app_id, now, HOLD, HOLD, cfg.qq.app_id, start, limit),
-        )
-        if not insert.rowcount:
+        number = charges.reserve(db, "sticker", cfg.qq.app_id, now, start, HOLD, limit)
+        if number is None:
             raise CollectionError("本期表情标注余额不足，未调用模型。已有表情仍可使用。")
-        return insert.lastrowid
+        return number
 
 
 async def describe(
     cfg: Settings, db: sqlite3.Connection, backend: Backend, preview: bytes, log_id: str
 ) -> Label:
     prompt = options(preview)
-    charge = _reserve(cfg, db)
-    token = quota.current.set(None)
+    number = _reserve(cfg, db)
     try:
-        async with asyncio.timeout(45):
-            raw, usage = await backend.label_sticker(prompt, log_id)
+        with charges.settle(db, "sticker", number, HOLD, MODEL) as charge:
+            async with asyncio.timeout(45):
+                raw, charge.usage = await backend.label_sticker(prompt, log_id)
     except Exception as error:
-        log.warning("表情标注失败 %s 类型=%s，保留预留", log_id, type(error).__name__)
+        log.warning("表情标注失败 %s 类型=%s", log_id, type(error).__name__)
         raise CollectionError("这次没能看清表情，未收藏。稍后可以再试。") from None
-    finally:
-        quota.current.reset(token)
-    if usage.get("input_tokens") and "output_tokens" in usage:
-        amount = pricing.cost(MODEL, usage)
-        with db:
-            db.execute("UPDATE sticker_spend SET amount=?,settled=1 WHERE id=?", (amount, charge))
-        log.info("表情标注 %s 独立预算估算美元=%.6f", log_id, amount / pricing.USD)
+    if charge.usage.get("input_tokens") and "output_tokens" in charge.usage:
+        log.info("表情标注 %s 独立预算估算美元=%.6f", log_id, charge.amount / pricing.USD)
     try:
         label = Label.model_validate_json(raw)
     except ValueError:

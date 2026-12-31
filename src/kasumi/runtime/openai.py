@@ -14,7 +14,7 @@ from openai.types.chat import ChatCompletionContentPartParam, ChatCompletionMess
 from openai.types.responses import Response, ResponseInputContentParam, ResponseInputParam
 
 from kasumi.config import OpenAI
-from kasumi.core import quota
+from kasumi.core import charges, quota
 from kasumi.core.drawing import DRAW_GUIDE, Drawing, GeneratedImage, drawing_definition
 from kasumi.runtime import Action, ModelError, Request, cache
 from kasumi.runtime.calls import GUIDANCE, Calls, Step
@@ -244,6 +244,7 @@ class Runtime(AbstractAsyncContextManager):
         ):
             raise ValueError(f"{kind}只支持 OpenAI Responses")
         with ModelLog(kind, options["model"], log_id) as stats:
+            charges.attach(stats)
             async with stats.budget(min(45, self.config.timeout_seconds)):
                 with stats.measure(options):
                     response = await self.client.responses.create(**options)

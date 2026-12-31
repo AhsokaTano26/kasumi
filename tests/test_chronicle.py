@@ -6,6 +6,8 @@ import time
 from contextlib import closing
 from dataclasses import replace
 
+import httpx
+import openai
 import pytest
 from test_observations import item
 from test_observer_worker import backend, result
@@ -194,3 +196,24 @@ async def test_no_review_until_local_scan_and_no_duplicate_after_timeout(exporte
     assert not await import_review.process(Journal(cfg, j.archive), Interrupted())
     assert calls == [1] and db.execute("SELECT amount FROM memory_spend").fetchone()[0] > 0
     assert not db.execute("SELECT 1 FROM memory_versions").fetchone()
+
+
+async def test_unsent_import_can_be_processed_once(exported):
+    j, _ = filled(exported)
+    db = j.db
+    chronicle.advance(db, j.cfg, "g:band")
+
+    async def disconnect(request):
+        await request.extensions["trace"]("connection.connect_tcp.started", {})
+        raise httpx.ConnectError("offline", request=request)
+
+    async with backend(disconnect) as rt:
+        with pytest.raises(openai.APIConnectionError):
+            await import_review.process(j, rt)
+    assert not db.execute("SELECT 1 FROM memory_import_review").fetchone()
+    assert not db.execute("SELECT 1 FROM memory_extra").fetchone()
+    assert db.execute("SELECT amount FROM memory_spend").fetchone() == (0,)
+    async with backend(lambda _: result()) as rt:
+        assert await import_review.process(j, rt)
+        assert not await import_review.process(j, rt)
+    assert db.execute("SELECT sum(amount) FROM memory_spend").fetchone() == (80000,)

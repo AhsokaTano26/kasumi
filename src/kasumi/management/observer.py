@@ -14,7 +14,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from kasumi.config import Settings
-from kasumi.core import quota
+from kasumi.core import charges
 from kasumi.core.budget import BEIJING, _boundary, _midnight
 from kasumi.core.conversation import Peer
 from kasumi.management.archive import room
@@ -462,6 +462,7 @@ def status(j: Journal) -> str:
             key,
         ).fetchone()[0]
     details = f"其中专项 {extra} 批 ${special / pricing.USD:.6f}，已计入上方金额\n" if extra else ""
+    details += charges.summary(db, "memory", cfg.qq.app_id, start) + "\n"
     details += chronicle.summary(db, cfg)
     if cfg.history.import_review_groups:
         calls, used = db.execute(
@@ -538,25 +539,18 @@ def _reserve(
                     grant.imports,
                 ).fetchone():
                     return None
-        write = db.execute(
-            """
-            INSERT INTO memory_spend(bot,stamp,amount)
-            SELECT ?,?,? WHERE ?+coalesce((
-                SELECT sum(amount) FROM memory_spend WHERE bot=? AND stamp>=?
-            ),0)<=?""",
-            (j.cfg.qq.app_id, now, held, held, j.cfg.qq.app_id, start, cap),
-        )
-        if not write.rowcount:
+        number = charges.reserve(db, "memory", j.cfg.qq.app_id, now, start, held, cap)
+        if number is None:
             return None
         if grant:
             db.execute(
                 "INSERT INTO memory_extra VALUES(?,?,?,?)",
-                (write.lastrowid, j.cfg.qq.app_id, grant.purpose, key),
+                (number, j.cfg.qq.app_id, grant.purpose, key),
             )
             if grant.imports:
                 db.executemany(
                     "INSERT INTO memory_import_review VALUES(?,?)",
-                    ((n, write.lastrowid) for n in grant.imports),
+                    ((n, number) for n in grant.imports),
                 )
             if (
                 grant.material
@@ -567,7 +561,7 @@ def _reserve(
                 ).rowcount
             ):
                 raise ValueError("该份材料已处理或撤回")
-        return write.lastrowid, held
+        return number, held
 
 
 async def charged(
@@ -577,16 +571,9 @@ async def charged(
     if not reservation:
         return None
     number, amount = reservation
-    token = quota.current.set(None)
-    try:
-        raw, usage = await model.observe(options)
-    finally:
-        quota.current.reset(token)
-    if usage.get("input_tokens") and "output_tokens" in usage:
-        amount = pricing.cost(options["model"], usage)
-        with j.db:
-            j.db.execute("UPDATE memory_spend SET amount=? WHERE id=?", (amount, number))
-    return raw, amount
+    with charges.settle(j.db, "memory", number, amount, options["model"]) as charge:
+        raw, charge.usage = await model.observe(options)
+    return raw, charge.amount
 
 
 def decode(raw: str) -> list | None:
