@@ -263,14 +263,14 @@ sqlite3 -readonly .kasumi/state/kasumi.sqlite3 \
 
 **模板默认关闭付费整理。** 开启后，Kasumi 会把允许范围内的既有归档和新增用户文字分批交给 OpenAI，即使没人 @ 也会处理。请先告知相关聊天对象。每个群和主人私聊各自独立。群成员的普通私聊不参与后台整理。使用 QQ 的发言索引核实引用，整理请求中用临时代号代替账号和群名片，跳过管理命令、附件、嵌入的引用正文、机器人回答和可识别的密钥等内容。正文可能仍含个人信息，请依照实际情况选择范围。
 
-先设置[长期归档及检索范围](#长期归档与个人画像)，再修改已有的 `[memory.observer]` 段。下面示例给整理单独分配每月 1 美元。
+先设置[长期归档及检索范围](#长期归档与个人画像)，再修改已有的 `[memory.observer]` 段。下面的示例给记忆整理单独分配每月 5 美元。期中要提高上限，只改生效文件中的 `budget_usd`，重启后本期已经记账的金额自动抵扣，无须更改 `opening_usd`、批量或等待时间。
 
 ```toml
 [memory.observer]
 groups = ["已授权群的OpenID"]
 owner_private = true
 model = "gpt-6-luna"
-budget_usd = 1.00
+budget_usd = 5.00
 reset_day = 11
 batch_messages = 96
 idle_seconds = 600
