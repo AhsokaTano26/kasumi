@@ -255,10 +255,46 @@ class Console:
             self.records.note_sent(peer, receipt.id)
             self.outbound.remember(peer, receipt.id, receipt.index)
 
+    def _consent(self, group: bool, oid: str, enabled: bool, stamp: int) -> bool:
+        peer = (
+            Peer(self.bot, oid) if not group and oid == self.cfg.companion.contact_owner else None
+        )
+        reset = peer and (not enabled or not self.records.may_push(peer))
+        if not self.records.update("group" if group else "user", oid, enabled, stamp):
+            return False
+        if reset:
+            from kasumi.companion import contact
+
+            # Do not revive earlier plans or queue up requests during an opt-out.
+            contact.withdraw(self.archive.db, peer)
+        return True
+
     def event(self, frame: dict):
         kind = frame.get("t")
         data = frame.get("d")
-        if not self.opts.enabled or not isinstance(data, dict) or not isinstance(kind, str):
+        if not isinstance(data, dict) or not isinstance(kind, str):
+            return
+        # Proactive consent is narrower than QQ administration. Do not turn on
+        # greetings, membership tracking or events for other accounts.
+        if not self.opts.enabled or (
+            kind.startswith("GROUP_") and not self.managed(data.get("group_openid"))
+        ):
+            if kind not in EVENTS:
+                return
+            group = kind.startswith("GROUP_")
+            oid = data.get("group_openid" if group else "openid")
+            stamp = data.get("timestamp")
+            if not valid(oid) or type(stamp) is not int or not 0 <= stamp < 2**63:
+                return
+            if group:
+                if (
+                    oid not in self.cfg.chat.proactive_groups
+                    or oid not in self.cfg.companion.groups
+                ):
+                    return
+            elif oid != self.cfg.companion.contact_owner or oid not in self.cfg.access.owners:
+                return
+            self._consent(group, oid, EVENTS[kind][1], stamp)
             return
         self.cleanup()
         self.reviews.event(kind, data)
@@ -283,7 +319,7 @@ class Console:
         if type(stamp) is not int or not 0 <= stamp < 2**63:
             return
         label, allowed = EVENTS[kind]
-        if not self.records.update("group" if group else "user", oid, allowed, stamp):
+        if not self._consent(group, oid, allowed, stamp):
             return
         if not allowed:
             self.outbound.forget(

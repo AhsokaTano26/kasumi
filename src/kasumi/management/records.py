@@ -21,6 +21,15 @@ def target(peer: Peer) -> tuple[str, str]:
     return ("group", peer.group) if peer.group else ("user", peer.user)
 
 
+def accepts_push(db: sqlite3.Connection, peer: Peer) -> bool:
+    """No opt-out on record. The actual send still requires a fresh QQ grant."""
+    row = db.execute(
+        "SELECT allowed FROM qq_contacts WHERE bot=? AND kind=? AND oid=?",
+        (peer.bot, *target(peer)),
+    ).fetchone()
+    return not row or bool(row[0])
+
+
 class Records:
     def __init__(self, db: sqlite3.Connection, bot: str):
         self.db, self.bot = db, bot
@@ -117,11 +126,7 @@ class Records:
             )
 
     def may_push(self, peer: Peer) -> bool:
-        row = self.db.execute(
-            "SELECT allowed FROM qq_contacts WHERE bot=? AND kind=? AND oid=?",
-            (self.bot, *target(peer)),
-        ).fetchone()
-        return not row or bool(row[0])
+        return peer.bot == self.bot and accepts_push(self.db, peer)
 
     def reserve_push(self, peer: Peer, *, now: float | None = None) -> bool:
         """Reserve before POST. An unknown delivery outcome still consumes a slot."""

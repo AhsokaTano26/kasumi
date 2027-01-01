@@ -14,14 +14,14 @@ from kasumi.core.conversation import Message, Peer, Receipt
 from kasumi.management.archive import room
 from kasumi.management.authorship import outer_text
 from kasumi.management.evidence import ALIAS, PRIVATE_TIES, REVIEW_EXCLUDE, SENSITIVE, safe_text
-from kasumi.management.history_assets import digest
+from kasumi.management.history_assets import digest, message_digest
 
 log = logging.getLogger(__name__)
 END = 2**63 - 1
 
 
 def install(db: sqlite3.Connection) -> None:
-    from kasumi.companion import actions, intents, reflection, relationships
+    from kasumi.companion import actions, contact, intents, reflection, relationships
 
     relationships.install(db)
     db.executescript("""
@@ -43,6 +43,7 @@ def install(db: sqlite3.Connection) -> None:
     intents.install(db)
     actions.install(db)
     reflection.install(db)
+    contact.install(db)
     for name, event in (
         ("hide", "AFTER UPDATE OF hidden,kind ON qq_history_meta"),
         ("meta", "BEFORE DELETE ON qq_history_meta"),
@@ -112,10 +113,11 @@ class Turn:
     kind: str
     historical: bool
     direct: bool
+    heard_at: int | None
 
 
 def _turn(cfg: Settings, target: str, row: tuple) -> Turn | None:
-    n, cause, stamp, key, spoken, heard, kind, old, source_kind = row
+    n, cause, stamp, key, spoken, heard, kind, old, source_kind, heard_at = row
     try:
         peer = Peer(
             cfg.qq.app_id, key.rsplit(":", 1)[-1], target[2:] if target.startswith("g:") else None
@@ -138,11 +140,12 @@ def _turn(cfg: Settings, target: str, row: tuple) -> Turn | None:
         kind or classify(said),
         bool(old),
         source_kind == "message",
+        heard_at,
     )
 
 
 _SELECT = """
-    SELECT t.reply,t.cause,h.stamp,t.peer,substr(h.body,1,512),substr(u.body,1,512),t.kind,t.historical,x.kind
+    SELECT t.reply,t.cause,h.stamp,t.peer,substr(h.body,1,512),substr(u.body,1,512),t.kind,t.historical,x.kind,u.stamp
     FROM companion_turns t JOIN qq_history h ON h.n=t.reply JOIN qq_history_meta m ON m.n=t.reply
     LEFT JOIN qq_history u ON u.n=t.cause LEFT JOIN qq_history_meta x ON x.n=t.cause
     WHERE t.bot=? AND t.room=? AND h.bot=t.bot AND h.room=t.room AND h.peer=t.peer
@@ -178,11 +181,11 @@ def _insert(
     db: sqlite3.Connection, cfg: Settings, target: str, n: int, cause: int | None, *, old: bool
 ):
     row = db.execute(
-        """SELECT h.n,u.n,h.stamp,h.peer,substr(h.body,1,512),substr(u.body,1,512),'',?,x.kind
+        """SELECT h.n,u.n,h.stamp,h.peer,substr(h.body,1,512),substr(u.body,1,512),'',?,x.kind,u.stamp
         FROM qq_history h JOIN qq_history_meta m USING(n) JOIN qq_history_refs r USING(n)
         LEFT JOIN qq_history u ON u.n=? LEFT JOIN qq_history_meta x ON x.n=u.n
         WHERE h.n=? AND h.bot=? AND h.room=? AND m.hidden=0 AND m.kind='reply'
-        AND h.sender='bot' AND r.mid IS NOT NULL AND h.media=0
+        AND h.sender='bot' AND (r.mid IS NOT NULL OR r.idx IS NOT NULL) AND h.media=0
         AND (? IS NULL OR (u.bot=h.bot AND u.room=h.room AND u.peer=h.peer AND u.n<h.n
          AND x.hidden=0 AND x.kind IN ('ambient','message') AND u.media=0
          AND u.peer=u.bot||':'||CASE WHEN substr(u.room,1,2)='g:' THEN substr(u.room,3) ELSE '' END||':'||u.sender
@@ -213,8 +216,8 @@ def delivered(db: sqlite3.Connection, cfg: Settings, msg: Message, receipt: Rece
     target = room(msg.peer)
     matches = db.execute(
         """SELECT h.n FROM qq_history_refs r CROSS JOIN qq_history h USING(n)
-        WHERE r.mid=? AND h.bot=? AND h.room=? AND h.sender='bot' LIMIT 2""",
-        (digest(receipt.id), cfg.qq.app_id, target),
+        WHERE (r.mid=? OR (r.idx=? AND r.mid IS NULL)) AND h.bot=? AND h.room=? AND h.sender='bot' LIMIT 2""",
+        (message_digest(receipt.id), digest(receipt.index), cfg.qq.app_id, target),
     ).fetchall()
     if len(matches) != 1:
         return None
@@ -222,8 +225,15 @@ def delivered(db: sqlite3.Connection, cfg: Settings, msg: Message, receipt: Rece
     # the reply is actually addressed to the envelope carrying msg.id.
     sources = db.execute(
         """SELECT h.n FROM qq_history_refs r CROSS JOIN qq_history h USING(n)
-        WHERE r.mid=? AND h.bot=? AND h.room=? AND h.peer=? AND h.sender=? LIMIT 2""",
-        (digest(msg.id), cfg.qq.app_id, target, msg.peer.key, msg.peer.user),
+        WHERE (r.mid=? OR (r.idx=? AND r.mid IS NULL)) AND h.bot=? AND h.room=? AND h.peer=? AND h.sender=? LIMIT 2""",
+        (
+            message_digest(msg.id),
+            digest(msg.index),
+            cfg.qq.app_id,
+            target,
+            msg.peer.key,
+            msg.peer.user,
+        ),
     ).fetchall()
     if len(sources) != 1 or sources[0][0] < msg.history_before:
         return None
@@ -233,6 +243,9 @@ def delivered(db: sqlite3.Connection, cfg: Settings, msg: Message, receipt: Rece
 
 def initialize(db: sqlite3.Connection, cfg: Settings, now: int) -> None:
     """Freeze the first opt-in boundary once. A restart cannot re-enroll forgotten history."""
+    from kasumi.companion import contact
+
+    contact.initialize(db, cfg)
     targets = rooms(cfg)
     if not targets:
         return
@@ -275,11 +288,11 @@ def backfill(db: sqlite3.Connection, cfg: Settings, size: int = 96) -> tuple[int
                 cause = None
                 if parent is not None:
                     matches = db.execute(
-                        """SELECT h.n FROM qq_history_refs r CROSS JOIN qq_history h USING(n)
+                        """SELECT h.n,h.stamp FROM qq_history_refs r CROSS JOIN qq_history h USING(n)
                         WHERE r.idx=? AND h.bot=? AND h.room=? AND h.n<? LIMIT 2""",
                         (parent, bot, target, n),
                     ).fetchall()
-                    if len(matches) != 1:
+                    if len(matches) != 1 or matches[0][1] < since:
                         continue
                     cause = matches[0][0]
                 kept += int(_insert(db, cfg, target, n, cause, old=True) is not None)

@@ -365,6 +365,15 @@ async def serve(app: "Engine", gateway: "Gateway", *, health: Health | None = No
 async def _serve(app: "Engine", gateway: "Gateway", health: Health):
     health.write("connecting")
     app.start(app.config.qq.app_id)
+    outreach = None
+    if app.admin and app.config.companion.contact_owner:
+        from kasumi.companion import contact
+
+        if contact.owner(app.config):
+            outreach = asyncio.create_task(
+                contact.run(app, lambda: gateway.ready and not app.workers.closing),
+                name="kasumi-owner-contact",
+            )
     upkeep = None
     if os.name == "posix" and health.launch and app.config.service.auto_cleanup:
         from kasumi import maintenance
@@ -381,6 +390,9 @@ async def _serve(app: "Engine", gateway: "Gateway", health: Health):
             # Let an in-flight decision receive its acknowledgement, but start no new ones.
             app.admin.reviews.stopping.set()
         watch.cancel()
+        if outreach:
+            outreach.cancel()
+            await asyncio.gather(outreach, return_exceptions=True)
         if upkeep:
             upkeep.cancel()
             await asyncio.gather(upkeep, return_exceptions=True)

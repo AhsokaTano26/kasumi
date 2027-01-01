@@ -55,7 +55,15 @@ class Decision(BaseModel):
 
 class Move(Decision):
     move: Literal[
-        "quiet", "comment", "opinion", "resonate", "follow", "correct", "sticker", "important"
+        "quiet",
+        "comment",
+        "opinion",
+        "resonate",
+        "follow",
+        "correct",
+        "sticker",
+        "important",
+        "public",
     ]
 
 
@@ -73,10 +81,11 @@ class Scene:
     follow: bool
     important: bool
     revision: int
+    public_key: str = ""
 
 
 def scene(engine: "Engine", msg: Message, lines: tuple[Line, ...]) -> Scene | None:
-    from kasumi.companion import allowed, context, intents, relationships
+    from kasumi.companion import allowed, context, intents, public, relationships
 
     cfg = engine.config
     if not engine.admin or not allowed(cfg, msg.peer):
@@ -108,7 +117,8 @@ def scene(engine: "Engine", msg: Message, lines: tuple[Line, ...]) -> Scene | No
             or re.search("第一次|最后一次|首演|毕业|录取|夺冠|获奖|拿到|纪念日|梦想成真", focus)
         )
     )
-    return Scene(notes[:600], follow, important, engine.admin.archive.revision)
+    key = public.subject(cfg, msg.peer, lines[-1].text)
+    return Scene(notes[:600], follow, important, engine.admin.archive.revision, key)
 
 
 _LAUGH = re.compile(
@@ -182,6 +192,7 @@ class _Vote:
     # No new lines may enter the paid request. Only a short compatible reaction
     # can extend the quiet wait, and never after delivery has started.
     echo: Line | None = None
+    citation: str = ""
 
 
 _GUIDE = """你是 QQ 群里的 Kasumi（户山香澄），喜欢吉他，说话自然、亲切。群友没有 @ 你。
@@ -229,6 +240,11 @@ def options(
         else:
             guide += "\n" + _COMPANION
             sample.update(follow_allowed=past.follow, important_allowed=past.important)
+            if past.public_key:
+                from kasumi.companion.public import SUBJECTS
+
+                sample["public_question"] = SUBJECTS[past.public_key].question
+                guide += "\n需要查证时唯一例外。public_question 和最后的问题完全吻合，且正适合补充有用的新事实时，可选 public，speak=true 且 reply 为空，由独立搜索查证。其他情况不选 public。"
     if stickers:
         guide += (
             "\n唯一标记例外：决定开口时，若只发一张表情比文字更贴切，reply 可只填 stickers 中的"
@@ -531,6 +547,30 @@ class Chimes:
             return ""
         if not move.speak or move.move == "quiet" or (move.move == "follow" and not past.follow):
             return ""
+        if move.move == "public":
+            from kasumi.companion import public
+
+            if not past.public_key or move.reply or vote.echo or self.engine.slots.locked():
+                return ""
+            check()
+            now = int(time.time())
+            opts = public.options(past.public_key, now)
+            async with asyncio.timeout(12):
+                fact = await actions.run(
+                    self.db,
+                    self.cfg,
+                    msg.peer,
+                    now,
+                    "public",
+                    opts,
+                    lambda: self.engine.model.public_search(opts, msg.log_id),
+                )
+            if not fact or not (
+                found := public.result(fact, past.public_key, self.cfg.qq.markdown)
+            ):
+                return ""
+            text, vote.citation = found
+            return Decision(speak=True, reply=text).model_dump_json()
         base = Decision(speak=True, reply=move.reply).model_dump_json()
         body = reply(base, lines, choices)
         if not body or bool(MARKER.fullmatch(body)) != (move.move == "sticker"):
@@ -644,6 +684,8 @@ class Chimes:
             )
             outcome = "unconfirmed"
             part = choices.items["#" + match[1]] if match else body
+            if vote.citation and not match:
+                part = f"{body} {vote.citation}"
             receipts = await self.engine.channel.send(outbound, [part])
             if receipts and receipts[0].id:
                 outcome = "sent"

@@ -48,6 +48,9 @@
 | `/a bubbles [smart 或 short 或 plain 或 reset]` | 查看或切换当前聊天的分段方式，reset 恢复配置默认值 |
 | `/a remember 内容` | 私聊保存一条跨会话笔记，最多 320 字符、100 条 |
 | `/a memory [关键词]` | 列出或搜索笔记。用 `/a memory page 2` 翻页 |
+| `/a memory status` | 主人私聊查看整理进度、伙伴反思和独立预算 |
+| `/a memory companion status` | 指定的主人私聊查看[主动联系](companion.md#只联系指定的主人)状态，改用 `pause` 或 `resume` 暂停或恢复 |
+| `/a memory companion ideas` | 主人私聊查看根据本人重复反馈提出的一条改进建议。不会自动申请改码 |
 | `/a forget 编号` | 删除自己的笔记。`/a forget all confirm` 清空全部私聊笔记 |
 | `/a profile` | 查看本人在当前聊天的画像和自述来源。群内回复公开可见 |
 | `/a profile status` | 按提交时间从新到旧列出自己提交的画像补充和进度。私聊汇总仍获授权的群，在群里点选 @Kasumi 只列本群。每页 10 项，用 `/a profile status page=2` 翻页 |

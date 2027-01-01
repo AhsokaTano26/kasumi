@@ -199,7 +199,8 @@ async def test_same_month_spend_is_shared_across_groups_and_restarts(tmp_path, l
         assert "额外行动" in await send("/a memory status")
 
 
-def test_action_budget_opt_in_and_limit(tmp_path):
+def test_action_budget_opt_in_and_limit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     env = {"KASUMI_HOME": str(tmp_path)}
     assert not load(env=env).companion.action_budget_usd
     for value in ["1.01", "nan", "-1", "inf", "?"]:

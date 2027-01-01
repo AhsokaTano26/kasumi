@@ -281,6 +281,8 @@ class Companion(Options):
     owner_private: bool = False
     backfill_days: int = Field(0, ge=0, le=30)
     action_budget_usd: float = Field(0, ge=0, le=1, allow_inf_nan=False)
+    public_search: bool = False
+    contact_owner: OpenID | None = None
 
 
 class Memory(Options):
@@ -513,6 +515,8 @@ class Settings(Options):
             raise ValueError("语音转写需设置 openai.transcription_model")
         if set(self.management.owner_alerts) - set(self.access.owners):
             raise ValueError("管理通知目标必须包含在 access.owners 中")
+        if self.companion.contact_owner and self.companion.contact_owner not in self.access.owners:
+            raise ValueError("伙伴主动私聊只允许指定一位已配置的主人")
         return self
 
     @property
@@ -659,6 +663,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         ("history", "model_search_private", "KASUMI_HISTORY_SEARCH_PRIVATE"),
         ("history", "semantic_search", "KASUMI_SEMANTIC_SEARCH"),
         ("companion", "owner_private", "KASUMI_COMPANION_OWNER_PRIVATE"),
+        ("companion", "public_search", "KASUMI_COMPANION_PUBLIC_SEARCH"),
         ("openai", "prompt_cache", "KASUMI_PROMPT_CACHE"),
     ):
         if switch := values.get(name):
@@ -683,6 +688,8 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raw["chat"]["proactive_groups"] = [group.strip() for group in groups.split(",")]
     if groups := values.get("KASUMI_COMPANION_GROUPS"):
         raw["companion"]["groups"] = [group.strip() for group in groups.split(",")]
+    if owner := values.get("KASUMI_COMPANION_CONTACT_OWNER"):
+        raw["companion"]["contact_owner"] = owner
     if days := values.get("KASUMI_COMPANION_BACKFILL_DAYS"):
         try:
             raw["companion"]["backfill_days"] = int(days)

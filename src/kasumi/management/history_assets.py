@@ -15,6 +15,18 @@ def digest(value: str) -> bytes | None:
     return hashlib.sha256(value.encode()).digest()
 
 
+def message_digest(value: str) -> bytes | None:
+    """QQ's envelope id is opaque. Only indices are constrained to the reply alphabet."""
+    if (
+        not isinstance(value, str)
+        or not 0 < len(value) <= 512
+        or not value.strip()
+        or not value.isprintable()
+    ):
+        return None
+    return hashlib.sha256(value.encode()).digest()
+
+
 def inventory(msg: Message) -> tuple[Attachment, ...]:
     if msg.assets:
         return msg.assets

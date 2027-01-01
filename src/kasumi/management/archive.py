@@ -12,7 +12,13 @@ from kasumi.core.commands import parse_incoming
 from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.groups import plain
 from kasumi.management.authorship import personal_text
-from kasumi.management.history_assets import descriptions, digest, inventory, read_asset
+from kasumi.management.history_assets import (
+    descriptions,
+    digest,
+    inventory,
+    message_digest,
+    read_asset,
+)
 from kasumi.management.history_query import Query, positive, radius
 from kasumi.management.portraits import Portraits
 
@@ -289,7 +295,7 @@ class Archive:
         else:
             ids = (msg.id, msg.index, msg.ref)
         group = room(peer)
-        mid, idx, parent = map(digest, ids)
+        mid, idx, parent = message_digest(ids[0]), digest(ids[1]), digest(ids[2])
         with self.db:
             if (
                 kind
@@ -381,7 +387,9 @@ class Archive:
             return self._by_digest(scope, digest(reference))
         key, sep, value = token.partition("=")
         if sep and key in {"id", "idx"}:
-            return self._by_digest(scope, digest(value), by_id=key == "id")
+            return self._by_digest(
+                scope, message_digest(value) if key == "id" else digest(value), by_id=key == "id"
+            )
         return positive(token.removeprefix("#"))
 
     def available(self, peer: Peer, num: int) -> bool:

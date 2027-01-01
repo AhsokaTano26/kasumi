@@ -51,8 +51,13 @@ def maximum(options: dict) -> int:
     # Allow one input token per UTF-8 byte, including schema and framing. This
     # path has no conversation pointer, attachments or premium cache writes.
     inputs = (len(json.dumps(options, ensure_ascii=False).encode()) + 1024) * 5 // 4
+    searches = int(bool(options.get("tools")))
+    # The provider may count external search context as extra input.
+    inputs += searches * 32768
     return pricing.cost(
-        options["model"], {"input_tokens": inputs, "output_tokens": options["max_output_tokens"]}
+        options["model"],
+        {"input_tokens": inputs, "output_tokens": options["max_output_tokens"]},
+        searches,
     )
 
 
@@ -73,7 +78,14 @@ async def run(
         or peer.group not in active_groups(cfg)
     ):
         return None
-    if purpose != "important" or options["model"] != ASTRA or options.get("tools"):
+    if purpose == "public":
+        from kasumi.companion import public
+
+        if not cfg.companion.public_search or not peer.can_search(cfg):
+            return None
+        if not any(options == public.options(key, now) for key in public.SUBJECTS):
+            raise ValueError("公开问题不在目录中")
+    elif purpose != "important" or options["model"] != ASTRA or options.get("tools"):
         raise ValueError("此操作未获授权")
     held = maximum(options)
     start, _ = period(cfg, now)

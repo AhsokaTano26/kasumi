@@ -281,6 +281,8 @@ def _accept(db: sqlite3.Connection, x: Example, item: Finding) -> bool:
         and (item.next != "suggest" or (not t.peer.group and item.lesson != "none"))
     ):
         intents.learn(db, t, suggested=item.next, excerpt=item.topic)
+        if item.next == "follow" and not t.peer.group and not t.historical and t.direct:
+            db.execute("INSERT INTO companion_followups VALUES(?)", (t.reply,))
     return True
 
 
@@ -404,6 +406,38 @@ class Worker:
             # The local index will wake this worker after its last page.
             self.after = 0
         return False
+
+
+_IDEAS = {
+    "attribution": "把我自己的发言与他人转述分开核对，碰到同名时先确认是哪一位。",
+    "verify": "回答有时效的问题时，先核对原文日期和可信出处，查不到就说明。",
+    "clarify": "碰到省略主语的接话时，先对照引用，再决定是否需要问清楚。",
+    "concise": "长答案先给一句结论，让你决定要不要展开细节。",
+    "gentle": "遇到严肃的话题时收起玩笑，先问对方希望怎样聊。",
+    "listen": "先听对方讲完困扰，等对方想听建议时再提办法。",
+}
+
+
+def suggestion(db: sqlite3.Connection, cfg: Settings, peer: Peer, before: int, now: int) -> str:
+    """Offer one grounded improvement for discussion. No edit ticket or tools."""
+    if not peer.owner(cfg.access) or not allowed(cfg, peer):
+        return ""
+    limits = relationships.boundaries(db, peer)
+    if limits.blocks("topic", "contact"):
+        return ""
+    for lesson, n in db.execute(
+        """SELECT f.lesson,count(DISTINCT coalesce(f.support,t.cause))
+        FROM companion_findings f JOIN companion_turns t USING(reply)
+        JOIN qq_history h ON h.n=t.reply WHERE t.peer=? AND t.bot=? AND t.room=?
+        AND h.stamp>=? AND t.reply<? AND ifnull(f.support,0)<? AND t.cause>?
+        AND f.current=1 AND f.lesson<>'none'
+        GROUP BY f.lesson HAVING count(DISTINCT coalesce(f.support,t.cause))>=2
+        ORDER BY 2 DESC,max(t.reply) DESC""",
+        (peer.key, peer.bot, room(peer), now - 30 * 86400, before, before, limits.cutoff),
+    ):
+        if lesson in _IDEAS:
+            return f"这段私聊近 30 天有 {n} 次相似的反馈或自我纠正。我想试试{_IDEAS[lesson]}这里只是建议，还没有申请或修改代码。"
+    return ""
 
 
 def status(j: Journal, now: int) -> str:

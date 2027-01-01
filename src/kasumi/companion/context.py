@@ -113,7 +113,19 @@ def hints(
     if style := limits.guidance():
         lines.append("相处偏好，仅适用于当前发言者。" + style)
     if not limits.blocks("topic") and not any(relationships.choices(query).values()):
-        from kasumi.companion import intents
+        from kasumi.companion import contact, intents, reflection
+
+        if not proactive and not peer.group:
+            if reminder := contact.guidance(db, cfg, peer, before, query):
+                lines.append(reminder)
+            if last := contact.previous(db, cfg, peer, before, now):
+                lines.append(last)
+            if re.search(
+                r"(?:你|自己).{0,8}(?:想改进|能改进|要改进|有.{0,4}建议|想优化|想增加|改进方向|有什么不足|想学会|想改什么)",
+                query,
+            ):
+                if idea := reflection.suggestion(db, cfg, peer, before, now):
+                    lines.append(idea)
 
         learned, skip = _insights(db, peer, before, query, limits.cutoff, now, proactive)
         turns = [

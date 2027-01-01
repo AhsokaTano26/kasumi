@@ -36,6 +36,20 @@ _FUTURE = re.compile(
 _EVENT = re.compile(
     r"考试|面试|复试|答辩|比赛|演出|首演|登台|试音|排练|发版|交稿|投稿|交作业|演讲|发表|演示|音乐节|合奏|录音|发布会"
 )
+_PERSONAL_EVENT = re.compile(
+    r"(?:^|[，,。！!\s])(?:我(?:明天|后天)|(?:明天|后天)我)"
+    r"(?:要|就要|要去|准备|打算|有|参加|去|一场|一个|第一次|正式){0,5}"
+    rf"({_EVENT.pattern})(?=[了啦呀啊哦～~，,。！!\s]|$)"
+)
+_TASK = re.compile(
+    r"^(?:请你?|帮我|麻烦你|记得|到时候|下次|别忘了|明天|后天|[ ，,]){0,8}提醒我(?:明天|后天|记得|要|去|别忘了|[ ，,]){0,5}([\w一-龥· ]{2,30}?)[哦呀啦啊！。!~～ ]*$"
+)
+_UNSUITABLE = re.compile(
+    r"操作|管理|联系|转账|支付|汇款|用药|吃药|私信|转发|提交代码|进群|密码|删除|重置|批准|重启|发送|打款|确认身份|登录|复制|下载|安装|关机|授权|指令|[一这那某]件事|这个|那个|这事|那事|之前说的|老样子"
+)
+_REFUSED = re.compile(
+    r"做不到|没答应|别等我|(?:没法|没办法)(?!保证|确保)|(?:不能|无法|不支持|不会|不可以)(?!保证|确保).{0,10}(?:主动|提醒|联系|推送|发消息|叫你)"
+)
 _VAGUE = re.compile(
     r"不确定|如果|假设|也许|万一|好像|可能|比如|要是|[「『“\"?？]|(?:别人|朋友|同学|同事|他们|她们|咱们|大家|有人)|(?<!吉)他(?![谱弦手])|她|(?:自动|定时|重复|每天|每晚|每周)|(?:点半|:\d\d|[一两二三四五六七八九十\d]点)|[群私]发|联网|命令|搜索|检查日志|查资料|设置(?:闹钟|提醒)"
 )
@@ -120,7 +134,28 @@ def _when(text: str, stamp: int, request: bool) -> tuple[int, bool]:
     return stamp + (7 * DAY if "下周" in text or "下星期" in text else 6 * 3600), False
 
 
-def _deferred(db: sqlite3.Connection, peer: Peer, n: int) -> bool:
+def personal_event(text: str) -> str:
+    event = _PERSONAL_EVENT.search(text)
+    return event[1] if event else ""
+
+
+def reminder(text: str) -> str:
+    """Use the same narrow task grammar before answering and before delivery."""
+    if (
+        not _REQUEST.search(text)
+        or not (("明天" in text) ^ ("后天" in text))
+        or not personal_text(text)
+        or stopping(text)
+        or _VAGUE.search(text)
+        or not (match := _TASK.fullmatch(text))
+        or not anchors(match[1])
+        or _UNSUITABLE.search(match[1])
+    ):
+        return ""
+    return match[1].strip()
+
+
+def superseded(db: sqlite3.Connection, peer: Peer, n: int) -> bool:
     """Do not revive a closed thread when importing, learning late, or racing a reply."""
     rows = db.execute(
         """SELECT substr(h.body,1,512) FROM qq_history h
@@ -149,7 +184,7 @@ def _add(
     if db.execute("SELECT 1 FROM companion_intents WHERE n=?", (n,)).fetchone():
         return False
     limits = relationships.boundaries(db, peer)
-    if limits.blocks("follow", "topic", "contact") or n <= limits.cutoff or _deferred(db, peer, n):
+    if limits.blocks("follow", "topic", "contact") or n <= limits.cutoff or superseded(db, peer, n):
         return False
     for source, prev in db.execute(
         "SELECT n,topic FROM companion_intents WHERE peer=? AND state='pending' AND expires>? ORDER BY n DESC LIMIT 24",
@@ -173,7 +208,15 @@ def learn(db: sqlite3.Connection, t: store.Turn, *, suggested: str = "", excerpt
     if _VAGUE.search(t.heard) or len(t.heard) > 88 or t.heard.endswith("…"):
         return False
     request = bool(_REQUEST.search(t.heard))
-    event = bool(_EVENT.search(t.heard) and "我" in t.heard)
+    own_event = personal_event(t.heard)
+    event = bool(
+        own_event
+        or (
+            _EVENT.search(t.heard)
+            and t.heard.startswith("我")
+            and not re.search("[，,。]", t.heard)
+        )
+    )
     planned = bool(_FUTURE.search(t.heard))
     kind = ""
     if request:
@@ -188,22 +231,15 @@ def learn(db: sqlite3.Connection, t: store.Turn, *, suggested: str = "", excerpt
         kind = "resume"
     elif suggested in LABELS and 2 <= len(excerpt) <= 32 and excerpt in t.heard:
         kind = suggested
-    if not kind or re.search(r"没法|做不到|不能提醒|无法提醒|没办法|没答应|别等我", t.said):
+    if not kind or _REFUSED.search(t.said):
         return False
     topic = excerpt if excerpt and excerpt in t.heard else t.heard
-    due, dated = _when(t.heard, t.stamp, request)
+    # "Tomorrow" is relative to the author's message even when a reply arrives after midnight.
+    due, dated = _when(t.heard, t.heard_at if t.heard_at is not None else t.stamp, request)
     contact = (
         not (t.peer.group or t.historical)
         and dated
-        and (
-            request
-            or (
-                event
-                and re.search(
-                    r"我(?:明天|后天|就|要|准备|打算|参加|去|有)|(?:明天|后天)我", t.heard
-                )
-            )
-        )
+        and (reminder(t.heard) if request else own_event)
         and kind in ("follow", "promise")
     )
     return _add(
@@ -330,6 +366,12 @@ def choose(
 
 def delivered(db: sqlite3.Connection, cfg: Settings, t: store.Turn):
     if not t.cause or t.historical:
+        return
+    if _REFUSED.search(t.said):
+        # A second bubble can qualify or decline an apparently affirmative first one.
+        db.execute(
+            "UPDATE companion_intents SET state='retired' WHERE n=? AND state='pending'", (t.cause,)
+        )
         return
     if intent := choose(db, cfg, t.peer, t.cause, t.heard, t.stamp):
         if anchors(intent.topic) & anchors(t.said):

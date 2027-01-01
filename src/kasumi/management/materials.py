@@ -11,7 +11,7 @@ from kasumi.core.conversation import Message, Peer
 from kasumi.management import profile_receipts as receipts
 from kasumi.management.archive import room
 from kasumi.management.evidence import SENSITIVE, safe_text
-from kasumi.management.history_assets import digest
+from kasumi.management.history_assets import message_digest
 from kasumi.management.records import valid
 
 if TYPE_CHECKING:
@@ -184,7 +184,7 @@ def read_packet(
     subject = material_subject(outer).removeprefix("@")
     if not mid or not subject:
         raise ValueError("请直接说明要把引用加入谁的画像。")
-    if msg and (not mid or mid != digest(msg.id) or msg.text.strip() != outer.strip()):
+    if msg and (not mid or mid != message_digest(msg.id) or msg.text.strip() != outer.strip()):
         raise ValueError("请单独引用一条原消息提交。")
     original = None
     if parent:

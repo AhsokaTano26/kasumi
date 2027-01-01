@@ -608,6 +608,14 @@ class Engine:
                     reply += "\n/a quota set 到期日 剩余美元  按余额自动分配普通用户额度"
                 if peer.owner(self.config.access) and self.admin:
                     reply += "\n/a memory status  查看后台记忆整理进度和独立预算"
+                    from kasumi.companion import allowed, contact
+
+                    if allowed(self.config, peer):
+                        reply += "\n/a memory companion ideas  查看根据重复反馈提出的改进建议"
+                    if contact.owner(self.config) == peer:
+                        reply += (
+                            "\n/a memory companion status、pause、resume  查看、暂停或恢复主动私聊"
+                        )
                 if self.edits is not None:
                     reply += "\n/a code  提交改码需求，主人直接要求或逐条批准后自动检查和升级"
                 if self.inspector and peer.owner(self.config.access):
@@ -682,17 +690,59 @@ class Engine:
                     reply = "笔记只在私聊中使用。"
                 elif (
                     name == "memory"
+                    and arg == "companion ideas"
+                    and self.admin
+                    and peer.owner(self.config.access)
+                ):
+                    from kasumi.companion.reflection import suggestion
+
+                    reply = (
+                        suggestion(
+                            self.store.db,
+                            self.config,
+                            peer,
+                            message.history_before,
+                            int(time.time()),
+                        )
+                        or "还没有足够的重复反馈，先不瞎猜啦。"
+                    )
+                elif (
+                    name == "memory"
+                    and arg.split(maxsplit=1)[:1] == ["companion"]
+                    and self.admin
+                    and peer.owner(self.config.access)
+                ):
+                    from kasumi.companion import contact
+
+                    if direct_text(message) and not (
+                        message.quote or message.ref or message.embedded or message.has_media
+                    ):
+                        reply = contact.command(
+                            self.store.db,
+                            self.config,
+                            peer,
+                            arg.removeprefix("companion").strip(),
+                            int(time.time()),
+                        )
+                    else:
+                        reply = "请在本人私聊中直接发送这条命令。"
+                elif (
+                    name == "memory"
                     and arg == "status"
                     and self.admin
                     and peer.owner(self.config.access)
                 ):
-                    from kasumi.companion import actions, reflection, rooms
+                    from kasumi.companion import actions, contact, reflection, rooms
                     from kasumi.management.observer import status
 
                     reply = status(self.admin.journal)
                     if rooms(self.config):
                         reply += "\n" + reflection.status(self.admin.journal, int(time.time()))
                         reply += "\n" + actions.status(self.store.db, self.config, int(time.time()))
+                        if contact.owner(self.config) == peer:
+                            reply += "\n" + contact.command(
+                                self.store.db, self.config, peer, "status", int(time.time())
+                            )
                 elif not self.config.memory.enabled and name != "forget":
                     reply = "私聊笔记已关闭。"
                 else:

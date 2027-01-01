@@ -51,7 +51,8 @@ def exchange(
     return store.delivered(admin.archive.db, admin.cfg, msg, receipt)
 
 
-def test_companion_requires_its_own_opt_in(tmp_path):
+def test_companion_requires_its_own_opt_in(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     assert not rooms(load(env={"KASUMI_HOME": str(tmp_path)}))
     env = {
         "KASUMI_HOME": str(tmp_path),
@@ -120,6 +121,22 @@ async def test_backfill_is_bounded_frozen_and_unambiguous(tmp_path):
         assert not store.delivered(db, cfg, replace(q, peer=B), r)
 
 
+async def test_old_incoming_message_does_not_cross_the_opt_in_window(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        cfg, db = app.config, app.store.db
+        now = int(time.time())
+        old, _ = exchange(admin, "别再提这件事", "好呀", legacy=True)
+        with db:
+            db.execute(
+                "UPDATE qq_history SET stamp=? WHERE n=?",
+                (now - 30 * 86400 - 1, old.history_before),
+            )
+        enable(cfg)
+        store.initialize(db, cfg, now)
+        assert store.backfill(db, cfg) == (1, 0)
+        assert not db.execute("SELECT 1 FROM companion_choices").fetchone()
+
+
 @pytest.mark.parametrize("operation", ["delete", "change", "hide", "reply_hidden", "clear"])
 async def test_retraction_invalidates_file_and_prompt(tmp_path, operation):
     async with server(tmp_path, history=history()) as (_, _, app, _, admin):
@@ -168,3 +185,44 @@ async def test_protected_content_and_ineligible_causes_do_not_enter_views(tmp_pa
         assert exchange(admin, peer=PRIVATE)
         cfg.companion.owner_private = False
         assert not context.hints(app.store.db, cfg, PRIVATE, store.END, "旧琴房")
+
+
+async def test_legacy_qq_replies_without_mid_use_exact_index_and_known_parent(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        db, cfg = app.store.db, app.config
+        msg, receipt = exchange(admin, legacy=True)
+        exchange(admin, peer=PRIVATE, legacy=True)
+        exchange(admin, peer=B, legacy=True, linked=False)
+        with db:
+            db.execute("UPDATE qq_history_refs SET mid=NULL")
+        enable(cfg)
+        store.initialize(db, cfg, int(time.time()))
+        # Each page belongs to just one chat, even if both fit under the size cap.
+        assert sorted([store.backfill(db, cfg), store.backfill(db, cfg)]) == [(1, 1), (2, 2)]
+        assert store.backfill(db, cfg) == (0, 0)
+        [old] = store.recent(db, cfg, A, store.END)
+        assert old.historical and old.cause == msg.history_before
+        assert store.recent(db, cfg, PRIVATE, store.END)[0].direct
+        assert not store.recent(db, cfg, B, store.END)[0].cause
+        assert not store.delivered(db, cfg, msg, receipt)
+
+
+async def test_opaque_qq_envelope_ids_are_not_constrained_by_the_reference_alphabet(tmp_path):
+    from kasumi.management.history_assets import digest, message_digest
+
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        db, cfg = app.store.db, app.config
+        enable(cfg)
+        for index, peer in enumerate((A, PRIVATE)):
+            msg = Message(peer, f"opaque%id|{index}", "明天记得提醒我带吉他", index=uuid4().hex)
+            msg = replace(msg, history_before=admin.archive.capture(msg))
+            receipt = Receipt(f"opaque%receipt|{index}", uuid4().hex, msg.index)
+            assert digest(receipt.id) is None
+            admin.archive.delivered(msg, "我记着呢", receipt)
+            t = store.delivered(db, cfg, msg, receipt)
+            assert t.peer == peer and t.cause == msg.history_before
+            assert db.execute(
+                "SELECT mid FROM qq_history_refs WHERE n=?", (t.reply,)
+            ).fetchone() == (message_digest(receipt.id),)
+            assert not store.delivered(db, cfg, msg, replace(receipt, id="some-other-id"))
+        assert not message_digest("a\nb") and not message_digest("x" * 513)

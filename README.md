@@ -39,6 +39,7 @@ Kasumi（香澄）能看懂你引用的图片，记住私聊里的约定，也�
 | --- | --- |
 | [阅读群文件](docs/configuration.md#群文件阅读)（需开启） | 引用排练安排的 PDF，发「@Kasumi 整理一下每个人的到场时间」 |
 | [回顾群友的变化](docs/configuration.md#补录群历史)（需授权历史） | 「@Kasumi 小夏从入群到现在，常聊的话题有什么变化？」 |
+| [回忆一起聊过的事](docs/companion.md)（需开启） | 「还记得上次给琴房起的名字吗？」或者直接告诉她「这个梗就别再提啦」 |
 | [画图和改图](docs/configuration.md#按需画图和改图)（需开启） | 「画一张黄昏的露天演出海报」，或引用图片说「把舞台灯光换成粉色」 |
 | [收藏表情包](docs/configuration.md#表情库)（主人） | 引用图片说「@Kasumi 收藏这张表情包」。主模型看图标注情绪、梗意和场景，正常回复和主动接话都能选用 |
 | 接着聊上次的话题 | `/a ls` 查看会话，按固定编号用 `/a #2` 切回去 |
@@ -180,7 +181,7 @@ uv run --locked kasumi chat
 | 主题 | 从这里开始 |
 | --- | --- |
 | 日常聊天 | [会话与分支](docs/usage.md) · [后台任务](docs/usage.md#独立后台任务) · [智能气泡](docs/usage.md#智能气泡) · [QQ Markdown](docs/usage.md#qq-原生-markdown) |
-| 群聊与记忆 | [群上下文与引用](docs/usage.md#群聊上下文和引用) · [低频接话](docs/configuration.md#低频接话) · [私聊笔记](docs/configuration.md#长期记忆) · [归档与画像](docs/configuration.md#长期归档与个人画像) · [人物档案与时间线](docs/long-term-memory.md) · [后台整理](docs/configuration.md#后台记忆整理) · [按需查历史](docs/tools.md#可选的本地历史搜索) |
+| 群聊与记忆 | [群上下文与引用](docs/usage.md#群聊上下文和引用) · [低频接话](docs/configuration.md#低频接话) · [自己的经历、反思与主动联系](docs/companion.md) · [私聊笔记](docs/configuration.md#长期记忆) · [归档与画像](docs/configuration.md#长期归档与个人画像) · [人物档案与时间线](docs/long-term-memory.md) · [后台整理](docs/configuration.md#后台记忆整理) · [按需查历史](docs/tools.md#可选的本地历史搜索) |
 | 模型与工具 | [配置模板](src/kasumi/templates/kasumi.toml) · [联网搜索](docs/configuration.md#按需联网) · [画图和改图](docs/configuration.md#按需画图和改图) · [图片和附件](docs/configuration.md#图片和附件) · [工具与群管理](docs/tools.md) |
 | 部署与排障 | [终端和后台运行](docs/operations.md) · [Docker Compose](docs/operations.md#docker-compose) · [macOS 服务](docs/operations.md#macos-用户服务) · [日志解读](docs/operations.md#日志与排障) |
 | 实现与对照 | [消息流程](docs/architecture.md) · [Agent Harness](docs/madoka-current.md) · [54 项功能对照](docs/implementation.md) · [QQ 官方接口范围](docs/qq-coverage.md) |

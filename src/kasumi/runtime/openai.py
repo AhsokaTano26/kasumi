@@ -234,6 +234,11 @@ class Runtime(AbstractAsyncContextManager):
     async def chime(self, options: dict, log_id: str) -> tuple[str, dict[str, int]]:
         return await self._structured(options, "群聊接话", log_id)
 
+    async def public_search(self, options: dict, log_id: str) -> tuple[str, dict[str, int]]:
+        if not self.config.web_search:
+            raise ValueError("未启用搜索")
+        return await self._structured(options, "主动查证", log_id)
+
     async def _structured(
         self, options: dict, kind: str, log_id: str = "-"
     ) -> tuple[str, dict[str, int]]:
@@ -265,6 +270,10 @@ class Runtime(AbstractAsyncContextManager):
                     )
                     log.warning("%s本批无可用结果，%s", kind, reason)
                     return "", stats.rounds[-1]
+                if kind == "主动查证":
+                    from kasumi.companion.public import cited
+
+                    return cited(response), stats.rounds[-1]
                 return _output(response, options["max_output_tokens"]), stats.rounds[-1]
 
     async def transcribe(self, audio: bytes, extension: str) -> str:
