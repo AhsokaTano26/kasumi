@@ -4,7 +4,7 @@ import asyncio
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from itertools import islice
 from typing import Literal
@@ -17,6 +17,7 @@ from kasumi.core.conversation import Peer
 from kasumi.core.groups import plain
 from kasumi.management.archive import Archive, room
 from kasumi.management.evidence import SENSITIVE, SOCIAL, by_id, participants, visible_sources
+from kasumi.management.narrative import recount, reply_topics
 from kasumi.management.profile_receipts import code as profile_code
 from kasumi.management.recall_query import Plan, Query, overview
 from kasumi.management.temporal import HISTORY, across_months, calendar_day, stale, turning_point
@@ -44,8 +45,8 @@ STATE = {
     "resolved": "已解决",
     "disputed": "有分歧",
     "preference": "本人自述",
-    "pattern": "观察推测",
-    "interest": "多日兴趣线索，推测",
+    "pattern": "曾几次提到",
+    "interest": "几次聊到",
     "phrase": "本群惯用语",
     "interaction": "群内互动，仅据公开对话",
 }
@@ -95,6 +96,12 @@ class Version:
     recorded_at: int = 0
     score: int = 0
     historical: bool = False
+    prose: str | None = None
+    scene: str = ""
+
+    @property
+    def wording(self) -> str:
+        return self.detail if self.prose is None else self.prose
 
     def render(self, peer: Peer, today: str, *, audit: bool = False) -> str:
         def display(user, label):
@@ -127,7 +134,8 @@ class Version:
         support = " ".join(f"#{n}" for n in self.sources)
         if audit and self.recorded_at:
             support += f"，整理于 {calendar_day(self.recorded_at)}"
-        return f"{when} {who}{self.topic}〔{flag}〕{self.detail}（据 {support}）"
+        body = "。".join(filter(None, (self.wording, self.scene)))
+        return f"{when} {who}{self.topic}〔{flag}〕{body}（据 {support}）"
 
 
 def permitted(cfg: Settings, peer: Peer) -> bool:
@@ -508,7 +516,14 @@ def versions(
         except ValueError:
             continue
         if parties == (v.author, v.other):
-            accepted.append(v)
+            topics = (
+                reply_topics(db, peer.bot, room(peer), v.detail, sources, ignored)
+                if subject
+                else {}
+            )
+            prose, scene = recount(v.state, v.detail, bool(subject), sources, topics)
+            if prose or scene:
+                accepted.append(replace(v, prose=prose, scene=scene))
     return accepted
 
 

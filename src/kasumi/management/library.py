@@ -16,6 +16,7 @@ from kasumi.core.conversation import Peer
 from kasumi.management import chronicle, community, memory_files
 from kasumi.management.archive import room
 from kasumi.management.evidence import SENSITIVE
+from kasumi.management.narrative import when
 from kasumi.management.observations import Version, permitted, versions
 from kasumi.management.portraits import Portraits
 from kasumi.management.temporal import across_months, calendar_day, stale
@@ -62,25 +63,57 @@ class Person:
     def pages(self):
         records = across_months(sorted(self.timeline, reverse=True), lambda row: row[0])
         return {
-            "PROFILE.md": "# 本人明确表述\n\n" + "\n".join(self.facts) + "\n",
-            "CURRENT.md": "# 尚在有效期内的近况\n\n"
-            + ("\n".join(self.current) or "暂无可核实的近况。")
+            "PROFILE.md": "# 自己说过的事\n\n" + "\n".join(self.facts) + "\n",
+            "CURRENT.md": "# 最近在聊什么\n\n"
+            + ("\n".join(self.current) or "最近还没聊到什么新鲜事。")
             + "\n",
-            "TIMELINE.md": "# 经历与变化\n\n各聊天独立核对，按证据日期排序。原文编号只在本机有效。\n\n"
-            + "\n".join(self.months)
-            + "\n\n## 证据与更正\n\n"
+            "TIMELINE.md": "# 一路聊过的事\n\n"
             + (
                 "\n".join(line for _, _, line in sorted(islice(records, 120)))
-                or "暂无已整理的时间线。"
+                or "还没有记下来的片段。"
             )
-            + "\n",
+            + "\n"
+            + (
+                "\n<details><summary>按月查看发言统计</summary>\n\n"
+                + "\n".join(self.months)
+                + "\n\n</details>\n"
+                if self.months
+                else ""
+            ),
         }
 
 
-def _entry(v: Version, peer: Peer, today: str, label: str) -> str:
-    text = v.render(peer, today, audit=True)
-    # Keep machine-generated source numbers readable without trusting user Markdown.
-    return f"- {label} · {html.escape(text).replace('[', '［').replace(']', '］')}"
+def _entry(v: Version, today: str, label: str) -> str:
+    day = when(calendar_day(v.stamp))
+    # Dates mark the conversation, not necessarily the event being recalled.
+    body = (
+        v.scene
+        or day
+        + {
+            "proposed": "提议过，",
+            "open": "还惦记着，",
+            "disputed": "还没谈拢，",
+            "cancelled": "说取消了，",
+            "resolved": "说这事有了结果，",
+            "decided": "定了下来，",
+        }.get(v.state, "聊到，")
+        + v.wording
+    )
+    if v.replaced:
+        body = body.rstrip("。") + "。后来这件事还有下文"
+    elif v.until and v.until < today:
+        body = body.rstrip("。") + f"。当时说的是到 {v.until} 为止"
+    if not body.endswith(("。", "？", "！", "?", "!")):
+        body += "。"
+    # No free-form text in HTML comments. Only trusted source metadata lives here.
+    meta = [label, v.state, *(f"#{n}" for n in v.sources)]
+    if v.recorded_at:
+        meta.append(f"整理于 {calendar_day(v.recorded_at)}")
+    if v.historical:
+        meta.append("导入旧记录")
+    if v.replaced:
+        meta.append("已取代")
+    return f"- {_plain(body)} <!-- {' '.join(meta)} -->"
 
 
 def _index_names(db: sqlite3.Connection, cfg: Settings, peer: Peer, card: Person) -> None:
@@ -160,9 +193,11 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
         card = result[ident]
         if months := chronicle.monthly(db, peer):
             card.months.extend([f"\n## {label} · 分月统计（仅已整理部分）\n", *months])
-        card.facts.append(f"\n## {label} · {name}\n")
+        card.facts.append(f"\n## {name} <!-- {label} -->\n")
         for stamp, n, detail in sorted(profile.facts.values()):
-            card.facts.append(f"- {calendar_day(stamp)} {_plain(detail)}（#{n}）")
+            card.facts.append(
+                f"- {when(calendar_day(stamp))}提过，{_plain(detail)}。 <!-- #{n} -->"
+            )
         if not profile.facts:
             card.facts.append("暂无可核实的称呼或偏好。")
         _index_names(db, cfg, peer, card)
@@ -176,7 +211,7 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
         for v in items:
             if v.author != uid or v.other:
                 continue
-            card.timeline.append((v.stamp, v.id, _entry(v, peer, today, label)))
+            card.timeline.append((v.stamp, v.id, _entry(v, today, label)))
         # Historical samples have their own limit. A long timeline should
         # never remove an active preference from the current-state view.
         for v in versions(
@@ -204,7 +239,7 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
                     "pattern",
                 )
             ):
-                card.current.append(_entry(v, peer, today, label))
+                card.current.append(_entry(v, today, label))
     return result
 
 
