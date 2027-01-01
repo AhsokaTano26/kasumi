@@ -140,7 +140,7 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
 
 def refresh(cfg: Settings) -> tuple[int, int]:
     """A separate short read-only snapshot. Files are never opened by a QQ command."""
-    from kasumi.companion import context
+    from kasumi.companion import context, relationships
 
     with closing(
         sqlite3.connect(cfg.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
@@ -150,6 +150,7 @@ def refresh(cfg: Settings) -> tuple[int, int]:
         # between statements on installations using SQLite's rollback journal.
         cards = people(db, cfg)
         experiences = context.pages(db, cfg)
+        together = relationships.pages(db, cfg)
         groups = {
             memory_files.group_id(cfg.qq.app_id, r[2:]): community.pages(db, cfg, r[2:])
             for r in chronicle.targets(cfg)
@@ -164,6 +165,7 @@ def refresh(cfg: Settings) -> tuple[int, int]:
         ("people", {k: v.pages() for k, v in cards.items()}),
         ("groups", groups),
         ("self", experiences),
+        ("relationships", together),
     ):
         for ident, pages in documents.items():
             try:

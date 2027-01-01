@@ -215,6 +215,14 @@ class Engine:
         archived = self.admin.archive.capture(message) if self.admin else 0
         if archived is None:
             return filtered("重复消息")
+        if archived and not (
+            message.ambient or command or message.record_only or message.has_media
+        ):
+            from kasumi.companion import allowed, relationships
+
+            if allowed(self.config, peer):
+                with self.store.db:
+                    relationships.note(self.store.db, peer, archived, message.text)
         if message.record_only:
             self.chimes.interrupt(peer)
             reason = (

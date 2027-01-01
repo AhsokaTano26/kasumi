@@ -20,6 +20,9 @@ END = 2**63 - 1
 
 
 def install(db: sqlite3.Connection) -> None:
+    from kasumi.companion import relationships
+
+    relationships.install(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS companion_turns(
             reply INTEGER PRIMARY KEY REFERENCES qq_history(n) ON DELETE CASCADE,
@@ -104,10 +107,11 @@ class Turn:
     heard: str
     kind: str
     historical: bool
+    direct: bool
 
 
 def _turn(cfg: Settings, target: str, row: tuple) -> Turn | None:
-    n, cause, stamp, key, spoken, heard, kind, old = row
+    n, cause, stamp, key, spoken, heard, kind, old, source_kind = row
     try:
         peer = Peer(
             cfg.qq.app_id, key.rsplit(":", 1)[-1], target[2:] if target.startswith("g:") else None
@@ -120,11 +124,21 @@ def _turn(cfg: Settings, target: str, row: tuple) -> Turn | None:
     incoming = clean(heard) if cause else ""
     if not said or (cause and not incoming):
         return None
-    return Turn(peer, n, cause, stamp, said, incoming, kind or classify(said), bool(old))
+    return Turn(
+        peer,
+        n,
+        cause,
+        stamp,
+        said,
+        incoming,
+        kind or classify(said),
+        bool(old),
+        source_kind == "message",
+    )
 
 
 _SELECT = """
-    SELECT t.reply,t.cause,h.stamp,t.peer,substr(h.body,1,512),substr(u.body,1,512),t.kind,t.historical
+    SELECT t.reply,t.cause,h.stamp,t.peer,substr(h.body,1,512),substr(u.body,1,512),t.kind,t.historical,x.kind
     FROM companion_turns t JOIN qq_history h ON h.n=t.reply JOIN qq_history_meta m ON m.n=t.reply
     LEFT JOIN qq_history u ON u.n=t.cause LEFT JOIN qq_history_meta x ON x.n=t.cause
     WHERE t.bot=? AND t.room=? AND h.bot=t.bot AND h.room=t.room AND h.peer=t.peer
@@ -160,7 +174,7 @@ def _insert(
     db: sqlite3.Connection, cfg: Settings, target: str, n: int, cause: int | None, *, old: bool
 ):
     row = db.execute(
-        """SELECT h.n,u.n,h.stamp,h.peer,substr(h.body,1,512),substr(u.body,1,512),'',?
+        """SELECT h.n,u.n,h.stamp,h.peer,substr(h.body,1,512),substr(u.body,1,512),'',?,x.kind
         FROM qq_history h JOIN qq_history_meta m USING(n) JOIN qq_history_refs r USING(n)
         LEFT JOIN qq_history u ON u.n=? LEFT JOIN qq_history_meta x ON x.n=u.n
         WHERE h.n=? AND h.bot=? AND h.room=? AND m.hidden=0 AND m.kind='reply'
@@ -177,6 +191,10 @@ def _insert(
         "INSERT OR IGNORE INTO companion_turns VALUES(?,?,?,?,?,?,?)",
         (n, cause, cfg.qq.app_id, target, turn.peer.key, old, turn.kind),
     )
+    if changed.rowcount and turn.direct and turn.cause:
+        from kasumi.companion import relationships
+
+        relationships.note(db, turn.peer, turn.cause, turn.heard)
     return turn if changed.rowcount else None
 
 

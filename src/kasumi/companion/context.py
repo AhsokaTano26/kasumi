@@ -3,7 +3,7 @@
 import re
 import sqlite3
 
-from kasumi.companion import rooms, store
+from kasumi.companion import allowed, relationships, rooms, store
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
 from kasumi.management.evidence import FILLER
@@ -53,8 +53,20 @@ def hints(
     *,
     proactive: bool = False,
 ) -> str:
-    turns = store.recent(db, cfg, peer, before)
-    lines = self_lines(turns, query, proactive=proactive)
+    if not before or not allowed(cfg, peer):
+        return ""
+    limits = relationships.boundaries(db, peer)
+    turns = [
+        t
+        for t in store.recent(db, cfg, peer, before)
+        if (t.cause or t.reply) > limits.cutoff and not relationships.choices(t.heard)
+    ]
+    lines = []
+    if style := limits.guidance():
+        lines.append("相处偏好，仅适用于当前发言者。" + style)
+    if not limits.blocks("topic") and not any(relationships.choices(query).values()):
+        lines.extend(relationships.shared(turns, query, proactive=proactive))
+        lines.extend(self_lines(turns, query, proactive=proactive))
     if not lines:
         return ""
     return "\n".join(
