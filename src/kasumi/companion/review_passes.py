@@ -7,12 +7,20 @@ from kasumi.companion import feedback
 from kasumi.config import Settings
 from kasumi.runtime import pricing
 
-type Mode = Literal["companion", "companion-feedback", "companion-replay", "companion-ideas"]
+type Mode = Literal[
+    "companion",
+    "companion-feedback",
+    "companion-replay",
+    "companion-ideas",
+    "companion-associations",
+]
 FIRST: Mode = "companion"
 LATE: Mode = "companion-feedback"
 REPLAY: Mode = "companion-replay"
 IDEAS: Mode = "companion-ideas"
-REPLAYS = (REPLAY, IDEAS)
+ASSOCIATIONS: Mode = "companion-associations"
+LABELS = {REPLAY: "旧版复盘", IDEAS: "想法复盘", ASSOCIATIONS: "联想复盘"}
+REPLAYS = tuple(LABELS)
 REPLAY_CAP = pricing.USD // 5
 
 
@@ -37,7 +45,8 @@ def boundaries(cfg: Settings, mode: Mode) -> tuple[int, ...]:
     if mode not in REPLAYS:
         return ()
     old = cfg.companion.replay_through if cfg.companion.backfill_days else 0
-    return (old, cfg.companion.idea_replay_through) if mode == IDEAS else (old,)
+    limits = (old, cfg.companion.idea_replay_through, cfg.companion.association_replay_through)
+    return limits[: REPLAYS.index(mode) + 1]
 
 
 def cohort(cfg: Settings, mode: Mode) -> tuple[str, tuple]:
@@ -47,12 +56,17 @@ def cohort(cfg: Settings, mode: Mode) -> tuple[str, tuple]:
         SELECT 1 FROM companion_reviews v JOIN memory_extra e ON e.charge=v.charge
         WHERE v.reply=t.reply AND v.charge<=? AND v.state='reviewed'
         AND e.bot=t.bot AND e.purpose='companion')"""
-    if mode == IDEAS:
+    args = boundaries(cfg, mode)
+    if not args:
+        return "0", ()
+    params = [args[0]]
+    for earlier, through in zip(REPLAYS, args[1:], strict=False):
         clause += """ AND EXISTS(
             SELECT 1 FROM companion_passes old JOIN memory_extra e ON e.charge=old.charge
-            WHERE old.reply=t.reply AND old.mode='companion-replay' AND old.state='reviewed'
+            WHERE old.reply=t.reply AND old.mode=? AND old.state='reviewed'
             AND e.bot=t.bot AND e.purpose=old.mode AND old.charge<=?)"""
-    return clause, boundaries(cfg, mode)
+        params.extend((earlier, through))
+    return clause, tuple(params)
 
 
 def where(cfg: Settings, now: int, mode: Mode) -> tuple[str, tuple]:
@@ -62,7 +76,10 @@ def where(cfg: Settings, now: int, mode: Mode) -> tuple[str, tuple]:
         clause, args = cohort(cfg, mode)
         if not all(args):
             return "0", ()
-        exclude = " AND p.mode='companion-ideas'" if mode == IDEAS else ""
+        exclude = ""
+        if mode != REPLAY:
+            exclude = " AND p.mode=?"
+            args = (*args, mode)
         return (
             clause
             + f" AND NOT EXISTS(SELECT 1 FROM companion_passes p WHERE p.reply=t.reply{exclude})",
@@ -140,7 +157,7 @@ def complete(
 def summary(db: sqlite3.Connection, cfg: Settings, targets: set[str]) -> str:
     lines = []
     spent = 0
-    for mode, label in ((REPLAY, "旧版复盘"), (IDEAS, "想法复盘")):
+    for mode, label in LABELS.items():
         amount, proposed, stored = db.execute(
             """SELECT coalesce(sum(s.amount),0),coalesce(sum(c.proposed),0),coalesce(sum(c.stored),0)
             FROM memory_spend s JOIN memory_extra e ON e.charge=s.id
@@ -162,7 +179,7 @@ def summary(db: sqlite3.Connection, cfg: Settings, targets: set[str]) -> str:
         lines.append(
             f"{label} {done}/{total} 条 · 跳过或待核对 {skipped} 条 · ${amount / pricing.USD:.6f}"
         )
-        if mode == IDEAS:
+        if mode in (IDEAS, ASSOCIATIONS):
             lines.append(
                 f"本轮模型提议 {proposed} 个 · 存入 {stored} 个 · 过滤 {proposed - stored} 个"
             )

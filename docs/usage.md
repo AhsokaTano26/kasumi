@@ -51,6 +51,7 @@
 | `/a memory status` | 主人私聊查看整理进度、伙伴反思和独立预算 |
 | `/a memory companion status` | 指定的主人私聊查看[主动联系](companion.md#只联系指定的主人)状态，改用 `pause` 或 `resume` 暂停或恢复 |
 | `/a memory companion ideas` | 主人私聊查看这段私聊里最多三个备选点子和一条根据重复反馈提出的建议。不会发起改码或提醒 |
+| `/a memory companion audit [页码]` | 主人直接私聊查看近 30 天[被过滤的点子](companion.md#查看被过滤的点子)、过滤原因和来源编号。每页四条，敏感内容隐藏 |
 | `/a forget 编号` | 删除自己的笔记。`/a forget all confirm` 清空全部私聊笔记 |
 | `/a profile` | 查看本人在当前聊天的画像和自述来源。群内回复公开可见 |
 | `/a profile status` | 按提交时间从新到旧列出自己提交的画像补充和进度。私聊汇总仍获授权的群，在群里点选 @Kasumi 只列本群。每页 10 项，用 `/a profile status page=2` 翻页 |

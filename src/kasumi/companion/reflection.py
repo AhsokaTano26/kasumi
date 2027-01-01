@@ -12,8 +12,19 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from kasumi.companion import allowed, depth, feedback, ideas, intents, relationships, rooms, store
+from kasumi.companion import (
+    allowed,
+    depth,
+    feedback,
+    idea_audit,
+    ideas,
+    intents,
+    relationships,
+    rooms,
+    store,
+)
 from kasumi.companion import review_passes as passes
+from kasumi.companion.idea_audit import Rejected
 from kasumi.companion.ideas import Proposal
 from kasumi.config import Settings
 from kasumi.core.budget import _midnight
@@ -36,8 +47,9 @@ kind 为 experience、interest、opinion、commitment 或 reflection。excerpt �
 insight 用来说明理由和变化。reason 只摘本条 me 中真正解释选择的连续原话，不能补写动机，找不到填空串。prior 是这个人以前和我聊过的一件可能相关的事，不一定同题。同题才可填 relation（continue 延续，develop 推进，revise 改变看法）和 earlier（逐字摘自 prior.me）；不相关填 none 和空串。没有理由也没有联系就填 null。不要把旧选择当作现在的观点。
 有 prior 且明确改口时务必提取 earlier 和 revise。区分纠正事实 verify、纠正归属 attribution（谁做了什么、弄混了两个人优先用此项）、想听重点 concise、想看过程 detail、需要例子 example、倾听 listen、少打趣 gentle、澄清意图 clarify、鼓励有效 encourage、自我改口 reconsider。先说没懂、后来明确肯定某个比喻时只记录最后认可的做法，选 example 和 helped。
 有明确信号才填 lesson，同时给 evidence。source=feedback 时 quote 摘最后一条反馈里能说明问题的连续原话（含否定词）。理解言外之意，例如「读到中间我就迷路了」是希望更清楚，「这个比喻让我一下懂了」是肯定例子的作用。effect=adjust 需调整，helped 表明具体做法有用。只有明确要求才能引用 heard；只有亲口认错或改口才引用 me，effect=self。后来否认或撤回、纯玩笑、反讽、客套、另起话题、普通追问均不算反馈。没证据填 lesson=none、evidence=null。不要把一时反应当成永久偏好。
-ideas 单独回看本批全部往来，包括没有写入 items 的闲聊。只考虑我能想到什么，现在该不该说留给之后的聊天决定。挑一个具体细节，设想一种没试过的玩法 try、对照 compare、好奇的问题 wonder 或有明确反馈依据的改进 improve。找两次讨论的交集时，id 选有对应 prior 的后一次。每个想法只用该 id 和它的 prior，不能借用其他行。即使 items 为空也可以有 ideas。
-seed 是将来重遇这个话题的关键词，逐字摘自本条 heard 的具体名词短语。thought 要自然用到这个词，并有新内容，像我自己的口吻，以「我想」「我好奇」「要不」等说一句话。不是给对方派任务，不复述、催促、索要资料、打探隐私或承诺行动。没有直接交流、对方已拒绝或没有新角度时留空。整批零至两个，不凑数，同一条只提一个。
+ideas 单独回看本批全部往来，包括没有写入 items 的闲聊。只考虑我能想到什么，现在该不该说留给以后的聊天决定。即使 items 为空也可以有 ideas。可以用类比、跨领域的玩法、新场景或没讨论过的概念。选一个好奇的问题 wonder、小尝试 try、对照 compare 或有明确反馈证据的改进 improve。普通接话、道谢、继续追问不算否定，也不能证明对方的偏好。
+id 选有直接交流的那一条。seed 是以后重遇这个话题时能认出来的具体短语，优先摘自本条 heard，也可摘自本条 me。spark 逐字摘录激发想法的一小段原话，来自本条 heard 或 me。related_id 通常填 0，只用本条及其 prior。若想主动串联同一个人的两次直接讨论，把后一次填入 id，前一次的批内编号填入 related_id，此时 spark 必须摘自前一次的 heard 或 me。只用选定的来源，不借其他行、反馈或转述中的细节。
+thought 用「我想」「我好奇」「要不」等自然说一句，能从灵感延伸出新东西就好，不必重复 seed 或 spark。不要写成对方的经历，不给人派任务，不复述、催促、索要资料、打探隐私或承诺行动。没有直接交流、明确拒绝、撤回或没有新角度就留空。每批零至两个，不凑数，同一条只提一个。
 next 只标记原本就有的后续事项。follow 关心进展、promise 记住约定、curious 好奇、resume 续聊、share 有新材料再分享、suggest 提出改进建议。没有切实理由，或已解决、拒绝、取消就填 none。不要把我的猜想算作对方的经历或对我的反馈。不要臆测情绪、关系或现实活动。不记隐私和操作请求，一条 id 最多一次。"""
 
 
@@ -75,7 +87,11 @@ class Report(BaseModel):
 class Review:
     findings: dict[int, Finding]
     proposals: dict[int, Proposal]
-    outcomes: Counter[str]
+    rejected: list[Rejected]
+
+    @property
+    def outcomes(self) -> Counter[str]:
+        return Counter(r.reason for r in self.rejected)
 
 
 @dataclass(frozen=True, repr=False)
@@ -111,6 +127,7 @@ def install(db: sqlite3.Connection):
     feedback.install(db)
     ideas.install(db)
     passes.install(db)
+    idea_audit.install(db)
     for name, event in (
         ("hide", "AFTER UPDATE OF hidden,kind ON qq_history_meta"),
         ("meta", "BEFORE DELETE ON qq_history_meta"),
@@ -259,7 +276,7 @@ def _accept(
     if mode == passes.LATE and (supporting is None or supporting <= t.reply):
         return False
     signal = supporting is not None and supporting != t.reply
-    if signal and mode == passes.IDEAS:
+    if signal and mode in (passes.IDEAS, passes.ASSOCIATIONS):
         # Reprocessing the same material must not replace an earlier verified
         # reaction (REPLACE would also cascade to any idea it supports).
         signal = not db.execute(
@@ -391,49 +408,105 @@ def _findings(raw: str, examples: list[Example]) -> Review | None:
             found[item.id] = item
     found = {k: v for k, v in found.items() if k not in duplicate}
     proposals = {}
-    outcomes = Counter()
+    rejected = []
     for raw_draft in drafts:
         try:
+            if isinstance(raw_draft, dict):
+                raw_draft = {"spark": "", "related_id": 0, **raw_draft}
             draft = Proposal.model_validate(raw_draft)
         except ValueError:
-            outcomes["format"] += 1
+            fields = raw_draft if isinstance(raw_draft, dict) else {}
+            text, index = fields.get("thought"), fields.get("id")
+            rejected.append(
+                Rejected(
+                    "format",
+                    text if isinstance(text, str) else "",
+                    index if type(index) is int else 0,
+                )
+            )
             continue
         if not 1 <= draft.id <= len(examples):
-            outcomes["source"] += 1
+            rejected.append(Rejected("source_index", draft.thought, 0))
         elif len(proposals) >= 2 or draft.id in proposals:
-            outcomes["duplicate"] += 1
+            rejected.append(Rejected("duplicate", draft.thought, draft.id, (draft.related_id,)))
         else:
             proposals[draft.id] = draft
-    return Review(found, proposals, outcomes)
+    return Review(found, proposals, rejected)
+
+
+_STARTERS = re.compile(
+    r"好奇|要不|不如|试试|看看|能不能|会不会|有什么|怎么样|怎么做|有意思|不一样|一起|一点|一下"
+    r"|[一二两三四五六七八九十几]+[个份张幅种段只遍回条样]"
+)
+
+
+def _details(*lines: str) -> set[str]:
+    """Reuse topic analysis, ignoring sentence starters and conversational glue."""
+    return {
+        key
+        for line in lines
+        for part in _STARTERS.split(line)
+        for key in depth.anchors(part)
+        if len(key) == 2 or key.isascii()
+    }
 
 
 def _bind_ideas(report: Review, examples: list[Example]):
-    """If a thought bridges two rows, bind it to the later row and its verified prior.
-
-    An anonymous batch id is not evidence. A phrase taken from another exchange
-    must have a revocable source, even when the entire batch is one speaker.
-    """
-
-    def phrases(text: str) -> set[str]:
-        return {
-            line[i : i + 3].casefold()
-            for line in re.findall(r"\w{3,}", text)
-            for i in range(len(line) - 2)
-        }
-
-    material = [phrases(x.heard) | phrases(x.turn.said) | phrases(x.feedback) for x in examples]
+    """Follow explicit evidence first. Only substantial unbound details need another source."""
+    material = [_details(x.heard, x.turn.said, x.feedback) for x in examples]
+    discussed = [_details(x.turn.heard) & _details(x.turn.said) for x in examples]
     for n, draft in list(report.proposals.items()):
         x = examples[n - 1]
         bound = set(material[n - 1])
-        if x.prior:
-            bound.update(phrases(x.prior.me) | phrases(x.prior.heard))
-        new = phrases(draft.thought) - bound
-        dependencies = [k for k, words in enumerate(material, 1) if words & new]
+        if m := draft.related_id:
+            if m >= n:
+                del report.proposals[n]
+                report.rejected.append(Rejected("source_related_index", draft.thought, n))
+                continue
+            older = examples[m - 1]
+            if not (
+                depth.span(draft.spark, older.heard)
+                or (not indirect(older.turn.said) and depth.span(draft.spark, older.turn.said))
+            ):
+                del report.proposals[n]
+                report.rejected.append(Rejected("source_related_excerpt", draft.thought, n, (m,)))
+                continue
+            bound.update(material[m - 1])
+        elif x.prior:
+            bound.update(_details(x.prior.me, x.prior.heard))
+        new = _details(draft.thought) - bound
+        # A short coincidence alone is not provenance. Require a topic the
+        # pair actually discussed, an extended detail, or a distinctive name.
+        dependencies = []
+        for k, words in enumerate(material, 1):
+            overlap = words & new
+            link = examples[k - 1].prior
+            if (
+                len(overlap & discussed[k - 1]) >= 2
+                or (
+                    link
+                    and link.reply == x.turn.reply
+                    and len(overlap) >= 2
+                    and depth.span(draft.seed, examples[k - 1].heard)
+                )
+                or len(overlap) >= 4
+                or any(key.isascii() and len(key) >= 5 for key in overlap)
+            ):
+                dependencies.append(k)
         if not dependencies:
             continue
         del report.proposals[n]
-        report.outcomes["source"] += 1
-        if len(dependencies) != 1 or x.replies or not depth.span(draft.seed, x.heard):
+        rejected = Rejected("source_unlinked", draft.thought, n, tuple(dependencies))
+        if (
+            len(dependencies) != 1
+            or draft.related_id
+            or not depth.span(draft.seed, x.heard)
+            or (
+                draft.spark
+                and not (depth.span(draft.spark, x.heard) or depth.span(draft.spark, x.turn.said))
+            )
+        ):
+            report.rejected.append(rejected)
             continue
         m = dependencies[0]
         later = examples[m - 1]
@@ -444,31 +517,63 @@ def _bind_ideas(report: Review, examples: list[Example]):
             and x.turn.peer == later.turn.peer
             and depth.span(draft.seed, later.heard)
         ):
-            report.proposals[m] = draft.model_copy(update={"id": m})
-            report.outcomes["source"] -= 1
+            report.proposals[m] = draft.model_copy(
+                update={"id": m, "related_id": n, "spark": draft.spark or draft.seed}
+            )
+        else:
+            report.rejected.append(rejected)
 
 
-def _draft(db: sqlite3.Connection, x: Example, proposal: Proposal, mode: passes.Mode) -> str:
-    """A draft may stand alone, but may never bypass a reaction or its withdrawal."""
+def _draft(
+    j: Journal, target: str, examples: list[Example], proposal: Proposal, mode: passes.Mode
+) -> str:
+    """Conversation is not feedback. Improvements alone need an explicit signal."""
+    x = examples[proposal.id - 1]
     if not x.heard or mode == passes.LATE:
-        return "source"
-    signal = db.execute(
-        "SELECT support,effect FROM companion_signals WHERE reply=?", (x.turn.reply,)
+        return "source_direct" if not x.heard else "feedback_only"
+    if any(ideas.declined(r.text) for r in x.replies):
+        return "closed_quote"
+    prior = x.prior
+    if proposal.related_id:
+        older = examples[proposal.related_id - 1]
+        t = older.turn
+        if (
+            not older.heard
+            or t.peer != x.turn.peer
+            or not t.cause
+            or not x.turn.cause
+            or t.reply >= x.turn.cause
+            or not 0 <= x.turn.stamp - t.stamp <= 30 * intents.DAY
+            or ideas.declined(older.heard)
+            or relationships.choices(older.heard)
+        ):
+            return "source_related"
+        current = _current(j, target, older)
+        if current != older and not _only_appended(older, current):
+            return "invalidated"
+        if (
+            any(ideas.declined(r.text) for r in older.replies)
+            or ideas._subsequent(j.db, t, depth.anchors(proposal.spark)) == "closed"
+        ):
+            return "closed_prior"
+        prior = depth.Prior(t.reply, str(calendar_day(t.stamp)), older.heard, t.said)
+    signal = j.db.execute(
+        "SELECT support FROM companion_signals WHERE reply=?", (x.turn.reply,)
     ).fetchone()
-    if x.replies and (not signal or signal[0] != x.replies[-1].n):
-        return "feedback"
+    if proposal.kind == "improve" and x.replies and (not signal or signal[0] != x.replies[-1].n):
+        return "feedback_unverified"
     return ideas.save(
-        db,
+        j.db,
         x.turn,
         proposal,
-        x.prior,
-        signal[1] if signal else "",
+        prior,
+        signal[0] if signal else None,
         int(time.time()),
         replay=mode in passes.REPLAYS,
     )
 
 
-def _still_current(j: Journal, target: str, x: Example) -> bool:
+def _current(j: Journal, target: str, x: Example) -> Example | None:
     t = x.turn
     bounds = relationships.boundaries(j.db, t.peer)
     if (
@@ -477,13 +582,28 @@ def _still_current(j: Journal, target: str, x: Example) -> bool:
         or bounds.blocks("topic")
         or bounds.cutoff >= (t.cause or t.reply)
     ):
-        return False
+        return None
     turns = store.read(j.db, j.cfg, target, "t.reply=?", (t.reply,))
     if turns != [t]:
-        return False
+        return None
     # Revalidate exactly what left the process, without doing another search.
     earlier = store.read(j.db, j.cfg, target, "t.reply=?", (x.prior.reply,)) if x.prior else []
-    return example(j.db, t, j.cfg, earlier) == x
+    return example(j.db, t, j.cfg, earlier)
+
+
+def _still_current(j: Journal, target: str, x: Example) -> bool:
+    return _current(j, target, x) == x
+
+
+def _only_appended(original: Example, current: Example | None) -> bool:
+    return bool(
+        current
+        and current.turn == original.turn
+        and current.heard == original.heard
+        and current.prior == original.prior
+        and len(current.replies) > len(original.replies)
+        and current.replies[: len(original.replies)] == original.replies
+    )
 
 
 async def process(
@@ -523,20 +643,39 @@ async def process(
     if result and result.proposals:
         _bind_ideas(result, examples)
     outcomes = result.outcomes if result else Counter()
+    sources = {p.related_id for p in result.proposals.values() if p.related_id} if result else set()
+    audit_examples = examples.copy()
     kept = invalidated = candidates = 0
     with j.db:
         for i, x in enumerate(examples, 1):
-            valid = result is not None and _still_current(j, target, x)
-            if boundaries != passes.boundaries(j.cfg, mode):
-                valid = False
             item = result.findings.get(i) if result else None
             draft = result.proposals.get(i) if result else None
+            current = (
+                _current(j, target, x)
+                if result and boundaries == passes.boundaries(j.cfg, mode)
+                else None
+            )
+            valid = current == x
+            # An appended question needn't kill an independent draft. Never
+            # accept a stale evaluation or a changed/withdrawn source this way.
+            if (
+                not valid
+                and current
+                and (draft.kind != "improve" if draft else i in sources)
+                and mode != passes.LATE
+                and _only_appended(x, current)
+            ):
+                valid = True
+                item = None
+                audit_examples[i - 1] = current
             proposed = bool(item or draft)
             candidates += int(proposed)
             accepted = valid and item is not None and _accept(j.db, x, item, mode)
             if draft:
-                outcome = _draft(j.db, x, draft, mode) if valid else "invalidated"
+                outcome = _draft(j, target, examples, draft, mode) if valid else "invalidated"
                 outcomes[outcome] += 1
+                if outcome not in ideas.OPEN:
+                    result.rejected.append(Rejected(outcome, draft.thought, i, (draft.related_id,)))
                 accepted |= outcome in ideas.OPEN
             kept += int(accepted)
             invalidated += int(not valid and result is not None)
@@ -550,11 +689,13 @@ async def process(
                 accepted,
             )
         stored = sum(outcomes[k] for k in ideas.OPEN)
-        j.db.execute(
+        counted = j.db.execute(
             """INSERT INTO companion_idea_counts(charge,proposed,stored,waiting)
             SELECT charge,?,?,? FROM memory_extra WHERE bot=? AND purpose=? AND batch=?""",
             (outcomes.total(), stored, outcomes["waiting"], j.cfg.qq.app_id, mode, key),
         )
+        if result and result.rejected and not invalidated and counted.rowcount:
+            idea_audit.save(j.db, counted.lastrowid, now, audit_examples, result.rejected)
     reasons, links, signals, thoughts = j.db.execute(
         """SELECT count(*) FILTER(WHERE reason<>''),count(d.prior),count(s.reply),count(i.reply)
         FROM companion_reviews r LEFT JOIN companion_depth d USING(reply)
@@ -565,7 +706,7 @@ async def process(
         + ")",
         ids,
     ).fetchone()
-    label = {passes.LATE: "追加反馈", passes.REPLAY: "旧版复盘", passes.IDEAS: "想法复盘"}.get(mode)
+    label = "追加反馈" if mode == passes.LATE else passes.LABELS.get(mode)
     log.info(
         "伙伴反思 %s %s 回复=%d 采纳=%d 候选=%d 依据失效=%d 格式异常=%s 理由=%d 跨次关联=%d "
         "反馈=%d 想法=%d 模型提议=%d 新存想法=%d 等话题=%d 想法过滤=%s 计入记忆预算美元=%.7f",
@@ -596,9 +737,14 @@ class Worker:
         self.position = 0
         self.after = 0
         self.failures = 0
+        self.next_prune = 0
 
     async def step(self, j: Journal, model: Backend) -> bool:
         now = int(time.time())
+        if now >= self.next_prune:
+            with j.db:
+                idea_audit.prune(j.db, now)
+            self.next_prune = now + 3600
         targets = sorted(rooms(j.cfg))
         if not targets or now < self.after or j.archive is None:
             return False
@@ -730,7 +876,7 @@ def status(j: Journal, now: int) -> str:
     cost = j.db.execute(
         """SELECT coalesce(sum(s.amount),0) FROM memory_spend s
         JOIN memory_extra e ON e.charge=s.id WHERE s.bot=? AND s.stamp>=?
-        AND e.purpose IN ('companion','companion-feedback','companion-replay','companion-ideas')""",
+        AND e.purpose IN ('companion','companion-feedback','companion-replay','companion-ideas','companion-associations')""",
         (j.cfg.qq.app_id, start),
     ).fetchone()[0]
     extra = passes.summary(j.db, j.cfg, targets)

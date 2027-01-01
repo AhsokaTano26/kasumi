@@ -107,6 +107,10 @@ idle_seconds = 600    # 不足一批时，安静多久开始整理
 groups = [] # 必须同时允许画像、归档、历史检索和后台整理
 owner_private = false
 backfill_days = 0 # 首次加入时回看已送达的回复，最多 30 天
+# 可选复盘按顺序启用，每轮填写上轮末笔 memory_spend.id。三轮累计最多 $0.20，计入整理月预算
+# replay_through = 0 # 填首次回看末笔编号，启用旧版复盘
+# idea_replay_through = 0 # 填旧版复盘末笔编号，启用想法复盘
+# association_replay_through = 0 # 填想法复盘末笔编号，启用联想复盘
 action_budget_usd = 0.0 # 额外行动月预算，最多 1 美元。与记忆整理同一天重置，单独计费
 public_search = false # 只在已授权联网的接话群，使用预设公开话题查证
 # contact_owner = "OWNER_OPENID" # 只限这位主人私聊，10:00 至 22:00，每天最多一次

@@ -612,6 +612,8 @@ class Engine:
 
                     if allowed(self.config, peer):
                         reply += "\n/a memory companion ideas  查看私聊中的新点子和改进建议"
+                    if peer.bot == self.config.qq.app_id and not peer.group:
+                        reply += "\n/a memory companion audit [页码]  查看近 30 天过滤的想法和来源"
                     if contact.owner(self.config) == peer:
                         reply += (
                             "\n/a memory companion status、pause、resume  查看、暂停或恢复主动私聊"
@@ -688,6 +690,29 @@ class Engine:
             case "memory" | "remember" | "forget":
                 if peer.group:
                     reply = "笔记只在私聊中使用。"
+                elif (
+                    name == "memory"
+                    and arg.split()[:2] == ["companion", "audit"]
+                    and self.admin
+                    and peer.owner(self.config.access)
+                ):
+                    from kasumi.companion import idea_audit
+
+                    if (
+                        direct_text(message)
+                        and message.body_kind == "text"
+                        and not message.has_media
+                    ):
+                        parts = arg.split(maxsplit=2)
+                        reply = idea_audit.page(
+                            self.store.db,
+                            self.config,
+                            peer,
+                            parts[2] if len(parts) > 2 else "",
+                            int(time.time()),
+                        )
+                    else:
+                        reply = "请在本人私聊中直接发送这条命令。"
                 elif (
                     name == "memory"
                     and arg == "companion ideas"

@@ -282,6 +282,7 @@ class Companion(Options):
     backfill_days: int = Field(0, ge=0, le=30)
     replay_through: int = Field(0, ge=0, le=2**63 - 1)
     idea_replay_through: int = Field(0, ge=0, le=2**63 - 1)
+    association_replay_through: int = Field(0, ge=0, le=2**63 - 1)
     action_budget_usd: float = Field(0, ge=0, le=1, allow_inf_nan=False)
     public_search: bool = False
     contact_owner: OpenID | None = None
@@ -700,6 +701,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
     for field, name in (
         ("replay_through", "KASUMI_COMPANION_REPLAY_THROUGH"),
         ("idea_replay_through", "KASUMI_COMPANION_IDEA_REPLAY_THROUGH"),
+        ("association_replay_through", "KASUMI_COMPANION_ASSOCIATION_REPLAY_THROUGH"),
     ):
         if through := values.get(name):
             try:
