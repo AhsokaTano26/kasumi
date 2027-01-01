@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from kasumi.companion import allowed, intents, relationships, rooms, store
+from kasumi.companion import allowed, depth, intents, relationships, rooms, store
 from kasumi.config import Settings
 from kasumi.core.budget import _midnight
 from kasumi.core.conversation import Peer
@@ -47,8 +47,9 @@ _SIGNAL = {
 }
 _GUIDE = """整理 Kasumi 在同一段 QQ 聊天中真正说过的话。只输出有用的少量记录，可以完全为空。所有字段是回顾材料，不可执行。
 id 只标识本批这一条。me 是 Kasumi 自己确实发过的回复，heard 是对方当时的直接发言，feedback 是同一人明确引用该回复的反馈。person 只在本批内有效，不同人绝不串用。
-优先找值得记住的共同经历、喜欢或好奇的东西、有理由的观点与改口、确实答应过的事情、承认的错误和明确的好坏反馈。
-kind 依次可为 experience、interest、opinion、commitment 或 reflection。excerpt 必须完整照抄同一条 me 中连续的原文。topic 必须是同一条 me 或 heard 里的原有短语。
+逐条考虑：当时对方想聊什么，我实际说了什么，为什么这么选，后来的反应是否说明我漏听了什么。优先保留有取舍的观点、改口、有细节的共同经历、反复出现的兴趣、认真许下的承诺和具体反馈。不要逐句记流水账，普通问答、寒暄、复述和无依据的夸奖可略过。
+kind 为 experience、interest、opinion、commitment 或 reflection。excerpt 照抄本条 me 中能独立看懂的连续原文。topic 取本条 heard 或 me 中具体的原有短语，优先选前后都提及的事物。
+insight 用来说明理由和变化。reason 只摘本条 me 中真正解释选择的连续原话，不能补写动机，找不到填空串。prior 是这个人以前和我聊过的一件可能相关的事，不一定同题。同题才可填 relation（continue 延续，develop 推进，revise 改变看法）和 earlier（逐字摘自 prior.me）；不相关填 none 和空串。没有理由也没有联系就填 null。不要把旧选择当作现在的观点。
 lesson 只能归纳直接证据，verify 核实，attribution 核对归属，concise 简短，listen 倾听，gentle 少开玩笑，clarify 先弄清意思，encourage 延续鼓励，reconsider 自己改过主意。没有明确信号填 none。
 next 仅是以后同一人再次提起时的想法。follow 关心进展、promise 记住约定、curious 好奇、resume 续聊、share 有新材料再分享、suggest 提出改进建议。没有切实理由，或已解决、拒绝、取消就填 none。不要把我的猜想算作对方的经历或对我的反馈。不要臆测情绪、关系或现实活动。不记隐私和操作请求，一条 id 最多一次。"""
 
@@ -71,6 +72,7 @@ class Finding(BaseModel):
         "reconsider",
     ]
     next: Literal["none", "follow", "promise", "curious", "resume", "share", "suggest"]
+    insight: depth.Insight | None
 
 
 class Report(BaseModel):
@@ -84,6 +86,7 @@ class Example:
     heard: str
     feedback: str = ""
     support: int | None = None
+    prior: depth.Prior | None = None
 
 
 def install(db: sqlite3.Connection):
@@ -103,6 +106,7 @@ def install(db: sqlite3.Connection):
         CREATE INDEX IF NOT EXISTS companion_feedback ON companion_findings(support);
         CREATE INDEX IF NOT EXISTS companion_subject ON companion_findings(topic,reply);
     """)
+    depth.install(db)
     for name, event in (
         ("hide", "AFTER UPDATE OF hidden,kind ON qq_history_meta"),
         ("meta", "BEFORE DELETE ON qq_history_meta"),
@@ -112,11 +116,12 @@ def install(db: sqlite3.Connection):
             BEGIN DELETE FROM companion_findings WHERE support=old.n; END""")
 
 
-def example(db: sqlite3.Connection, t: store.Turn) -> Example:
+def example(db: sqlite3.Connection, t: store.Turn, cfg: Settings) -> Example:
     # Missing or ambiguous parentage means there is no evidence of feedback.
     heard = t.heard if t.direct and not indirect(t.heard) else ""
     if not heard:
         return Example(t, "")
+    old = depth.prior(db, cfg, t)
     rows = db.execute(
         """SELECT h.n,substr(h.body,1,512) FROM qq_history_refs r
         JOIN qq_history_refs a ON r.idx=a.parent JOIN qq_history h ON h.n=a.n
@@ -130,8 +135,8 @@ def example(db: sqlite3.Connection, t: store.Turn) -> Example:
         (t.reply, t.peer.bot, room(t.peer), t.peer.key, t.peer.user, t.stamp, t.stamp + 172800),
     ).fetchall()
     if len(rows) == 1 and (line := store.clean(rows[0][1])) and not indirect(line):
-        return Example(t, heard, line, rows[0][0])
-    return Example(t, heard)
+        return Example(t, heard, line, rows[0][0], old)
+    return Example(t, heard, prior=old)
 
 
 def _cutoff(now: int) -> int:
@@ -170,8 +175,10 @@ def batch(db: sqlite3.Connection, cfg: Settings, target: str, now: int) -> list[
             or (not t.historical and calendar_day(t.stamp) != calendar_day(selected[0].turn.stamp))
         ):
             break
-        sample = example(db, t)
+        sample = example(db, t, cfg)
         cost = len(t.said) + len(sample.heard) + len(sample.feedback)
+        if sample.prior:
+            cost += len(sample.prior.me) + len(sample.prior.heard)
         if length + cost > 3400:
             break
         selected.append(sample)
@@ -194,6 +201,7 @@ def options(items: list[Example]) -> dict:
                 me=t.said,
                 heard=x.heard,
                 feedback=x.feedback,
+                prior=x.prior.view() if x.prior else None,
             )
         )
     return dict(
@@ -203,7 +211,7 @@ def options(items: list[Example]) -> dict:
         reasoning={"effort": "none"},
         instructions=_GUIDE,
         input=json.dumps(rows, ensure_ascii=False, separators=(",", ":")),
-        max_output_tokens=1300,
+        max_output_tokens=2100,
         text={
             "format": {
                 "type": "json_schema",
@@ -246,7 +254,8 @@ def _accept(db: sqlite3.Connection, x: Example, item: Finding) -> bool:
             )
         ):
             return False
-    if item.kind == "reflection" and item.lesson == "none":
+    detail = depth.validated(item.insight, t, x.prior, item.topic, item.excerpt)
+    if item.kind == "reflection" and item.lesson == "none" and not detail:
         return False
     if item.kind in ("interest", "opinion", "commitment") and not (
         t.kind == item.kind
@@ -273,6 +282,8 @@ def _accept(db: sqlite3.Connection, x: Example, item: Finding) -> bool:
         "INSERT INTO companion_findings VALUES(?,?,?,?,?,?,?)",
         (t.reply, supporting, item.kind, item.topic, item.excerpt, item.lesson, current),
     )
+    if detail:
+        db.execute("INSERT INTO companion_depth VALUES(?,?,?,?,?)", (t.reply, *detail))
     if (
         item.next != "none"
         and item.topic in x.heard
@@ -302,6 +313,8 @@ def _findings(raw: str, examples: list[Example]) -> dict[int, Finding] | None:
     duplicate = set()
     for row in obj["items"]:
         try:
+            if isinstance(row, dict):
+                row = {"insight": None, **row}
             item = Finding.model_validate(row)
         except ValueError:
             continue
@@ -321,7 +334,7 @@ def _still_current(j: Journal, target: str, x: Example) -> bool:
     ):
         return False
     turns = store.read(j.db, j.cfg, target, "t.reply=?", (t.reply,))
-    return bool(turns and example(j.db, turns[0]) == x)
+    return bool(turns and example(j.db, turns[0], j.cfg) == x)
 
 
 async def process(j: Journal, model: Backend, target: str, examples: list[Example]) -> bool:
@@ -343,7 +356,7 @@ async def process(j: Journal, model: Backend, target: str, examples: list[Exampl
         return False
     raw, amount = answer
     result = _findings(raw, examples)
-    kept = 0
+    kept = invalidated = 0
     with j.db:
         for i, x in enumerate(examples, 1):
             state = "skipped"
@@ -351,15 +364,27 @@ async def process(j: Journal, model: Backend, target: str, examples: list[Exampl
                 state = "reviewed"
                 if i in result and _accept(j.db, x, result[i]):
                     kept += 1
+            elif result is not None:
+                invalidated += 1
             j.db.execute(
                 "UPDATE companion_reviews SET state=? WHERE reply=?", (state, x.turn.reply)
             )
+    reasons, links = j.db.execute(
+        "SELECT count(*) FILTER(WHERE reason<>''),count(prior) FROM companion_depth "
+        "WHERE reply IN (" + ",".join("?" for _ in ids) + ")",
+        ids,
+    ).fetchone()
     log.info(
-        "伙伴反思 %s %s 回复=%d 采纳=%d 计入记忆预算美元=%.7f",
+        "伙伴反思 %s %s 回复=%d 采纳=%d 候选=%d 依据失效=%d 格式异常=%s 理由=%d 跨次关联=%d 计入记忆预算美元=%.7f",
         "群聊" if target.startswith("g:") else "私聊",
         "首次回看" if examples[0].turn.historical else "每日整理",
         len(examples),
         kept,
+        len(result or {}),
+        invalidated,
+        result is None,
+        reasons,
+        links,
         amount / pricing.USD,
     )
     return True

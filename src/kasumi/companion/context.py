@@ -55,27 +55,46 @@ def _insights(
     now: int,
     proactive: bool,
 ):
-    from kasumi.companion import intents, reflection
+    from kasumi.companion import depth, intents, reflection
 
     focus = intents.anchors(query)
     personal = not proactive and _SELF.search(query)
     ranked = []
     skip = set()
-    for n, stamp, current, kind, topic, excerpt, lesson in db.execute(
-        """SELECT t.reply,h.stamp,f.current,f.kind,f.topic,f.excerpt,f.lesson
+    for (
+        n,
+        stamp,
+        current,
+        kind,
+        topic,
+        excerpt,
+        lesson,
+        reason,
+        relation,
+        prior,
+        earlier,
+    ) in db.execute(
+        """SELECT t.reply,h.stamp,f.current,f.kind,f.topic,f.excerpt,f.lesson,
+        d.reason,d.relation,d.prior,d.earlier
         FROM companion_turns t JOIN companion_findings f ON f.reply=t.reply
         JOIN qq_history h ON h.n=t.reply LEFT JOIN companion_intents i ON i.n=t.cause
+        LEFT JOIN companion_depth d ON d.reply=t.reply AND (d.prior IS NULL OR EXISTS(
+            SELECT 1 FROM companion_turns old WHERE old.reply=d.prior AND old.peer=t.peer
+            AND old.bot=t.bot AND old.room=t.room AND old.cause>? AND old.reply<t.reply))
         WHERE t.bot=? AND t.room=? AND t.peer=? AND t.reply<? AND ifnull(f.support,0)<?
         AND coalesce(t.cause,t.reply)>? AND (i.n IS NULL OR (i.state='pending' AND i.expires>?))
         ORDER BY t.reply DESC LIMIT 240""",
-        (peer.bot, room(peer), peer.key, before, before, cutoff, now),
+        (cutoff, peer.bot, room(peer), peer.key, before, before, cutoff, now),
     ):
         # Keep retired opinions out of the generic "last words" fallback too.
-        if not current or lesson in ("verify", "clarify", "attribution", "gentle"):
+        if relation == "revise":
+            skip.add(prior)
+        if not current or n in skip:
             skip.add(n)
-        if not current:
             continue
-        hits = len(focus & intents.anchors(topic + " " + excerpt))
+        if lesson in ("verify", "clarify", "attribution", "gentle"):
+            skip.add(n)
+        hits = len(focus & (intents.anchors(topic + " " + excerpt) | depth.anchors(reason or "")))
         if lesson in reflection.LESSONS:
             if hits or (
                 stamp > now - 7 * 86400
@@ -83,7 +102,8 @@ def _insights(
             ):
                 ranked.append((hits + 3, n, "从这次往来吸取的经验。" + reflection.LESSONS[lesson]))
         if n not in skip and (hits or (personal and kind in ("interest", "opinion", "commitment"))):
-            ranked.append((hits, n, f"{calendar_day(stamp)} 我当时说过「{excerpt}」"))
+            detail = depth.describe(excerpt, reason, relation, earlier, query, proactive=proactive)
+            ranked.append((hits, n, f"{calendar_day(stamp)} {detail}"))
     selected = sorted(ranked, reverse=True)[:2]
     skip.update(n for _, n, _ in selected)
     return list(dict.fromkeys(text for _, _, text in selected)), skip
@@ -152,6 +172,7 @@ def hints(
 
 
 def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
+    from kasumi.companion import depth
     from kasumi.companion.reflection import LESSONS
     from kasumi.management.library import _plain
 
@@ -164,10 +185,11 @@ def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
             "IDENTITY.md": "# Kasumi 的聊天记录\n\n人格以人工设定的 SOUL 文件为准。以下各页仅记录实际发出的话，不能证明内容属实。\n"
         }
         reviewed = {
-            n: (kind, lesson, active, support)
-            for n, kind, lesson, active, support in db.execute(
-                """SELECT f.reply,f.kind,f.lesson,f.current,f.support FROM companion_turns t
-            JOIN companion_findings f ON t.reply=f.reply WHERE t.bot=? AND t.room=?
+            n: (kind, lesson, active, support, reason, relation, prior)
+            for n, kind, lesson, active, support, reason, relation, prior in db.execute(
+                """SELECT f.reply,f.kind,f.lesson,f.current,f.support,d.reason,d.relation,d.prior FROM companion_turns t
+            JOIN companion_findings f ON t.reply=f.reply LEFT JOIN companion_depth d ON d.reply=f.reply
+            WHERE t.bot=? AND t.room=?
             AND t.reply>=? ORDER BY t.reply DESC""",
                 (cfg.qq.app_id, target, rows[-1].reply),
             )
@@ -175,12 +197,19 @@ def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
         for kind, name in _PAGES.items():
             lines = []
             for t in rows:
-                typ, lesson, active, support = reviewed.get(t.reply, (t.kind, "", True, None))
-                if kind == "reflection" and lesson in LESSONS:
+                typ, lesson, active, support, reason, relation, prior = reviewed.get(
+                    t.reply, (t.kind, "", True, None, "", "", None)
+                )
+                if kind == "reflection" and (lesson in LESSONS or reason or prior):
                     suffix = f" · 反馈 #{support}" if support else ""
-                    lines.append(
-                        f"- {calendar_day(t.stamp)} #{t.reply}{suffix} · {LESSONS[lesson]}"
-                    )
+                    parts = [f"- {calendar_day(t.stamp)} #{t.reply}{suffix}"]
+                    if prior:
+                        parts.append(f"{depth.RELATION[relation]}，前次 #{prior}")
+                    if reason:
+                        parts.append(f"当时的理由「{_plain(reason)}」")
+                    if lesson in LESSONS:
+                        parts.append(LESSONS[lesson])
+                    lines.append(" · ".join(parts))
                 elif kind == typ:
                     note = "（后来有变化）" if not active else ""
                     lines.append(f"- {calendar_day(t.stamp)} #{t.reply}{note} {_plain(t.said)}")
