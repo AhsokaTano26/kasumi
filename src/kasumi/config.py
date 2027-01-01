@@ -281,6 +281,7 @@ class Companion(Options):
     owner_private: bool = False
     backfill_days: int = Field(0, ge=0, le=30)
     replay_through: int = Field(0, ge=0, le=2**63 - 1)
+    idea_replay_through: int = Field(0, ge=0, le=2**63 - 1)
     action_budget_usd: float = Field(0, ge=0, le=1, allow_inf_nan=False)
     public_search: bool = False
     contact_owner: OpenID | None = None
@@ -696,11 +697,15 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             raw["companion"]["backfill_days"] = int(days)
         except ValueError:
             raise ConfigError("KASUMI_COMPANION_BACKFILL_DAYS 应为 0 至 30 的整数。") from None
-    if through := values.get("KASUMI_COMPANION_REPLAY_THROUGH"):
-        try:
-            raw["companion"]["replay_through"] = int(through)
-        except ValueError:
-            raise ConfigError("KASUMI_COMPANION_REPLAY_THROUGH 应为首次回看的记账编号。") from None
+    for field, name in (
+        ("replay_through", "KASUMI_COMPANION_REPLAY_THROUGH"),
+        ("idea_replay_through", "KASUMI_COMPANION_IDEA_REPLAY_THROUGH"),
+    ):
+        if through := values.get(name):
+            try:
+                raw["companion"][field] = int(through)
+            except ValueError:
+                raise ConfigError(f"{name} 应为上一轮的记账编号。") from None
     if amount := values.get("KASUMI_STICKER_BUDGET_USD"):
         try:
             raw["chat"]["sticker_budget_usd"] = float(amount)

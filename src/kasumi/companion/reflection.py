@@ -259,6 +259,12 @@ def _accept(
     if mode == passes.LATE and (supporting is None or supporting <= t.reply):
         return False
     signal = supporting is not None and supporting != t.reply
+    if signal and mode == passes.IDEAS:
+        # Reprocessing the same material must not replace an earlier verified
+        # reaction (REPLACE would also cascade to any idea it supports).
+        signal = not db.execute(
+            "SELECT 1 FROM companion_signals WHERE reply=?", (t.reply,)
+        ).fetchone()
     if signal:
         feedback.save(db, t.reply, supporting, item.topic, item.lesson, item.evidence)
     if mode == passes.LATE:
@@ -458,7 +464,7 @@ def _draft(db: sqlite3.Connection, x: Example, proposal: Proposal, mode: passes.
         x.prior,
         signal[1] if signal else "",
         int(time.time()),
-        replay=mode == passes.REPLAY,
+        replay=mode in passes.REPLAYS,
     )
 
 
@@ -494,13 +500,16 @@ async def process(
     ):
         return False
     ids = tuple(x.turn.reply for x in examples)
+    boundaries = passes.boundaries(j.cfg, mode)
+    if not all(boundaries):
+        return False
     now = int(time.time())
     _, reset, _ = observer._period(j, now)
     grant = observer.Grant(
         mode,
         reset,
         passes.REPLAY_CAP
-        if mode == passes.REPLAY
+        if mode in passes.REPLAYS
         else round(j.cfg.memory.observer.budget_usd * pricing.USD),
         2**31 - 1,
         replies=ids,
@@ -518,7 +527,7 @@ async def process(
     with j.db:
         for i, x in enumerate(examples, 1):
             valid = result is not None and _still_current(j, target, x)
-            if mode == passes.REPLAY and not j.cfg.companion.replay_through:
+            if boundaries != passes.boundaries(j.cfg, mode):
                 valid = False
             item = result.findings.get(i) if result else None
             draft = result.proposals.get(i) if result else None
@@ -556,7 +565,7 @@ async def process(
         + ")",
         ids,
     ).fetchone()
-    label = {passes.LATE: "追加反馈", passes.REPLAY: "旧版复盘"}.get(mode)
+    label = {passes.LATE: "追加反馈", passes.REPLAY: "旧版复盘", passes.IDEAS: "想法复盘"}.get(mode)
     log.info(
         "伙伴反思 %s %s 回复=%d 采纳=%d 候选=%d 依据失效=%d 格式异常=%s 理由=%d 跨次关联=%d "
         "反馈=%d 想法=%d 模型提议=%d 新存想法=%d 等话题=%d 想法过滤=%s 计入记忆预算美元=%.7f",
@@ -594,10 +603,8 @@ class Worker:
         if not targets or now < self.after or j.archive is None:
             return False
         self.after = now + 300
-        for mode in (passes.FIRST, passes.LATE, passes.REPLAY):
-            if mode == passes.REPLAY and not (
-                j.cfg.companion.replay_through and j.cfg.companion.backfill_days
-            ):
+        for mode in (passes.FIRST, passes.LATE, *passes.REPLAYS):
+            if not all(passes.boundaries(j.cfg, mode)):
                 continue
             for _ in targets:
                 target = targets[self.position % len(targets)]
@@ -682,7 +689,7 @@ def status(j: Journal, now: int) -> str:
     if not targets:
         return ""
     start, *_ = observer._period(j, now)
-    totals = [0] * 15
+    totals = [0] * 12
     scanning = 0
     for target in targets:
         scanning += j.db.execute(
@@ -690,24 +697,20 @@ def status(j: Journal, now: int) -> str:
             (j.cfg.qq.app_id, target),
         ).fetchone()[0]
         row = j.db.execute(
-            """SELECT count(*),count(r.reply),count(coalesce(f.reply,s.reply,i.reply)),
+            f"""SELECT count(*),count(r.reply),count(coalesce(f.reply,s.reply,i.reply)),
             count(*) FILTER(WHERE t.historical=1),count(r.reply) FILTER(WHERE t.historical=1),
             count(*) FILTER(WHERE r.state IN ('skipped','reserved')),
             count(d.prior),count(*) FILTER(WHERE d.reason<>''),count(s.reply),
-            count(*) FILTER(WHERE p.state='reviewed'),
-            count(*) FILTER(WHERE t.historical=1 AND r.state='reviewed' AND r.charge<=?),
-            count(*) FILTER(WHERE i.state='pending' AND i.expires>?),
+            count(*) FILTER(WHERE i.state IN ('pending','waiting') AND i.expires>?),
             count(*) FILTER(WHERE i.state='shared'),
-            count(*) FILTER(WHERE p.state IN ('skipped','reserved')),
-            count(*) FILTER(WHERE i.state='waiting' AND i.expires>?)
+            count(*) FILTER(WHERE i.state IN ('pending','waiting') AND i.expires>? AND {ideas.WAITING})
             FROM companion_turns t LEFT JOIN companion_reviews r ON t.reply=r.reply
             LEFT JOIN companion_findings f ON t.reply=f.reply
             LEFT JOIN companion_depth d ON d.reply=t.reply
             LEFT JOIN companion_signals s ON s.reply=t.reply
             LEFT JOIN companion_ideas i ON i.reply=t.reply
-            LEFT JOIN companion_passes p ON p.reply=t.reply AND p.mode='companion-replay'
             WHERE t.bot=? AND t.room=?""",
-            (j.cfg.companion.replay_through, now, now, j.cfg.qq.app_id, target),
+            (now, now, now - ideas.FRESH_SECONDS, store.END, j.cfg.qq.app_id, target),
         ).fetchone()
         totals = [a + b for a, b in zip(totals, row, strict=True)]
     (
@@ -720,29 +723,21 @@ def status(j: Journal, now: int) -> str:
         links,
         reasons,
         signals,
-        done,
-        total,
         pending,
         shared,
-        pending_replay,
         waiting,
     ) = totals
-    cost, replay = j.db.execute(
-        """SELECT coalesce(sum(s.amount) FILTER(WHERE s.stamp>=?),0),
-        coalesce(sum(s.amount) FILTER(WHERE e.purpose='companion-replay'),0) FROM memory_spend s
-        JOIN memory_extra e ON e.charge=s.id WHERE s.bot=?
-        AND e.purpose IN ('companion','companion-feedback','companion-replay')""",
-        (start, j.cfg.qq.app_id),
-    ).fetchone()
-    extra = (
-        f"旧版复盘 {done}/{total} 条 · 跳过或待核对 {pending_replay} 条 · 累计 ${replay / pricing.USD:.6f} / $0.20\n"
-        if total or done
-        else ""
-    )
+    cost = j.db.execute(
+        """SELECT coalesce(sum(s.amount),0) FROM memory_spend s
+        JOIN memory_extra e ON e.charge=s.id WHERE s.bot=? AND s.stamp>=?
+        AND e.purpose IN ('companion','companion-feedback','companion-replay','companion-ideas')""",
+        (j.cfg.qq.app_id, start),
+    ).fetchone()[0]
+    extra = passes.summary(j.db, j.cfg, targets)
     return (
         f"伙伴反思 本地索引 {count} 条 · 首次回看 {scanning} 个聊天仍在扫描\n"
         f"已提交或预留 {attempted} 条 · 其中旧回复 {old_attempts}/{old} 条 · 保留 {kept} 条 · 跳过或待核对 {skipped} 条\n"
         f"理由 {reasons} 条 · 跨次关联 {links} 条 · 反馈 {signals} 条\n"
-        f"想法 待聊 {pending} 条 · 等话题重现 {waiting} 条 · 已提过 {shared} 条\n{extra}"
+        f"想法 待聊 {pending - waiting} 条 · 等话题重现 {waiting} 条 · 已提过 {shared} 条\n{extra}"
         f"本期反思 {cost / pricing.USD:.6f} 美元，已含在记忆预算内。"
     )

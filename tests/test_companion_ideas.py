@@ -246,8 +246,14 @@ async def test_old_inspiration_waits_for_its_author_and_specific_subject(tmp_pat
 async def test_existing_idea_does_not_resurface_from_a_generic_invitation_after_traffic(tmp_path):
     async with server(tmp_path, history=history()) as (_, _, app, _, admin):
         j, t = await inspire(app, admin)
-        chatter(admin)
         now = int(time.time())
+        assert "等话题重现 1 条" in reflection.status(j, t.stamp + ideas.FRESH_SECONDS)
+        assert not ideas.choose(j.db, j.cfg, A, store.END, ASK, t.stamp + ideas.FRESH_SECONDS)
+        chatter(admin, 64)
+        assert "想法 待聊 1 条" in reflection.status(j, now)
+        assert ideas.choose(j.db, j.cfg, A, store.END, ASK, now)
+        chatter(admin, 1)
+        assert "想法 待聊 0 条 · 等话题重现 1 条" in reflection.status(j, now)
         assert not ideas.choose(j.db, j.cfg, A, store.END, ASK, now)
         assert ideas.choose(j.db, j.cfg, A, store.END, "旧琴房", now)
         assert not ideas.choose(j.db, j.cfg, A, t.reply, "旧琴房", now)

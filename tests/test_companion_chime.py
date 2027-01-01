@@ -7,6 +7,7 @@ import httpx
 import pytest
 from test_chime import ANSWER, ledger, line, setup, vote
 from test_companion import OTHER, PRIVATE, A, B, enable, exchange, history
+from test_companion_ideas import LINE, chatter, inspire
 from test_management import server
 from test_observer_worker import backend
 from test_runtime import response
@@ -72,6 +73,31 @@ async def test_same_live_exchange_has_different_inputs_after_topic_boundary(tmp_
     assert "最后一拍" in samples[0]["past_with_last_speaker"]
     assert "最后一拍" not in samples[1]["past_with_last_speaker"]
     assert "不要重提" in samples[1]["past_with_last_speaker"]
+
+
+@pytest.mark.parametrize("returns", [False, True])
+async def test_only_latest_sentence_can_bring_an_old_idea_into_a_live_group(
+    tmp_path, live, returns
+):
+    async with server(tmp_path, history=history()) as (_, calls, app, _, admin):
+        ready(app)
+        j, _ = await inspire(app, admin)
+        chatter(admin)
+        samples = []
+
+        async def decide(opts, log_id):
+            samples.append(json.loads(opts["input"]))
+            return move("quiet", ""), USAGE
+
+        app.model.chime = decide
+        last = "旧琴房的门牌怎么做呢" if returns else "晚饭我要去吃火锅了"
+        await invite(app, live, ROOM[:2] + (last,))
+        [sample] = samples
+        notes = sample["past_with_last_speaker"]
+        assert "最后一拍" in notes
+        assert (LINE in notes) is returns
+        assert not calls
+        assert j.db.execute("SELECT misses FROM companion_ideas").fetchone() == (0,)
 
 
 async def test_real_runtime_contract_splits_important_cost_and_requires_one_send(tmp_path, live):

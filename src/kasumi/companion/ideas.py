@@ -44,6 +44,14 @@ _END = re.compile(
     r"[啦吧啊哦。！!，,\s]*"
 )
 OPEN = ("pending", "waiting")
+# Both the owner status and the selector must notice a once-fresh thought
+# aging. Only count this speaker's messages, never traffic elsewhere.
+FRESH_SECONDS = 7 * intents.DAY
+WAITING = """(i.state='waiting' OR (SELECT stamp FROM qq_history WHERE n=t.reply)<=?
+    OR EXISTS(SELECT 1 FROM qq_history q JOIN qq_history_meta m ON m.n=q.n
+       WHERE q.bot=t.bot AND q.peer=t.peer AND q.room=t.room AND q.n>t.cause AND q.n<?
+       AND q.sender=(SELECT sender FROM qq_history WHERE n=t.cause)
+       AND m.kind IN ('ambient','message') AND m.hidden=0 LIMIT 1 OFFSET 64))"""
 
 
 class Proposal(BaseModel):
@@ -195,7 +203,7 @@ def save(
     disposition = _subsequent(db, t, focus)
     if disposition == "closed":
         return "closed"
-    if replay or t.stamp <= now - 7 * intents.DAY or limits.blocks("follow", "contact", "advice"):
+    if replay or t.stamp <= now - FRESH_SECONDS or limits.blocks("follow", "contact", "advice"):
         disposition = "waiting"
     retire = []
     for n, other, line, state in db.execute(
@@ -252,17 +260,9 @@ def pending(
         ).fetchone()
     ):
         return []
-    # A fresh draft may have gone quiet since insertion. Use the author index,
-    # not the distance in global sequence numbers (other speakers do not count).
     rows = db.execute(
-        """SELECT i.reply,i.kind,i.topic,i.thought,
-        i.state='waiting' OR h.stamp<=? OR t.cause<coalesce((
-            SELECT q.n FROM qq_history q JOIN qq_history_meta m ON m.n=q.n
-            WHERE q.bot=? AND q.peer=? AND q.room=? AND q.sender=? AND q.n<?
-            AND m.kind IN ('ambient','message') AND m.hidden=0 ORDER BY q.n DESC LIMIT 1 OFFSET 64
-        ),0) FROM companion_ideas i
+        f"""SELECT i.reply,i.kind,i.topic,i.thought,{WAITING} FROM companion_ideas i
         CROSS JOIN companion_turns t ON t.reply=i.reply
-        JOIN qq_history h ON h.n=t.reply
         LEFT JOIN companion_turns older ON older.reply=i.prior
         LEFT JOIN companion_signals s ON s.reply=i.signal
         WHERE i.peer=? AND t.peer=i.peer AND t.bot=? AND t.room=? AND i.state IN ('pending','waiting')
@@ -271,11 +271,7 @@ def pending(
         AND (i.prior IS NULL OR (older.peer=t.peer AND older.cause>? AND older.reply<t.cause))
         AND (? OR i.last_at<=?) ORDER BY i.reply DESC LIMIT 64""",
         (
-            now - 7 * intents.DAY,
-            peer.bot,
-            peer.key,
-            room(peer),
-            peer.user,
+            now - FRESH_SECONDS,
             before,
             peer.key,
             peer.bot,

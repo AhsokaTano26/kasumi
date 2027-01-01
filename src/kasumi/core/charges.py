@@ -117,7 +117,8 @@ def settle(db: sqlite3.Connection, ledger: Ledger, number: int, held: int, model
                     ).rowcount:
                         db.execute("DELETE FROM companion_reviews WHERE charge=?", (number,))
                     db.execute(
-                        "DELETE FROM memory_extra WHERE charge=? AND purpose IN ('imports','companion-replay','companion-feedback')",
+                        """DELETE FROM memory_extra WHERE charge=?
+                        AND purpose IN ('imports','companion-replay','companion-feedback','companion-ideas')""",
                         (number,),
                     )
             elif ledger == "companion":

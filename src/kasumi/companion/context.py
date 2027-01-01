@@ -120,6 +120,7 @@ def hints(
     query: str,
     *,
     proactive: bool = False,
+    latest: str | None = None,
 ) -> str:
     if not before or not allowed(cfg, peer):
         return ""
@@ -164,7 +165,9 @@ def hints(
         lines.extend(self_lines(turns, query, proactive=proactive)[: 2 - len(learned)])
         if idea := intents.choose(db, cfg, peer, before, query, now):
             lines.append(idea.guide())
-        elif thought := ideas.choose(db, cfg, peer, before, query, now, proactive=proactive):
+        elif thought := ideas.choose(
+            db, cfg, peer, before, latest if latest is not None else query, now, proactive=proactive
+        ):
             lines.append(thought.guide())
     if not lines:
         return ""

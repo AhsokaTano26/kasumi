@@ -7,10 +7,12 @@ from kasumi.companion import feedback
 from kasumi.config import Settings
 from kasumi.runtime import pricing
 
-type Mode = Literal["companion", "companion-feedback", "companion-replay"]
+type Mode = Literal["companion", "companion-feedback", "companion-replay", "companion-ideas"]
 FIRST: Mode = "companion"
 LATE: Mode = "companion-feedback"
 REPLAY: Mode = "companion-replay"
+IDEAS: Mode = "companion-ideas"
+REPLAYS = (REPLAY, IDEAS)
 REPLAY_CAP = pricing.USD // 5
 
 
@@ -31,18 +33,40 @@ def install(db: sqlite3.Connection):
     """)
 
 
+def boundaries(cfg: Settings, mode: Mode) -> tuple[int, ...]:
+    if mode not in REPLAYS:
+        return ()
+    old = cfg.companion.replay_through if cfg.companion.backfill_days else 0
+    return (old, cfg.companion.idea_replay_through) if mode == IDEAS else (old,)
+
+
+def cohort(cfg: Settings, mode: Mode) -> tuple[str, tuple]:
+    # The new pass is a subset of the *successful* old pass. Its upper
+    # bound is a charge in that pass, never a message ID or a moving date.
+    clause = """t.historical=1 AND EXISTS(
+        SELECT 1 FROM companion_reviews v JOIN memory_extra e ON e.charge=v.charge
+        WHERE v.reply=t.reply AND v.charge<=? AND v.state='reviewed'
+        AND e.bot=t.bot AND e.purpose='companion')"""
+    if mode == IDEAS:
+        clause += """ AND EXISTS(
+            SELECT 1 FROM companion_passes old JOIN memory_extra e ON e.charge=old.charge
+            WHERE old.reply=t.reply AND old.mode='companion-replay' AND old.state='reviewed'
+            AND e.bot=t.bot AND e.purpose=old.mode AND old.charge<=?)"""
+    return clause, boundaries(cfg, mode)
+
+
 def where(cfg: Settings, now: int, mode: Mode) -> tuple[str, tuple]:
     if mode == FIRST:
         return "NOT EXISTS(SELECT 1 FROM companion_reviews v WHERE v.reply=t.reply)", ()
-    if mode == REPLAY:
-        # Only the original opt-in backfill, successfully reviewed before a fixed ledger row.
+    if mode in REPLAYS:
+        clause, args = cohort(cfg, mode)
+        if not all(args):
+            return "0", ()
+        exclude = " AND p.mode='companion-ideas'" if mode == IDEAS else ""
         return (
-            """t.historical=1 AND EXISTS(
-            SELECT 1 FROM companion_reviews v JOIN memory_extra e ON e.charge=v.charge
-            WHERE v.reply=t.reply AND v.charge<=? AND v.state='reviewed'
-            AND e.bot=t.bot AND e.purpose='companion')
-            AND NOT EXISTS(SELECT 1 FROM companion_passes p WHERE p.reply=t.reply)""",
-            (cfg.companion.replay_through if cfg.companion.backfill_days else 0,),
+            clause
+            + f" AND NOT EXISTS(SELECT 1 FROM companion_passes p WHERE p.reply=t.reply{exclude})",
+            args,
         )
     if mode != LATE:
         raise ValueError("未知反思批次")
@@ -67,7 +91,7 @@ def where(cfg: Settings, now: int, mode: Mode) -> tuple[str, tuple]:
 def claimable(
     db: sqlite3.Connection, cfg: Settings, mode: str, replies: tuple[int, ...], now: int, limit: int
 ) -> bool:
-    if mode not in (FIRST, LATE, REPLAY) or (mode == REPLAY and limit > REPLAY_CAP):
+    if mode not in (FIRST, LATE, *REPLAYS) or (mode in REPLAYS and limit > REPLAY_CAP):
         return False
     clause, args = where(cfg, now, mode)
     rows = db.execute(
@@ -111,3 +135,37 @@ def complete(
         WHERE reply=? AND mode=?""",
         (state, through, proposed, accepted, reply, mode),
     )
+
+
+def summary(db: sqlite3.Connection, cfg: Settings, targets: set[str]) -> str:
+    lines = []
+    spent = 0
+    for mode, label in ((REPLAY, "旧版复盘"), (IDEAS, "想法复盘")):
+        amount, proposed, stored = db.execute(
+            """SELECT coalesce(sum(s.amount),0),coalesce(sum(c.proposed),0),coalesce(sum(c.stored),0)
+            FROM memory_spend s JOIN memory_extra e ON e.charge=s.id
+            LEFT JOIN companion_idea_counts c ON c.charge=s.id
+            WHERE s.bot=? AND e.purpose=?""",
+            (cfg.qq.app_id, mode),
+        ).fetchone()
+        spent += amount
+        clause, args = cohort(cfg, mode)
+        if not all(args):
+            continue
+        done, total, skipped = db.execute(
+            f"""SELECT count(*) FILTER(WHERE p.state='reviewed'),count(*),
+            count(*) FILTER(WHERE p.state IN ('skipped','reserved'))
+            FROM companion_turns t LEFT JOIN companion_passes p ON p.reply=t.reply AND p.mode=?
+            WHERE t.bot=? AND t.room IN ({",".join("?" for _ in targets)}) AND {clause}""",
+            (mode, cfg.qq.app_id, *targets, *args),
+        ).fetchone()
+        lines.append(
+            f"{label} {done}/{total} 条 · 跳过或待核对 {skipped} 条 · ${amount / pricing.USD:.6f}"
+        )
+        if mode == IDEAS:
+            lines.append(
+                f"本轮模型提议 {proposed} 个 · 存入 {stored} 个 · 过滤 {proposed - stored} 个"
+            )
+    if lines or spent:
+        lines.append(f"复盘累计 ${spent / pricing.USD:.6f} / ${REPLAY_CAP / pricing.USD:.2f}")
+    return "".join(line + "\n" for line in lines)

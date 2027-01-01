@@ -106,7 +106,11 @@ def scene(engine: "Engine", msg: Message, lines: tuple[Line, ...]) -> Scene | No
         ):
             raise Stale
     focus = " ".join(t.text for t in lines[-5:] if t.peer == msg.peer)
-    notes = context.hints(db, cfg, msg.peer, msg.history_before, focus, proactive=True)
+    # Older lines add context, but only the current speaker's last line can
+    # bring an unsaid idea back. Match the receipt used by ideas.delivered.
+    notes = context.hints(
+        db, cfg, msg.peer, msg.history_before, focus, proactive=True, latest=lines[-1].text
+    )
     follow = bool(intents.choose(db, cfg, msg.peer, msg.history_before, focus))
     important = bool(
         cfg.companion.action_budget_usd

@@ -158,9 +158,7 @@ def reminder(text: str) -> str:
     return match[1].strip()
 
 
-def superseded(
-    db: sqlite3.Connection, peer: Peer, n: int, *, decline: re.Pattern | None = None
-) -> bool:
+def superseded(db: sqlite3.Connection, peer: Peer, n: int) -> bool:
     """Do not revive a closed thread when importing, learning late, or racing a reply."""
     rows = db.execute(
         """SELECT substr(h.body,1,512) FROM qq_history h
@@ -168,9 +166,7 @@ def superseded(
         AND m.kind IN ('ambient','message') AND m.hidden=0 ORDER BY h.n DESC LIMIT 65""",
         (peer.bot, peer.key, peer.user, n),
     ).fetchall()
-    return len(rows) > 64 or any(
-        stopping(body) or (decline and decline.search(outer_text(body))) for (body,) in rows
-    )
+    return len(rows) > 64 or any(stopping(body) for (body,) in rows)
 
 
 def _add(

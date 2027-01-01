@@ -517,25 +517,27 @@ def _reserve(
         if grant:
             if not key or not grant.purpose or grant.reset != reset:
                 return None
+            # A new replay can legitimately have the same batch of receipts as
+            # the old one. Dedupe by purpose but reserve against one lifetime cap.
+            purposes = (grant.purpose,)
+            since = start if grant.imports or grant.replies else 0
+            if grant.replies:
+                from kasumi.companion import review_passes
+
+                if grant.purpose in review_passes.REPLAYS:
+                    purposes = review_passes.REPLAYS
+                    since = 0
             db.execute("BEGIN IMMEDIATE")
             count, total, seen = db.execute(
-                """SELECT count(*), coalesce(sum(s.amount),0),count(*) FILTER (WHERE e.batch=?)
+                f"""SELECT count(*) FILTER (WHERE e.purpose=?), coalesce(sum(s.amount),0),
+                count(*) FILTER (WHERE e.purpose=? AND e.batch=?)
                 FROM memory_extra e JOIN memory_spend s ON s.id=e.charge
-                WHERE e.bot=? AND e.purpose=? AND s.stamp>=?""",
-                (
-                    key,
-                    j.cfg.qq.app_id,
-                    grant.purpose,
-                    start
-                    if grant.imports or (grant.replies and grant.purpose != "companion-replay")
-                    else 0,
-                ),
+                WHERE e.bot=? AND e.purpose IN ({",".join("?" for _ in purposes)}) AND s.stamp>=?""",
+                (grant.purpose, grant.purpose, key, j.cfg.qq.app_id, *purposes, since),
             ).fetchone()
             if seen or count >= grant.calls or total + held > grant.limit:
                 return None
             if grant.replies:
-                from kasumi.companion import review_passes
-
                 if (
                     grant.material
                     or grant.imports
