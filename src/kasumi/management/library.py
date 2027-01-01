@@ -6,7 +6,7 @@ import logging
 import re
 import sqlite3
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass, field
 from itertools import islice
@@ -38,6 +38,26 @@ class Person:
     facts: list[str] = field(default_factory=list)
     current: list[str] = field(default_factory=list)
     timeline: list[tuple[int, int, str]] = field(default_factory=list)
+    accounts: set[str] = field(default_factory=set)
+    names: list[tuple[int, int, str]] = field(default_factory=list)
+    aliases: set[str] = field(default_factory=set)
+    frequency: Counter[str] = field(default_factory=Counter)
+
+    def index_row(self, ident: str) -> str:
+        names = [name for _, _, name in sorted(self.names, reverse=True)]
+        nickname = names[0] if names else "未署名"
+        frequent = [name for name, count in self.frequency.most_common() if count >= 2]
+        seen = {nickname.casefold()}
+        aliases = []
+        for name in [*sorted(self.aliases), *names, *frequent]:
+            if name and name.casefold() not in seen:
+                aliases.append(name)
+                seen.add(name.casefold())
+        ids = "、".join(f"`{uid}`" for uid in sorted(self.accounts)) or "未绑定"
+        return (
+            f"| {nickname} | {'、'.join(aliases[:12]) or '—'} | {ids} | "
+            f"[人物档案]({ident}/PROFILE.md) |"
+        )
 
     def pages(self):
         records = across_months(sorted(self.timeline, reverse=True), lambda row: row[0])
@@ -61,6 +81,51 @@ def _entry(v: Version, peer: Peer, today: str, label: str) -> str:
     text = v.render(peer, today, audit=True)
     # Keep machine-generated source numbers readable without trusting user Markdown.
     return f"- {label} · {html.escape(text).replace('[', '［').replace(']', '］')}"
+
+
+def _index_names(db: sqlite3.Connection, cfg: Settings, peer: Peer, card: Person) -> None:
+    if not peer.user.startswith("export_"):
+        card.accounts.add(peer.user)
+    # An old import can have newer row numbers than the live card. Rank by
+    # the time of the utterance, and never use hidden rows or command labels.
+    latest = True
+    for raw, count, stamp, number in db.execute(
+        """SELECT h.label,count(*),max(h.stamp),max(h.n)
+        FROM qq_history h JOIN qq_history_meta m USING(n)
+        WHERE h.bot=? AND h.peer=? AND h.room=? AND h.sender=?
+        AND h.label<>h.sender AND h.label<>'' AND m.hidden=0
+        AND m.kind IN ('message','ambient','import')
+        GROUP BY h.label ORDER BY max(h.stamp) DESC,max(h.n) DESC""",
+        (peer.bot, peer.key, room(peer), peer.user),
+    ):
+        name = _plain(raw[:40]).strip()
+        if name and name != "已省略":
+            if latest:
+                card.names.append((stamp, number, name))
+                latest = False
+            card.frequency[name] += count
+    if peer.group:
+        owners = set(cfg.access.owners) - set(cfg.access.ignored_users)
+        for alias, owner, author in db.execute(
+            """SELECT a.alias,p.owner,o.sender FROM profile_aliases a
+            JOIN profile_materials p USING(n) LEFT JOIN qq_history o ON o.n=p.original
+            WHERE p.bot=? AND p.room=? AND p.target=?""",
+            (peer.bot, room(peer), peer.user),
+        ):
+            if owner in owners and author not in cfg.access.ignored_users:
+                card.aliases.add(_plain(alias[:40]).strip())
+
+
+def _index(cards: dict[str, Person]) -> str:
+    if not cards:
+        return ""
+    rows = sorted((card.index_row(ident) for ident, card in cards.items()), key=str.casefold)
+    return (
+        f"# 人物索引\n\n共 {len(cards)} 份档案。仅供本机查阅，含 QQ OpenID，请勿转发。\n\n"
+        "| 昵称 | 常用别名 | OpenID | 人物档案 |\n| --- | --- | --- | --- |\n"
+        + "\n".join(rows)
+        + "\n"
+    )
 
 
 def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
@@ -100,6 +165,11 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
             card.facts.append(f"- {calendar_day(stamp)} {_plain(detail)}（#{n}）")
         if not profile.facts:
             card.facts.append("暂无可核实的称呼或偏好。")
+        _index_names(db, cfg, peer, card)
+        if "name" in profile.facts:
+            directory._current(peer, profile, None)
+            if name_fact := profile.facts.get("name"):
+                card.aliases.add(_plain(name_fact[2].removeprefix("称呼 ")).strip())
         items = versions(
             db, peer, _END, ignored, actors={uid}, personal=True, history=True, limit=80, span=True
         )
@@ -171,8 +241,16 @@ def refresh(cfg: Settings) -> tuple[int, int]:
             try:
                 written += memory_files.publish(cfg.home, cfg.qq.app_id, section, ident, pages)
             except (OSError, ValueError) as exc:
+                if section == "people":
+                    cards.pop(ident, None)
                 log.warning("记忆档案目录不可写 类型=%s", type(exc).__name__)
         removed += memory_files.prune(cfg.home, cfg.qq.app_id, section, set(documents))
+    try:
+        new, gone = memory_files.people_index(cfg.home, cfg.qq.app_id, _index(cards))
+        written += new
+        removed += gone
+    except (OSError, ValueError) as exc:
+        log.warning("人物索引不可写 类型=%s", type(exc).__name__)
     return written, removed
 
 

@@ -41,7 +41,7 @@ async def test_automatic_views_are_scoped_revocable_and_never_prompt_input(tmp_p
             offered=[old],
         )
         capture(a, "我喜欢可乐", OTHER)
-        assert refresh(cfg) == (3, 0)
+        assert refresh(cfg) == (4, 0)
         folder = path_for(cfg, admin, MEMBER)
         assert not path_for(cfg, admin, OTHER).exists()
         assert folder.stat().st_mode & 0o077 == 0
@@ -65,7 +65,7 @@ async def test_automatic_views_are_scoped_revocable_and_never_prompt_input(tmp_p
         assert "拿铁" not in current.read_text()
         assert "卡布奇诺" not in profile.read_text() + timeline.read_text()
         cfg.memory.observer.groups = []
-        assert refresh(cfg) == (0, 3)
+        assert refresh(cfg) == (0, 4)
         assert list(folder.iterdir()) == [notes] and "小满" in notes.read_text()
         assert not await admin.library.hints(MEMBER)
         assert not a.db.execute("SELECT 1 FROM memory_spend").fetchall()

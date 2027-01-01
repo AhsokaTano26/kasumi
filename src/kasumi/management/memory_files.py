@@ -90,10 +90,12 @@ def _create(fd: int, name: str, body: bytes) -> None:
         stream.write(body)
 
 
-def _publish(fd: int, name: str, marker: bytes, document: str) -> bool:
+def _publish(fd: int, name: str, marker: bytes, document: str, *, limit: int = 256 * 1024) -> bool:
     data = marker + document.encode()
+    if len(data) > limit:
+        raise ValueError("生成的记忆文件超出大小限制")
     try:
-        old = _read(fd, name, 256 * 1024)
+        old = _read(fd, name, limit)
     except FileNotFoundError:
         old = None
     if old is not None and (not old.startswith(marker) or old == data):
@@ -106,6 +108,19 @@ def _publish(fd: int, name: str, marker: bytes, document: str) -> bool:
         with suppress(FileNotFoundError):
             os.unlink(temp, dir_fd=fd)
     return True
+
+
+def people_index(home: Path, bot: str, document: str) -> tuple[int, int]:
+    """The directory contains real OpenIDs. Never adopt another file or follow a link."""
+    marker = _marker(bot)
+    limit = 16 * 1024 * 1024
+    with suppress(FileNotFoundError), _folder(home, "people", create=bool(document)) as fd:
+        if document:
+            return int(_publish(fd, "INDEX.md", marker, document, limit=limit)), 0
+        if _read(fd, "INDEX.md", limit).startswith(marker):
+            os.unlink("INDEX.md", dir_fd=fd)
+            return 0, 1
+    return 0, 0
 
 
 def publish(home: Path, bot: str, section: str, ident: str, pages: dict[str, str]) -> int:
