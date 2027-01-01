@@ -206,7 +206,8 @@ def _label(db, peer, user, refs):
     return value if value and value != user and not SENSITIVE.search(value) else "群友"
 
 
-def _pairs(db, q, actors, limit):
+def verified_pairs(db, q, actors, limit):
+    """Check both reply edges before the caller chooses which labels may be shown."""
     sql = "bot=? AND room=? AND n<?"
     args = [q.peer.bot, room(q.peer), q.before]
     if q.ignored:
@@ -240,6 +241,11 @@ def _pairs(db, q, actors, limit):
                 continue
         except ValueError:
             continue
+        yield a, b, count, first, last, refs
+
+
+def _pairs(db, q, actors, limit):
+    for a, b, count, first, last, refs in verified_pairs(db, q, actors, limit):
         names = [_label(db, q.peer, uid, refs) for uid in (a, b)]
         pair = " 与 ".join(names) if names[0] != names[1] else "两位同名群友"
         links = " ".join(

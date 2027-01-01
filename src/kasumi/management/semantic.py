@@ -152,6 +152,7 @@ def _link(db: sqlite3.Connection, q: Query, request: Plan, wanted: set[str], hin
     for item in notes:
         if (
             not item.score
+            or item.occasion
             or item.other
             or item.state in {"phrase", "interaction", "pattern", "interest"}
             or (request.sender and item.author != request.sender)

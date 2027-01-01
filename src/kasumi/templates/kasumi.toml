@@ -120,6 +120,7 @@ public_search = false # 只在已授权联网的接话群，使用预设公开�
 record_all = false # 长期保存在访问范围内实际收到的 QQ 消息，包括全量推送中的普通群发言
 profiles = false # 基于上述记录在本地更新每位发言者的画像
 share_profiles = true # 开启画像后，默认跨群和私聊共享同一人的称呼、偏好和常聊话题
+# cross_group_profiles = [] # 显式指定后，群内称呼只看本群，可在同时获准检索和整理的群中回顾同一成员
 model_search_groups = [] # 需开启 record_all，仅允许模型在指定群内按需检索本群归档
 model_search_private = false # 需开启 record_all，仅允许模型检索当前用户自己的私聊
 # import_review_groups = [] # 额外允许 Luna 补整理旧群记录，分项上限计入原有整理预算

@@ -311,6 +311,7 @@ idle_seconds = 600
 record_all = true
 profiles = true
 share_profiles = true # 开启画像时默认生效，设为 false 可按群和私聊分开
+# cross_group_profiles = ["群A的OpenID", "群B的OpenID"] # 仅在指定群之间补充同一成员的经历
 # semantic_search = true # 同时授权检索和整理后，回顾旧事时按近义词补找原话
 # model_search_groups = ["群OpenID"] # 在这些群里只查本群历史
 # model_search_private = true # 每位用户只查自己的私聊
@@ -324,7 +325,7 @@ share_profiles = true # 开启画像时默认生效，设为 false 可按群和�
 
 **让 Kasumi 自己查历史**　开启 `record_all` 后，按需启用上面两项 `model_search_*` 设置，默认均关闭。在已授权的聊天里，可以直接问「上周大家定的排练地点在哪儿？」或追问「后来为什么改了？」。群里所有获准聊天的成员都能这样询问，回答在本群可见。无需打开群管理、跨群查询或群成员手动检索权限。
 
-**回答前自动找回相关发言**　开启 `[memory].enabled` 后，前台回答会在当前群或本人的当前私聊中，按话题、发言者、日期和引用关系查找更早的记录。简短追问可沿用同一会话的上一个问题。即使换了会话或重启，归档中的旧记录仍可匹配。此功能独立于个人画像和群聊近期窗口。群聊只使用本群的历史原文。
+**回答前自动找回相关发言**　开启 `[memory].enabled` 后，前台回答会在当前群或本人的当前私聊中，按话题、发言者、日期和引用关系查找更早的记录。简短追问可沿用同一会话的上一个问题。即使换了会话或重启，归档中的旧记录仍可匹配。此功能独立于个人画像和群聊近期窗口。默认只读本群的历史原文。
 
 命中片段会连同日期、发言者和本地编号一起交给模型。普通话题最多附 3 条，回顾旧事或指定发言者时最多 14 条，分散到不同的发言日期。摘录与笔记分别计数，摘录最多为 `[memory].recall_chars` 和 2000 字中较小的值。预算低于 160 字时跳过自动摘录。检索在本地完成，不额外调用模型，摘录计入本轮输入。模型仍可用 [`qq_history`](tools.md#可选的本地历史搜索) 补查。要完全关闭模型读取归档的权限，请同时检查下述两处授权。
 
@@ -338,7 +339,11 @@ share_profiles = true # 开启画像时默认生效，设为 false 可按群和�
 
 **如何认人**　只在[同一个机器人 AppID](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/api-call-guide.html#唯一身份机制) 内匹配相同的发言者 OpenID。如果不同聊天中的 OpenID 不同，只有[单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)或[群聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html)发言事件提供一致的 `author.union_openid` 时才关联。保存的是带 AppID 的摘要。标识冲突时只用当前聊天的画像，不按昵称、头像、群名片、自称或被引用的人猜测身份。
 
-**回答时共享的内容**　开启 `[memory].enabled` 后，前后台回答都可获得熟悉提示和最多 240 字的称呼、回答风格、兴趣及常聊话题。私聊偏好可能体现在公开群回复中。设 `[history].share_profiles = false` 可关闭跨聊天共享。聊天原文、私聊笔记、群名片、群角色、历史查询和工具权限仍按原范围处理。未 @ 的普通发言仅因归档不会触发下载、联网或模型调用。
+**回答时共享的内容**　默认开启画像和 `[memory].enabled` 后，前后台回答都可获得熟悉提示和最多 240 字的称呼、回答风格、兴趣及常聊话题。私聊偏好可能体现在公开群回复中。设 `[history].share_profiles = false` 可关闭跨聊天共享。未 @ 的普通发言仅因归档不会触发下载、联网或模型调用。
+
+**限定群之间回顾同一成员**　设置非空的 `[history].cross_group_profiles`，或在 `.env` 写 `KASUMI_CROSS_GROUP_PROFILES=群A的OpenID,群B的OpenID`。非空环境变量优先。此时群里只用本群称呼，停用原先把其他聊天的称呼和私聊偏好直接混入群答复的方式。需要开启 `record_all`、`profiles`、`share_profiles` 和 `memory.enabled`。发起群和资料来源群必须同时列在这份名单、`history.model_search_groups` 和 `memory.observer.groups` 中，并通过现有访问检查。`--check` 会显示生效群数。
+
+该范围内的成员都可问「小夏最近怎么样」。开启前请告知成员，经过筛选的同一人发言和互动摘要会作为主模型输入，在另一群回答时可能提到其中的事。私聊内容、外群名称和名片、其他人的身份不参与。只想回看本群时问「只看本群，看看小夏的画像」。详见[同一成员的跨群回顾](long-term-memory.md#同一成员的跨群回顾)。
 
 **查看和纠正**　发言统计和自述来源按原聊天保留。只从发言者本人的正文识别自述，引用、转发、模型回复和操作命令不作为自述。规则可能误判。主人在原聊天中用 `/a profile` 查看自己的来源，`/a profile forget #编号` 移除该条自述，`/a profile clear confirm` 清除该处的画像。移除的来源退出共享，其他聊天保留各自记录。新版会在移除自述时将对应的发言排除出自动摘录和跨时段抽样。清除画像时，对本人在该聊天中已有的发言执行同样处理。历史原文、常规搜索和已进入会话窗口的内容仍保留。群内查询只展示本群资料。
 

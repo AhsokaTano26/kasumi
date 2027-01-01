@@ -276,12 +276,14 @@ class AgentHarness:
         if not turn.background:
             context.extend((msg.handoff, *turn.excerpts, *turn.context))
         room = turn.room if not turn.background else GroupExcerpt()
+        archive_revision = channel.archive.revision if channel else None
         background = _join(recalled, hints.text if hints else "", *context, room.text)
         offset, history, idle = self.store.timed_window(peer.key, turn.sid)
         evidence = (
             await channel.recall.context(msg, history, background, turn.sid) if channel else None
         )
         subject = evidence.subject if evidence else None
+        shared = evidence.shared if evidence else None
         if subject is not None:
             # Previous QA, shared group context, profiles of the requester and
             # cross-branch summaries may all describe a different person.
@@ -303,7 +305,7 @@ class AgentHarness:
 
             past = companion_hints(self.store.db, cfg, peer, msg.history_before, msg.text)
         advance("生成回答")
-        drawing = self._can_draw(turn)
+        drawing = not shared and self._can_draw(turn)
         tools = (
             None
             if turn.file_check
@@ -326,6 +328,8 @@ class AgentHarness:
                 allow_drawing=drawing,
             )
         )
+        if shared and tools:
+            tools.functions = {k: v for k, v in tools.functions.items() if k == "qq_history"}
         fixed, guide = self._guide(turn, drawing=drawing)
         can_lookup = bool(tools and "qq_history" in tools.functions)
         blocked = channel.history_guide(peer) if channel and subject == "" else ""
@@ -393,6 +397,13 @@ class AgentHarness:
             else:
                 dynamic += "所指成员与当前发言者是两个人。"
         if evidence and evidence.text:
+            if shared:
+                dynamic += (
+                    "\n同一成员的补充片段仅用于核对。只按本群称呼，概括当时发生的事情，不逐字转发原话。"
+                    "不提其他群的存在、名字、名片、账号、身份、来源或别人的名字。互动只能说做过的事。"
+                    "标注为 Kasumi 的反思只指导你自己如何回应，不能算作这个人的观点或经历。"
+                    "遇到冲突，尊重本人在本群的称呼和更正。工具只查本群。"
+                )
             if evidence.longitudinal:
                 dynamic += (
                     "\n本轮概括这个人的长期变化。按证据对照早期、转折和近期，优先说清同一件事的前后差别，"
@@ -437,7 +448,7 @@ class AgentHarness:
             msg.text if turn.text is None else turn.text,
             turn.images,
             pdf=turn.pdf,
-            web_search=not turn.file_check and peer.can_search(cfg),
+            web_search=not shared and not turn.file_check and peer.can_search(cfg),
             markdown_citations=msg.markdown and not turn.background,
             context=body,
             room_ends=ends,
@@ -447,7 +458,7 @@ class AgentHarness:
             evidence_end=evidence_end,
             tools=tools,
             progress=advance,
-            on_text=stream if turn.on_text and not turn.background else None,
+            on_text=stream if turn.on_text and not turn.background and not shared else None,
             log_id=msg.log_id,
             cache_scope=(
                 hashlib.sha256(f"{peer.key}\0{turn.sid}".encode()).digest()
@@ -480,8 +491,26 @@ class AgentHarness:
             len(request.context),
             drawing,
         )
+
+        def shared_allowed():
+            return not shared or (
+                shared.permitted(cfg)
+                and archive_revision == channel.archive.revision
+                and peer.allowed(cfg.access)
+            )
+
+        if not shared_allowed():
+            raise asyncio.CancelledError
         answer = await self.backend.generate(request)
         check()
+        if not shared_allowed():
+            raise asyncio.CancelledError
+        if (
+            shared
+            and isinstance(answer, str)
+            and not shared.safe_answer(answer, request.text + "\n" + body.replace(shared.text, ""))
+        ):
+            answer = "有些细节不方便照搬。可以只聊聊这里发生过的事。"
         if isinstance(answer, Drawing):
             if not drawing or not self._can_draw(turn):
                 raise ModelError("这次聊天没有可用的画图权限。")

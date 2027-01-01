@@ -17,7 +17,15 @@ from kasumi.config import Settings
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
-from kasumi.management import attribution, community, digests, observations, periods, semantic
+from kasumi.management import (
+    attribution,
+    community,
+    digests,
+    linked_memory,
+    observations,
+    periods,
+    semantic,
+)
 from kasumi.management.archive import Archive, room
 from kasumi.management.authorship import personal_text
 from kasumi.management.history_query import positive
@@ -77,6 +85,7 @@ class Result:
     # verified author. This never goes in prompt text or tool arguments.
     subject: str | None = None
     longitudinal: bool = False
+    shared: linked_memory.Shared | None = None
 
 
 def _spread[T](items: Sequence[T], count: int) -> list[T]:
@@ -273,7 +282,7 @@ def _hit(
     if score < floor:
         return None
     if q.bound and attribution.check(
-        db, q.peer.bot, room(q.peer), n, user, stamp, raw, q.before, q.ignored
+        db, q.peer.bot, room(q.peer), n, user, stamp, raw, q.before, q.ignored, thorough=True
     ):
         return None
     pos = max(matches, key=lambda pair: (len(pair[1]), -pair[0]), default=(0, ""))[0]
@@ -500,7 +509,7 @@ def _read(db: sqlite3.Connection, q: Query, request: Plan | None) -> Result:
     )
 
 
-def read(path: Path, q: Query) -> Result:
+def read(path: Path, q: Query, sharing: Settings | None = None) -> Result:
     with closing(
         sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
     ) as db:
@@ -536,25 +545,52 @@ def read(path: Path, q: Query) -> Result:
                 pair or "[当前聊天无法唯一确定发言者，请只 @ 一位群友或引用原消息。]", subject=""
             )
         subject = request.sender if request and request.personal else None
+        shared = None
+        if sharing:
+            # Same snapshot as local disambiguation. A failed or slow optional
+            # supplement must never drop local history or relax its budget.
+            started = time.monotonic()
+            db.set_progress_handler(lambda: time.monotonic() - started > 0.65, 2000)
+            try:
+                shared = linked_memory.collect(db, sharing, q, request)
+            except sqlite3.Error as exc:
+                log.warning("跨群记忆读取未完成 类型=%s", type(exc).__name__)
+            finally:
+                until += time.monotonic() - started
+                db.set_progress_handler(lambda: time.monotonic() >= until, 2000)
+
+        def supplemented(result):
+            if not shared:
+                return result
+            return replace(
+                result,
+                text="\n".join(filter(None, (result.text, shared.text))),
+                shared=shared,
+                subject=subject,
+            )
+
+        if shared:
+            remaining = q.budget - len(shared.text) - 1
+            q = replace(q, budget=remaining, state_chars=min(q.state_chars, remaining))
         if q.community and (mode := community.mode(q)):
             local = community.render(
                 db, q if q.manual else replace(q, budget=q.state_chars), mode, request
             )
             if local or q.manual:
-                return Result(local, local.count("#"), subject=subject)
+                return supplemented(Result(local, local.count("#"), subject=subject))
         if request and (grain := grain_for(q)):
             report = digests.render(db, q, request, grain)
             if report or q.manual:
-                return Result(report, report.count("#"), subject=subject)
+                return supplemented(Result(report, report.count("#"), subject=subject))
         if hint := observations.connection_hint(db, q, request):
             return Result(hint, subject=q.peer.user if q.peer.group else None)
         if subject:
             # The unverified conversation window will be omitted, so don't
             # deduplicate against it or the original evidence can disappear.
             q = replace(q, bound=subject, seen="")
-        state_chars = q.state_chars
+        state_chars = min(q.state_chars, q.budget)
         if wants_periods(q):
-            state_chars = min(q.state_chars, q.budget // 2 if subject and overview(q) else 320)
+            state_chars = min(state_chars, q.budget // 2 if subject and overview(q) else 320)
         state = (
             ""
             if q.manual
@@ -566,11 +602,13 @@ def read(path: Path, q: Query) -> Result:
         )
         rest = q.budget - len(state) - bool(state)
         evidence = _read(db, replace(q, budget=rest), request) if rest >= 160 else Result()
-        return replace(
-            evidence,
-            text="\n".join(filter(None, [state, evidence.text])),
-            subject=subject,
-            longitudinal=bool(subject and not q.manual and overview(q)),
+        return supplemented(
+            replace(
+                evidence,
+                text="\n".join(filter(None, [state, evidence.text])),
+                subject=subject,
+                longitudinal=bool(subject and not q.manual and overview(q)),
+            )
         )
 
 
@@ -639,7 +677,12 @@ class Recall:
         start = time.monotonic()
         revision = self.archive.revision
         try:
-            result = await asyncio.to_thread(read, self.path, query)
+            if not query.manual and query.peer.group in linked_memory.groups(self.cfg):
+                result = await asyncio.to_thread(
+                    read, self.path, query, self.cfg.model_copy(deep=True)
+                )
+            else:
+                result = await asyncio.to_thread(read, self.path, query)
         except sqlite3.Error as exc:
             log.warning("历史召回 %s 数据库读取失败 类型=%s", log_id, type(exc).__name__)
             return replace(unavailable, text="本次历史检索未完成。" if query.manual else "")
@@ -649,6 +692,7 @@ class Recall:
             or (grain_for(query) and not self.cfg.history.profiles)
             or (query.community and not self.cfg.history.profiles)
             or (query.semantic and not semantic_allowed())
+            or (result.shared and not result.shared.permitted(self.cfg))
             or revision != self.archive.revision
             or query.profile_owners != profile_owners()
             or frozenset(self.cfg.access.ignored_users) != query.ignored
@@ -673,7 +717,7 @@ class Recall:
                 result = replace(result, text="\n".join(filter(None, (result.text, hints))))
         if result.text or query.manual:
             log.info(
-                "历史召回 %s %s %s 片段=%d 活跃日=%d 跨度=%d天 字符=%d 耗时=%dms",
+                "历史召回 %s %s %s 片段=%d 活跃日=%d 跨度=%d天 字符=%d 耗时=%dms 跨群补充=%s",
                 log_id,
                 "工具" if query.manual else "自动",
                 "群聊" if query.peer.group else "私聊",
@@ -682,6 +726,7 @@ class Recall:
                 result.span,
                 len(result.text),
                 (time.monotonic() - start) * 1000,
+                bool(result.shared),
             )
         return result
 

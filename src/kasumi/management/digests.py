@@ -191,7 +191,7 @@ def _sample(db, q, request, n):
     if not text or len(text) > 110 or PRIVATE_TIES.search(text):
         return ""
     if request.sender and attribution.check(
-        db, q.peer.bot, room(q.peer), n, uid, stamp, raw, q.before, q.ignored
+        db, q.peer.bot, room(q.peer), n, uid, stamp, raw, q.before, q.ignored, thorough=True
     ):
         return ""
     return f"{calendar_day(stamp)} #{n} {text}"

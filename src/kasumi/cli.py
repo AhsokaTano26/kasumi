@@ -34,6 +34,7 @@ def qq_features(settings: Settings) -> str:
     from kasumi import companion
     from kasumi.core.chime import CHECK_INTERVAL, DAILY_CHECKS, MODEL, active_groups
     from kasumi.management.chronicle import targets
+    from kasumi.management.linked_memory import groups as sharing
     from kasumi.management.observer import features
 
     def flag(enabled: bool) -> str:
@@ -71,6 +72,7 @@ def qq_features(settings: Settings) -> str:
         f"QQ Markdown {flag(settings.qq.markdown)} · 全量长期归档 {flag(history.record_all)}"
         f" · 个人画像 {flag(history.profiles)}"
         f" · 跨聊天共享画像 {flag(history.profiles and history.share_profiles)}"
+        f" · 同人跨群回顾 {len(sharing(settings))} 个群"
         f" · 模型读取画像 {flag(history.profiles and settings.memory.enabled)}"
         f" · 模型历史检索 私聊{flag(search_private)} · 群授权 {len(search_groups)} 个"
         f" · 本地近义检索 {flag(history.semantic_search and bool(targets(settings)))}"

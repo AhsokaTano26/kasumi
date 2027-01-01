@@ -281,7 +281,9 @@ class Portraits:
         else:
             self.db.execute("DELETE FROM qq_portraits WHERE peer=?", (peer.key,))
 
-    def _by_user(self, uid: str) -> tuple[list[tuple[Peer, str]], set[bytes]]:
+    def _by_user(
+        self, uid: str, groups: frozenset[str] | None = None
+    ) -> tuple[list[tuple[Peer, str]], set[bytes]]:
         # Check the source's current access before using even its association key.
         rows = self.db.execute(
             "SELECT grp,union_key,body FROM qq_portraits WHERE bot=? AND uid=?",
@@ -290,18 +292,20 @@ class Portraits:
         sources, keys = [], set()
         for group, key, body in rows:
             source = Peer(self.bot, uid, group or None)
-            if self.enabled(source):
+            if (groups is None or source.group in groups) and self.enabled(source):
                 sources.append((source, body))
                 if key is not None:
                     keys.add(key)
         return sources, keys
 
-    def _identity(self, peer: Peer) -> tuple[bytes, list[tuple[Peer, str]]]:
+    def _identity(
+        self, peer: Peer, groups: frozenset[str] | None = None
+    ) -> tuple[bytes, list[tuple[Peer, str]]]:
         """A union key must describe at most one account per QQ room."""
         local = b"peer:" + peer.key.encode()
         if not self.opts.share_profiles or peer.user.startswith("export_"):
             return local, []
-        direct, keys = self._by_user(peer.user)
+        direct, keys = self._by_user(peer.user, groups)
         if b"" in keys or len(keys) > 1:
             return local, []
         if not keys:
@@ -313,7 +317,7 @@ class Portraits:
             (peer.bot, key, peer.user),
         )
         for (uid,) in linked:
-            sources, other = self._by_user(uid)
+            sources, other = self._by_user(uid, groups)
             if other != keys or uid.startswith("export_"):
                 continue
             if rooms.intersection(p.group for p, _ in sources):
@@ -414,6 +418,13 @@ class Portraits:
         linked_owner = False
         familiar = False
         for source, person in self._sources(peer):
+            if peer.group and source.owner(self.access):
+                linked_owner = True
+            # The explicit cohort uses filtered, revocable evidence. The
+            # legacy merge also includes private nicknames and must not run
+            # beside it, even in a group outside the cohort.
+            if peer.group and self.opts.cross_group_profiles and source != peer:
+                continue
             self._current(source, person, reports_before)
             if reports_before is not None:
                 # A request about oneself may use authorized, verified hints.
@@ -423,8 +434,6 @@ class Portraits:
             combined.include_hints(person)
             if source != peer and person.messages:
                 familiar = True
-            if peer.group and source.owner(self.access):
-                linked_owner = True
         stable, recent = combined.sections()
         seen = "你之前见过这位发言者。" if familiar else ""
         guard = (

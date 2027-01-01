@@ -63,6 +63,25 @@ def test_keep_specific_interests(word):
     assert ("interest:" + word.casefold(), "喜欢" + word) in list(statements("我喜欢" + word))
 
 
+async def test_even_a_repeat_without_first_person_is_not_a_personal_experience(tmp_path):
+    async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
+        send,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        enable(app.config)
+        a = admin.archive
+        line(a, GROUP, "终于考过科目三啦", 60)
+        n = line(a, MEMBER, "终于考过科目三啦", 54)
+        await send("小夏最近怎么样", GROUP)
+        p = app.model.prompts[-1]
+        assert "考过科目三" not in p.context
+        assert "考过科目三" not in await lookup(p.tools, "recent")
+        assert "考过科目三" in a.search(GROUP, f"show {n}", read_only=True)
+
+
 async def test_legacy_portrait_and_observer_recheck_the_same_conversation(tmp_path):
     async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
         send,

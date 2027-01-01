@@ -583,6 +583,7 @@ class Archive:
                         row[3],
                         before or attribution.END,
                         frozenset(self.access.ignored_users),
+                        thorough=True,
                     ):
                         continue
                     yield (*row[:3], text)

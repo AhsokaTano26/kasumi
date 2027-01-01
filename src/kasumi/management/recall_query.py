@@ -380,11 +380,18 @@ def fallback_subject(q: Query) -> str | None:
 
 def _reference(q: Query, text: str) -> tuple[str, bool]:
     """Select the current question's target before considering older conversational cues."""
+    text = re.sub(
+        r"^(?:只|仅)(?:看|查|限|按)(?:本群|此群|这里|这个群)(?:的?记录)?[，,，。:：\s]+", "", text
+    )
     if q.mentioned:
         return "from=mentioned", True
     if q.peer.group and MENTION.search(text):
         return "alias", True
     if q.peer.group:
+        if re.match(
+            r"^(?:来|帮我)?看(?:看|一下)?我(?:自己)?的?(?:画像|近况|兴趣|经历|偏好|状态)", text
+        ):
+            return "from=me", True
         if re.match(r"^(?:本群|群[里内]|群友|大家)(?:有)?谁", text):
             return "", False
         if not q.reference and re.match(

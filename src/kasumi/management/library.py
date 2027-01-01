@@ -304,8 +304,14 @@ class Library:
         ident = self.portraits.person_id(peer)
         if not ident:
             return ""
+        local_names = bool(peer.group and cfg.history.cross_group_profiles)
         result = await asyncio.to_thread(
-            memory_files.notes, cfg.home, ident, not peer.group, cfg.memory.recall_chars
+            memory_files.notes,
+            cfg.home,
+            ident,
+            not peer.group,
+            cfg.memory.recall_chars,
+            local_names,
         )
         if not permitted(cfg, peer) or self.portraits.person_id(peer) != ident:
             return ""

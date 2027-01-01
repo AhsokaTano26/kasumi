@@ -156,7 +156,7 @@ def prune(home: Path, bot: str, section: str, live: set[str]) -> int:
     return removed
 
 
-def notes(home: Path, ident: str, private: bool, budget: int) -> str:
+def notes(home: Path, ident: str, private: bool, budget: int, local_names: bool = False) -> str:
     """Read at most one small file per turn. Even same-size, same-mtime edits take effect."""
     if not ident or budget < 64:
         return ""
@@ -178,7 +178,7 @@ def notes(home: Path, ident: str, private: bool, budget: int) -> str:
             continue
         if section == "## 公开偏好":
             facts = list(statements(text))
-            if len(facts) != 1:
+            if len(facts) != 1 or (local_names and facts[0][0] == "name"):
                 continue
             text = facts[0][1]
         elif not private or section != "## 仅本人私聊":
