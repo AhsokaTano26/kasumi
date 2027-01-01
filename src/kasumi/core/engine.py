@@ -686,9 +686,12 @@ class Engine:
                     and self.admin
                     and peer.owner(self.config.access)
                 ):
+                    from kasumi.companion import actions, rooms
                     from kasumi.management.observer import status
 
                     reply = status(self.admin.journal)
+                    if rooms(self.config):
+                        reply += "\n" + actions.status(self.store.db, self.config, int(time.time()))
                 elif not self.config.memory.enabled and name != "forget":
                     reply = "私聊笔记已关闭。"
                 else:

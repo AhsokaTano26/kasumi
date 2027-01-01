@@ -21,7 +21,7 @@ END = 2**63 - 1
 
 
 def install(db: sqlite3.Connection) -> None:
-    from kasumi.companion import intents, relationships
+    from kasumi.companion import actions, intents, relationships
 
     relationships.install(db)
     db.executescript("""
@@ -41,6 +41,7 @@ def install(db: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS companion_receipts ON qq_history_meta(n) WHERE kind='reply';
     """)
     intents.install(db)
+    actions.install(db)
     for name, event in (
         ("hide", "AFTER UPDATE OF hidden,kind ON qq_history_meta"),
         ("meta", "BEFORE DELETE ON qq_history_meta"),

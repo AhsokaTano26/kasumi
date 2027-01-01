@@ -107,6 +107,7 @@ idle_seconds = 600    # 不足一批时，安静多久开始整理
 groups = [] # 必须同时允许画像、归档、历史检索和后台整理
 owner_private = false
 backfill_days = 0 # 首次加入时回看已送达的回复，最多 30 天
+action_budget_usd = 0.0 # 额外行动月预算，最多 1 美元。与记忆整理同一天重置，单独计费
 
 [history]
 record_all = false # 长期保存在访问范围内实际收到的 QQ 消息，包括全量推送中的普通群发言

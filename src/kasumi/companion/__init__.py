@@ -27,6 +27,7 @@ def features(cfg: Settings) -> str:
     scope = rooms(cfg)
     return (
         f"伙伴记忆 {len(scope)} 个聊天 · 首次回看 {cfg.companion.backfill_days} 天"
+        f" · 额外行动月预算 {cfg.companion.action_budget_usd:g} 美元"
         if scope
         else "伙伴记忆 关"
     )

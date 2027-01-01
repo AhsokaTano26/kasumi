@@ -280,6 +280,7 @@ class Companion(Options):
     groups: list[OpenID] = []
     owner_private: bool = False
     backfill_days: int = Field(0, ge=0, le=30)
+    action_budget_usd: float = Field(0, ge=0, le=1, allow_inf_nan=False)
 
 
 class Memory(Options):
@@ -692,6 +693,11 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             raw["chat"]["sticker_budget_usd"] = float(amount)
         except ValueError:
             raise ConfigError("KASUMI_STICKER_BUDGET_USD 应为每月美元金额。") from None
+    if amount := values.get("KASUMI_COMPANION_ACTION_BUDGET_USD"):
+        try:
+            raw["companion"]["action_budget_usd"] = float(amount)
+        except ValueError:
+            raise ConfigError("KASUMI_COMPANION_ACTION_BUDGET_USD 应为每月美元金额。") from None
     try:
         return Settings.model_validate(raw)
     except ValidationError as exc:

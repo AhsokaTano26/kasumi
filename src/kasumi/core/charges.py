@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from kasumi.runtime.usage import ModelLog
 
-type Ledger = Literal["memory", "sticker"]
+type Ledger = Literal["memory", "sticker", "companion"]
+_TABLE = {"memory": "memory_spend", "sticker": "sticker_spend", "companion": "companion_spend"}
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ def reserve(
     db: sqlite3.Connection, ledger: Ledger, bot: str, now: int, start: int, held: int, cap: int
 ) -> int | None:
     """The caller owns the transaction, including any one-shot review markers."""
-    table = "memory_spend" if ledger == "memory" else "sticker_spend"
+    table = _TABLE[ledger]
     write = db.execute(
         f"""INSERT INTO {table}(bot,stamp,amount)
         SELECT ?,?,? WHERE ?+coalesce((
@@ -59,7 +60,9 @@ class Charge:
         usage = self.usage or (trace.rounds[-1] if trace and trace.rounds else {})
         inp, out = usage.get("input_tokens"), usage.get("output_tokens")
         if type(inp) is int and inp > 0 and type(out) is int and out >= 0:
-            self.amount = pricing.cost(model, usage)
+            self.amount = pricing.cost(
+                model, usage, trace.search_calls if trace else usage.get("web_search_calls", 0)
+            )
             return "settled"
         if (
             trace
@@ -112,6 +115,10 @@ def settle(db: sqlite3.Connection, ledger: Ledger, number: int, held: int, model
                     db.execute(
                         "DELETE FROM memory_extra WHERE charge=? AND purpose='imports'", (number,)
                     )
+            elif ledger == "companion":
+                db.execute(
+                    "UPDATE companion_spend SET amount=? WHERE id=?", (charge.amount, number)
+                )
             else:
                 db.execute(
                     "UPDATE sticker_spend SET amount=?,settled=? WHERE id=?",
@@ -129,7 +136,7 @@ def settle(db: sqlite3.Connection, ledger: Ledger, number: int, held: int, model
 def summary(db: sqlite3.Connection, ledger: Ledger, bot: str, start: int) -> str:
     from kasumi.runtime import pricing
 
-    table = "memory_spend" if ledger == "memory" else "sticker_spend"
+    table = _TABLE[ledger]
     n, held, freed, saved = db.execute(
         f"""SELECT count(*) FILTER(WHERE state<>'released'),
                    coalesce(sum(s.amount) FILTER(WHERE state<>'released'),0),
