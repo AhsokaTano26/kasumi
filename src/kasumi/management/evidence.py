@@ -6,6 +6,7 @@ import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
+from itertools import batched
 
 from kasumi.config import Access, Settings
 from kasumi.core.budget import BEIJING
@@ -166,6 +167,15 @@ def visible_sources(
     """Re-read a bounded batch of evidence in the already authorized request snapshot."""
     if not ids:
         return {}
+    if len(ids) > 500:
+        # The offline reviewer reads entire rooms. Match the online checks
+        # without depending on the SQLite build's host parameter limit.
+        verified = {}
+        for group in batched(ids, 500):
+            verified.update(
+                visible_sources(db, bot, target, set(group), before, ignored, imported=imported)
+            )
+        return verified
     clause = "h.n<? AND h.n IN (" + ",".join("?" for _ in ids) + ")"
     return {
         s.n: s

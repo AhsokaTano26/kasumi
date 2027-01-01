@@ -103,6 +103,12 @@ class Version:
     def wording(self) -> str:
         return self.detail if self.prose is None else self.prose
 
+    @property
+    def occasion(self) -> bool:
+        return bool(
+            self.scene and not self.wording and self.state in ("interest", "pattern", "preference")
+        )
+
     def render(self, peer: Peer, today: str, *, audit: bool = False) -> str:
         def display(user, label):
             return (
@@ -121,7 +127,7 @@ class Version:
             who += " · "
         elif peer.group:
             who = "群内事项，未归个人 · "
-        flag = STATE[self.state]
+        flag = "当时说过" if self.occasion else STATE[self.state]
         if self.historical:
             flag += "，导入旧记录，仅作历史"
         if self.replaced:
@@ -135,7 +141,8 @@ class Version:
         if audit and self.recorded_at:
             support += f"，整理于 {calendar_day(self.recorded_at)}"
         body = "。".join(filter(None, (self.wording, self.scene)))
-        return f"{when} {who}{self.topic}〔{flag}〕{body}（据 {support}）"
+        title = "" if self.occasion else self.topic
+        return f"{when} {who}{title}〔{flag}〕{body}（据 {support}）"
 
 
 def permitted(cfg: Settings, peer: Peer) -> bool:

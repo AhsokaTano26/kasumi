@@ -13,8 +13,32 @@ ANALYSIS = re.compile(
     r"倾向于|(?:这|反复提及).{0,3}(?:反映|表明|说明)(?:出|其|了)|体现出|呈现出|"
     r"多日兴趣线索|跨日(?:线索|证据)|观察推测|推测其|疑似偏好|尚待核实|有待(?:核实|确认)|"
     r"不能据此|仅能说明|证据不足|无法(?:判断|确定|确认|推断)|不宜(?:断言|推断)|"
-    r"可能(?:是|有|对|喜欢|倾向)|似乎(?:对|偏|喜欢)|(?:稳定|长期)(?:口味)?偏好[，。；、]?(?:尚|待|不明)"
+    r"可能(?:是|有|对|喜欢|倾向)|似乎(?:对|偏|喜欢)|(?:稳定|长期)(?:口味)?偏好[，。；、]?(?:尚|待|不明)|"
+    r"(?:表明|意味着|反映|显示|说明)(?:其|此人|他|她|出)|(?:尚不|尚未)(?:清楚|明确|足以|确定)|"
+    r"(?:仍需|尚需|有待)(?:更多)?(?:观察|确认|核实|证据)|据此(?:判断|认定)|从中可见|缺乏(?:足够)?证据"
 )
+_CLEAR = re.compile(
+    r"喜欢|爱好|最爱|偏爱|爱吃|爱喝|热爱|不爱|不太爱|特别爱|很爱|特爱|讨厌|厌恶|最烦|受不了|"
+    r"偏好|习惯|平时|一般都|总是|每次|一直|经常|从不|从来|向来|日常|长期|固定|"
+    r"不喝|不吃|不碰|不玩|只喝|只吃|只用|不想|不愿|不太能|不再|改成|改喝|改吃|以后|"
+    r"叫我|喊我|别叫|称呼|希望|回复|回答|我选|我更|我只|我想要|我都|我用|我会选|我倾向"
+)
+_NEGATIVE = re.compile(
+    r"(?:不|没)(?:是|太|再|怎么|那么|很|有|特别|算|大|能)*(?:喜欢|爱|偏好|喝|吃|碰|玩)|讨厌|反感|厌恶"
+)
+_POSITIVE = re.compile(r"喜欢|最爱|偏爱|偏好|喜爱|钟爱|热爱|爱好")
+
+
+def _weak_preference(detail: str, sources: dict[int, Source]) -> bool:
+    text = " ".join(s.text for s in sources.values())
+    if not _CLEAR.search(text):
+        return True
+    if re.search(r"凑单|帮.{1,6}(?:带|买)|替.{1,6}(?:带|买)|只.{0,6}一次|仅限这次|就这一次", text):
+        return True
+    return bool(
+        (_POSITIVE.search(detail) or _NEGATIVE.search(detail))
+        and bool(_NEGATIVE.search(text)) != bool(_NEGATIVE.search(detail))
+    )
 
 
 def when(day: date, previous: date | None = None) -> str:
@@ -102,10 +126,13 @@ def recount(
         # it. Cutting at a hedge can reverse a negation or leave a false claim.
         clauses = re.split(r"[。；;，,]", detail[: reasoning.start()])
         prose = "，".join(clauses[:-1]).strip(" 、，。…")
+    weak = state == "preference" and _weak_preference(detail, sources)
     scene = (
-        moments(sources, topics) if own and (reasoning or state in ("interest", "pattern")) else ""
+        moments(sources, topics)
+        if own and (reasoning or weak or state in ("interest", "pattern"))
+        else ""
     )
-    if scene and (reasoning or any(s.reply for s in sources.values())):
+    if weak or (scene and (reasoning or any(s.reply for s in sources.values()))):
         # A prior summary may still name a hidden reply target.
         prose = ""
     return prose, scene

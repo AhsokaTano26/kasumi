@@ -3,6 +3,7 @@
 import re
 from datetime import datetime
 
+import pytest
 from test_engine import GROUP
 from test_management import server
 from test_memory_library import path_for
@@ -18,6 +19,36 @@ from kasumi.management.observations import versions
 
 def day(d):
     return int(datetime(2025, 12, d, 12, tzinfo=BEIJING).timestamp()) // 86400
+
+
+@pytest.mark.parametrize(
+    ("raw", "mistake"),
+    [
+        ("今天凑单买了杯奶茶", "喜欢喝奶茶"),
+        ("我只是替同学带了一盒巧克力", "最爱巧克力"),
+        ("我不喜欢甜豆浆", "偏爱甜豆浆"),
+        ("这回只点了一次沙拉", "比较偏好沙拉"),
+        ("我昨天去了一次剧社", "似乎对表演很有兴趣"),
+    ],
+)
+async def test_weak_or_reversed_preference_becomes_only_a_dated_quote(tmp_path, raw, mistake):
+    async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
+        _,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        enable(app.config)
+        a = admin.archive
+        n = record(a, raw, day(3))
+        save(admin, MEMBER, item(mistake, "preference", mistake, n, subject=n))
+        refresh(app.config)
+        page = (path_for(app.config, admin, MEMBER) / "CURRENT.md").read_text()
+        [v] = versions(a.db, MEMBER, n + 1, frozenset())
+        for text in (page, v.render(MEMBER, "2025-12-12")):
+            assert raw in text and mistake not in text and "本人自述" not in text
+        assert v.detail == mistake and v.sources == (n,)
 
 
 async def test_short_reply_can_recover_topic_but_not_borrow_the_other_speakers_story(tmp_path):

@@ -304,8 +304,8 @@ def compose(
             dict(
                 id=v.id,
                 linked=links.get(v.series, []),
-                topic=v.topic,
-                state=v.state,
+                topic="当时说过" if v.occasion else v.topic,
+                state="event" if v.occasion else v.state,
                 detail=(v.wording or v.scene)[:128],
                 subject=alias(v.author),
                 partner=alias(v.other),
