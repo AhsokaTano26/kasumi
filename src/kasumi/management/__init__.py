@@ -110,7 +110,8 @@ class Console:
 
         if rooms(self.cfg):
             task = asyncio.create_task(
-                companion.index(self.archive.db, self.cfg), name="kasumi-experiences"
+                companion.index(self.archive.db, self.cfg, self.journal.wake),
+                name="kasumi-experiences",
             )
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)

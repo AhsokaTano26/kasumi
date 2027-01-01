@@ -21,7 +21,7 @@ END = 2**63 - 1
 
 
 def install(db: sqlite3.Connection) -> None:
-    from kasumi.companion import actions, intents, relationships
+    from kasumi.companion import actions, intents, reflection, relationships
 
     relationships.install(db)
     db.executescript("""
@@ -42,6 +42,7 @@ def install(db: sqlite3.Connection) -> None:
     """)
     intents.install(db)
     actions.install(db)
+    reflection.install(db)
     for name, event in (
         ("hide", "AFTER UPDATE OF hidden,kind ON qq_history_meta"),
         ("meta", "BEFORE DELETE ON qq_history_meta"),
@@ -91,7 +92,7 @@ def classify(text: str) -> str:
 
 def clean(raw: str) -> str:
     """No quoted or attached content, control syntax, model aliases or operational messages."""
-    value = outer_text(raw)
+    value = outer_text(raw).replace("\r\n", " ").replace("\n", " ")
     if not 2 <= len(value) <= 420 or any(
         pattern.search(value)
         for pattern in (SENSITIVE, REVIEW_EXCLUDE, PRIVATE_TIES, ALIAS, _EXCLUDE)
@@ -291,7 +292,7 @@ def backfill(db: sqlite3.Connection, cfg: Settings, size: int = 96) -> tuple[int
     return 0, 0
 
 
-async def index(db: sqlite3.Connection, cfg: Settings):
+async def index(db: sqlite3.Connection, cfg: Settings, wake: asyncio.Event | None = None):
     from kasumi.companion.intents import plans
 
     for target in sorted(rooms(cfg)):
@@ -309,6 +310,8 @@ async def index(db: sqlite3.Connection, cfg: Settings):
         if not n:
             if scanned:
                 log.info("伙伴记忆本地回看 回复=%d 可用=%d", scanned, kept)
+                if wake:
+                    wake.set()
             return
         scanned += n
         kept += count

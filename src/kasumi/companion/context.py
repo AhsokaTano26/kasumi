@@ -7,6 +7,7 @@ import time
 from kasumi.companion import allowed, relationships, rooms, store
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
+from kasumi.management.archive import room
 from kasumi.management.evidence import FILLER
 from kasumi.management.recall_query import terms
 from kasumi.management.temporal import calendar_day
@@ -45,6 +46,49 @@ def self_lines(turns: list[store.Turn], query: str, *, proactive: bool = False) 
     return result
 
 
+def _insights(
+    db: sqlite3.Connection,
+    peer: Peer,
+    before: int,
+    query: str,
+    cutoff: int,
+    now: int,
+    proactive: bool,
+):
+    from kasumi.companion import intents, reflection
+
+    focus = intents.anchors(query)
+    personal = not proactive and _SELF.search(query)
+    ranked = []
+    skip = set()
+    for n, stamp, current, kind, topic, excerpt, lesson in db.execute(
+        """SELECT t.reply,h.stamp,f.current,f.kind,f.topic,f.excerpt,f.lesson
+        FROM companion_turns t JOIN companion_findings f ON f.reply=t.reply
+        JOIN qq_history h ON h.n=t.reply LEFT JOIN companion_intents i ON i.n=t.cause
+        WHERE t.bot=? AND t.room=? AND t.peer=? AND t.reply<? AND ifnull(f.support,0)<?
+        AND coalesce(t.cause,t.reply)>? AND (i.n IS NULL OR (i.state='pending' AND i.expires>?))
+        ORDER BY t.reply DESC LIMIT 240""",
+        (peer.bot, room(peer), peer.key, before, before, cutoff, now),
+    ):
+        # Keep retired opinions out of the generic "last words" fallback too.
+        if not current or lesson in ("verify", "clarify", "attribution", "gentle"):
+            skip.add(n)
+        if not current:
+            continue
+        hits = len(focus & intents.anchors(topic + " " + excerpt))
+        if lesson in reflection.LESSONS:
+            if hits or (
+                stamp > now - 7 * 86400
+                and lesson in ("concise", "listen", "attribution", "gentle", "clarify")
+            ):
+                ranked.append((hits + 3, n, "从这次往来吸取的经验。" + reflection.LESSONS[lesson]))
+        if n not in skip and (hits or (personal and kind in ("interest", "opinion", "commitment"))):
+            ranked.append((hits, n, f"{calendar_day(stamp)} 我当时说过「{excerpt}」"))
+    selected = sorted(ranked, reverse=True)[:2]
+    skip.update(n for _, n, _ in selected)
+    return list(dict.fromkeys(text for _, _, text in selected)), skip
+
+
 def hints(
     db: sqlite3.Connection,
     cfg: Settings,
@@ -65,21 +109,24 @@ def hints(
             (peer.key, now),
         )
     }
-    turns = [
-        t
-        for t in store.recent(db, cfg, peer, before)
-        if (t.cause or t.reply) > limits.cutoff
-        and t.cause not in archived
-        and not relationships.choices(t.heard)
-    ]
     lines = []
     if style := limits.guidance():
         lines.append("相处偏好，仅适用于当前发言者。" + style)
     if not limits.blocks("topic") and not any(relationships.choices(query).values()):
         from kasumi.companion import intents
 
+        learned, skip = _insights(db, peer, before, query, limits.cutoff, now, proactive)
+        turns = [
+            t
+            for t in store.recent(db, cfg, peer, before)
+            if (t.cause or t.reply) > limits.cutoff
+            and t.cause not in archived
+            and t.reply not in skip
+            and not relationships.choices(t.heard)
+        ]
+        lines.extend(learned)
         lines.extend(relationships.shared(turns, query, proactive=proactive))
-        lines.extend(self_lines(turns, query, proactive=proactive))
+        lines.extend(self_lines(turns, query, proactive=proactive)[: 2 - len(learned)])
         if idea := intents.choose(db, cfg, peer, before, query, now):
             lines.append(idea.guide())
     if not lines:
@@ -93,6 +140,7 @@ def hints(
 
 
 def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
+    from kasumi.companion.reflection import LESSONS
     from kasumi.management.library import _plain
 
     result = {}
@@ -103,12 +151,27 @@ def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
         pages = {
             "IDENTITY.md": "# Kasumi 的聊天记录\n\n人格以人工设定的 SOUL 文件为准。以下各页仅记录实际发出的话，不能证明内容属实。\n"
         }
+        reviewed = {
+            n: (kind, lesson, active, support)
+            for n, kind, lesson, active, support in db.execute(
+                """SELECT f.reply,f.kind,f.lesson,f.current,f.support FROM companion_turns t
+            JOIN companion_findings f ON t.reply=f.reply WHERE t.bot=? AND t.room=?
+            AND t.reply>=? ORDER BY t.reply DESC""",
+                (cfg.qq.app_id, target, rows[-1].reply),
+            )
+        }
         for kind, name in _PAGES.items():
-            lines = [
-                f"- {calendar_day(t.stamp)} #{t.reply} {_plain(t.said)}"
-                for t in rows
-                if t.kind == kind
-            ]
+            lines = []
+            for t in rows:
+                typ, lesson, active, support = reviewed.get(t.reply, (t.kind, "", True, None))
+                if kind == "reflection" and lesson in LESSONS:
+                    suffix = f" · 反馈 #{support}" if support else ""
+                    lines.append(
+                        f"- {calendar_day(t.stamp)} #{t.reply}{suffix} · {LESSONS[lesson]}"
+                    )
+                elif kind == typ:
+                    note = "（后来有变化）" if not active else ""
+                    lines.append(f"- {calendar_day(t.stamp)} #{t.reply}{note} {_plain(t.said)}")
             pages[name] = f"# {store.LABELS[kind]}\n\n" + "\n".join(lines[:80]) + "\n"
         result[store.room_id(cfg.qq.app_id, target)] = pages
     return result

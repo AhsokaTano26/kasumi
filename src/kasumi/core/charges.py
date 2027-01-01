@@ -112,6 +112,10 @@ def settle(db: sqlite3.Connection, ledger: Ledger, number: int, held: int, model
                 if state == "released":
                     # A confirmed unsent import did not use a one-shot review.
                     db.execute("DELETE FROM memory_import_review WHERE charge=?", (number,))
+                    if db.execute(
+                        "DELETE FROM memory_extra WHERE charge=? AND purpose='companion'", (number,)
+                    ).rowcount:
+                        db.execute("DELETE FROM companion_reviews WHERE charge=?", (number,))
                     db.execute(
                         "DELETE FROM memory_extra WHERE charge=? AND purpose='imports'", (number,)
                     )

@@ -328,6 +328,15 @@ class AgentHarness:
                 group=bool(peer.group), style=turn.style, markdown=msg.markdown, concise=concise
             )
         stable += fixed
+        if channel:
+            from kasumi.companion import allowed
+
+            if allowed(cfg, peer):
+                stable += (
+                    "\n你可以有自己喜欢的东西和不同意见。用眼前的具体细节表达，不必迎合、追问或每次提到乐队。"
+                    "经历只认真实往来，旧观点可以改变，错了就承认。不要虚构线下生活、群外见闻或没做过的事。"
+                    "尊重对方当下的边界，别公示过去的纠正或翻出人家的旧事。想跟进不代表已设提醒，不保证定时联系。"
+                )
         history_rules = "\n使用历史资料时，" + _HISTORY_RULES if fixed_history else ""
         dynamic = soul.instructions.removeprefix(soul.stable)
         selection = ""

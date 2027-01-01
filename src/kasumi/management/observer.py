@@ -498,6 +498,7 @@ class Grant:
     calls: int
     material: int = 0
     imports: tuple[int, ...] = ()
+    replies: tuple[int, ...] = ()
 
 
 def _reserve(
@@ -521,10 +522,25 @@ def _reserve(
                 """SELECT count(*), coalesce(sum(s.amount),0),count(*) FILTER (WHERE e.batch=?)
                 FROM memory_extra e JOIN memory_spend s ON s.id=e.charge
                 WHERE e.bot=? AND e.purpose=? AND s.stamp>=?""",
-                (key, j.cfg.qq.app_id, grant.purpose, start if grant.imports else 0),
+                (
+                    key,
+                    j.cfg.qq.app_id,
+                    grant.purpose,
+                    start if grant.imports or grant.replies else 0,
+                ),
             ).fetchone()
             if seen or count >= grant.calls or total + held > grant.limit:
                 return None
+            if grant.replies:
+                if grant.purpose != "companion" or grant.material or grant.imports:
+                    return None
+                if db.execute(
+                    "SELECT 1 FROM companion_reviews WHERE reply IN ("
+                    + ",".join("?" for _ in grant.replies)
+                    + ") LIMIT 1",
+                    grant.replies,
+                ).fetchone():
+                    return None
             if grant.imports:
                 if (
                     grant.purpose != "imports"
@@ -547,6 +563,11 @@ def _reserve(
                 "INSERT INTO memory_extra VALUES(?,?,?,?)",
                 (number, j.cfg.qq.app_id, grant.purpose, key),
             )
+            if grant.replies:
+                db.executemany(
+                    "INSERT INTO companion_reviews(reply,charge) VALUES(?,?)",
+                    [(n, number) for n in grant.replies],
+                )
             if grant.imports:
                 db.executemany(
                     "INSERT INTO memory_import_review VALUES(?,?)",
@@ -753,11 +774,16 @@ class ObserverWorker:
             return True
 
     async def run(self):
+        from kasumi.companion.reflection import Worker
+
+        reflection = Worker()
         failures = 0
         while True:
             self.journal.wake.clear()
             try:
                 progress = await self.step()
+                if await reflection.step(self.journal, self.model):
+                    progress = True
                 failures = 0
                 delay = 15 if progress else 60
             except Exception as exc:
