@@ -254,15 +254,18 @@ def _accept(
     if mode == passes.LATE:
         return signal
     if item.idea and x.heard and (not x.replies or signal):
-        new_idea = ideas.save(
-            db,
-            t,
-            item.idea,
-            item.topic,
-            item.excerpt,
-            x.prior,
-            item.evidence.effect if signal else "",
-            int(time.time()),
+        new_idea = (
+            ideas.save(
+                db,
+                t,
+                item.idea,
+                item.topic,
+                item.excerpt,
+                x.prior,
+                item.evidence.effect if signal else "",
+                int(time.time()),
+            )
+            in ideas.OPEN
         )
     else:
         new_idea = False
@@ -632,7 +635,7 @@ def status(j: Journal, now: int) -> str:
     if not targets:
         return ""
     start, *_ = observer._period(j, now)
-    totals = [0] * 14
+    totals = [0] * 15
     scanning = 0
     for target in targets:
         scanning += j.db.execute(
@@ -648,7 +651,8 @@ def status(j: Journal, now: int) -> str:
             count(*) FILTER(WHERE t.historical=1 AND r.state='reviewed' AND r.charge<=?),
             count(*) FILTER(WHERE i.state='pending' AND i.expires>?),
             count(*) FILTER(WHERE i.state='shared'),
-            count(*) FILTER(WHERE p.state IN ('skipped','reserved'))
+            count(*) FILTER(WHERE p.state IN ('skipped','reserved')),
+            count(*) FILTER(WHERE i.state='waiting' AND i.expires>?)
             FROM companion_turns t LEFT JOIN companion_reviews r ON t.reply=r.reply
             LEFT JOIN companion_findings f ON t.reply=f.reply
             LEFT JOIN companion_depth d ON d.reply=t.reply
@@ -656,7 +660,7 @@ def status(j: Journal, now: int) -> str:
             LEFT JOIN companion_ideas i ON i.reply=t.reply
             LEFT JOIN companion_passes p ON p.reply=t.reply AND p.mode='companion-replay'
             WHERE t.bot=? AND t.room=?""",
-            (j.cfg.companion.replay_through, now, j.cfg.qq.app_id, target),
+            (j.cfg.companion.replay_through, now, now, j.cfg.qq.app_id, target),
         ).fetchone()
         totals = [a + b for a, b in zip(totals, row, strict=True)]
     (
@@ -674,6 +678,7 @@ def status(j: Journal, now: int) -> str:
         pending,
         shared,
         pending_replay,
+        waiting,
     ) = totals
     cost, replay = j.db.execute(
         """SELECT coalesce(sum(s.amount) FILTER(WHERE s.stamp>=?),0),
@@ -691,6 +696,6 @@ def status(j: Journal, now: int) -> str:
         f"伙伴反思 本地索引 {count} 条 · 首次回看 {scanning} 个聊天仍在扫描\n"
         f"已提交或预留 {attempted} 条 · 其中旧回复 {old_attempts}/{old} 条 · 保留 {kept} 条 · 跳过或待核对 {skipped} 条\n"
         f"理由 {reasons} 条 · 跨次关联 {links} 条 · 反馈 {signals} 条\n"
-        f"想法 待聊 {pending} 条 · 已提过 {shared} 条\n{extra}"
+        f"想法 待聊 {pending} 条 · 等话题重现 {waiting} 条 · 已提过 {shared} 条\n{extra}"
         f"本期反思 {cost / pricing.USD:.6f} 美元，已含在记忆预算内。"
     )

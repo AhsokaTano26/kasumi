@@ -8,7 +8,7 @@ from test_companion_feedback import USEFUL, proposal, reaction
 from test_companion_reflection import fact, mock, prime
 from test_management import server
 
-from kasumi.companion import context, ideas, intents, reflection, store
+from kasumi.companion import context, ideas, intents, reflection, relationships, store
 from kasumi.core.conversation import Message
 from kasumi.management.archive import room
 from kasumi.management.library import refresh
@@ -207,3 +207,79 @@ async def test_bridge_concept_keeps_both_receipts_even_if_proposed_on_first_row(
         with j.db:
             j.db.execute("UPDATE qq_history_meta SET hidden=1 WHERE n=?", (rows[hide].turn.reply,))
         assert not j.db.execute("SELECT * FROM companion_ideas").fetchall()
+
+
+def chatter(admin, count=70):
+    for _ in range(count):
+        admin.archive.capture(Message(A, uuid4().hex, "电影票买了", ambient=True))
+
+
+async def test_old_inspiration_waits_for_its_author_and_specific_subject(tmp_path):
+    async with server(tmp_path, history=history()) as (_, calls, app, _, admin):
+        exchange(admin, legacy=True)
+        chatter(admin)
+        j = prime(app, admin)
+        now = int(time.time())
+        rows = reflection.batch(j.db, j.cfg, "g:g1", now)
+        assert await reflection.process(j, mock(fact(idea=draft())), "g:g1", rows)
+        assert j.db.execute("SELECT state FROM companion_ideas").fetchone() == ("waiting",)
+        assert not calls
+        assert not intents.pending(j.db, j.cfg, A, store.END, now)
+        for query in (ASK, "新琴房的窗户", "旧琴房的命名取消了", "他提到旧琴房，他说想去"):
+            assert not ideas.choose(j.db, j.cfg, A, store.END, query, now)
+        for peer in (OTHER, B, PRIVATE):
+            assert not ideas.choose(j.db, j.cfg, peer, store.END, "旧琴房", now)
+        store.install(j.db)
+        for proactive in (True, False):
+            assert LINE in context.hints(
+                j.db, j.cfg, A, store.END, "旧琴房挂牌了", proactive=proactive
+            )
+        exchange(admin, "旧琴房的门牌要怎么设计？", "要不把名字印在车票上？")
+        assert j.db.execute("SELECT state FROM companion_ideas").fetchone() == ("shared",)
+        assert not ideas.choose(j.db, j.cfg, A, store.END, "旧琴房", now + 86401)
+
+
+async def test_existing_idea_does_not_resurface_from_a_generic_invitation_after_traffic(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        j, t = await inspire(app, admin)
+        chatter(admin)
+        now = int(time.time())
+        assert not ideas.choose(j.db, j.cfg, A, store.END, ASK, now)
+        assert ideas.choose(j.db, j.cfg, A, store.END, "旧琴房", now)
+        assert not ideas.choose(j.db, j.cfg, A, t.reply, "旧琴房", now)
+
+
+@pytest.mark.parametrize("before", [True, False])
+async def test_explicit_topic_refusal_is_honored_even_beyond_the_recent_window(tmp_path, before):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        exchange(admin, legacy=True)
+        decline = "旧琴房的事我没兴趣"
+        if before:
+            admin.archive.capture(Message(A, uuid4().hex, decline, ambient=True))
+        chatter(admin)
+        j = prime(app, admin)
+        now = int(time.time())
+        rows = reflection.batch(j.db, j.cfg, "g:g1", now)
+        assert await reflection.process(j, mock(fact(idea=draft())), "g:g1", rows)
+        if not before:
+            assert ideas.choose(j.db, j.cfg, A, store.END, "旧琴房", now)
+            n = admin.archive.capture(Message(A, uuid4().hex, decline))
+            with j.db:
+                intents.observe(j.db, A, n, decline)
+        assert not ideas.pending(j.db, j.cfg, A, store.END, now, listing=True)
+
+
+async def test_explicit_advice_preference_gates_sharing_independently(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        exchange(admin, legacy=True)
+        j = prime(app, admin)
+        now = int(time.time())
+        text = "不要给我建议"
+        n = admin.archive.capture(Message(A, uuid4().hex, text))
+        with j.db:
+            relationships.note(j.db, A, n, text)
+        rows = reflection.batch(j.db, j.cfg, "g:g1", now)
+        assert await reflection.process(j, mock(fact(idea=draft())), "g:g1", rows)
+        assert j.db.execute("SELECT count(*) FROM companion_ideas").fetchone() == (1,)
+        assert not ideas.choose(j.db, j.cfg, A, store.END, "旧琴房", now)
+        assert not ideas.pending(j.db, j.cfg, A, store.END, now, listing=True)

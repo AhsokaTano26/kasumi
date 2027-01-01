@@ -12,7 +12,7 @@ from kasumi.companion import allowed, depth, intents, relationships, store
 from kasumi.config import Settings
 from kasumi.core.conversation import Peer
 from kasumi.management.archive import room
-from kasumi.management.authorship import indirect
+from kasumi.management.authorship import indirect, outer_text
 from kasumi.management.evidence import normalized
 
 LABELS = {"wonder": "好奇", "try": "小尝试", "compare": "比较", "improve": "改进"}
@@ -38,6 +38,12 @@ _PLATITUDE = re.compile(
 _DISMISS = re.compile(
     r"没兴趣|没意思|换一个|别问了|别说了|先不了|不感兴趣|打住|别催|没必要|不合适|别提|不聊了"
 )
+_END = re.compile(
+    r"(?:这件事|这个|那件事|这事|我|还是|先)?(?:没兴趣|不感兴趣|不聊了|算了|打住|换一个|"
+    r"不要了|别说了|别问了|不用了|不需要了|别提了|别再提了|先不了|取消了?|结束了?|解决了?|搞定了?)"
+    r"[啦吧啊哦。！!，,\s]*"
+)
+OPEN = ("pending", "waiting")
 
 
 class Draft(BaseModel):
@@ -53,6 +59,7 @@ class Idea:
     kind: str
     topic: str
     thought: str
+    waiting: bool = False
 
     def guide(self) -> str:
         return (
@@ -74,17 +81,19 @@ def install(db: sqlite3.Connection):
         CREATE INDEX IF NOT EXISTS companion_idea_peer ON companion_ideas(peer,state,reply);
         CREATE INDEX IF NOT EXISTS companion_idea_old ON companion_ideas(prior);
         CREATE INDEX IF NOT EXISTS companion_idea_feedback ON companion_ideas(signal);
-        CREATE TRIGGER IF NOT EXISTS companion_idea_retired AFTER UPDATE OF current ON companion_findings
+        CREATE TRIGGER IF NOT EXISTS companion_idea_retired_v2 AFTER UPDATE OF current ON companion_findings
         WHEN new.current=0 BEGIN
-            UPDATE companion_ideas SET state='retired' WHERE reply=new.reply AND state='pending';
+            UPDATE companion_ideas SET state='retired' WHERE reply=new.reply AND state IN ('pending','waiting');
         END;
-        CREATE TRIGGER IF NOT EXISTS companion_idea_replied AFTER INSERT ON qq_history_meta
+        CREATE TRIGGER IF NOT EXISTS companion_idea_replied_v2 AFTER INSERT ON qq_history_meta
         WHEN new.kind IN ('message','ambient') AND new.hidden=0 BEGIN
-            UPDATE companion_ideas SET state='retired' WHERE state='pending' AND reply IN (
+            UPDATE companion_ideas SET state='retired' WHERE state IN ('pending','waiting') AND reply IN (
                 SELECT t.reply FROM qq_history_refs a CROSS JOIN qq_history_refs r ON r.idx=a.parent
                 CROSS JOIN companion_turns t ON t.reply=r.n CROSS JOIN qq_history h ON h.n=a.n
                 WHERE a.n=new.n AND h.bot=t.bot AND h.peer=t.peer AND h.room=t.room AND h.sender<>'bot');
         END;
+        DROP TRIGGER IF EXISTS companion_idea_retired;
+        DROP TRIGGER IF EXISTS companion_idea_replied;
     """)
 
 
@@ -103,6 +112,34 @@ def safe(text: str) -> bool:
     )
 
 
+def _closed(text: str, focus: set[str]) -> bool:
+    """Bare refusals and withdrawals of this subject count. Unrelated updates do not."""
+    line = outer_text(text)
+    if _END.fullmatch(line):
+        return True
+    folded = line.casefold().replace("吉他", "吉它")
+    if not any(key in folded for key in focus):
+        return False
+    return not indirect(line) and (intents.stopping(line) or bool(_DISMISS.search(line)))
+
+
+def _subsequent(db: sqlite3.Connection, t: store.Turn, focus: set[str]) -> str:
+    # Stream only this speaker's later messages when creating a draft. A refusal
+    # can predate the 64 most recent lines. Never forward this check to the model.
+    rows = db.execute(
+        """SELECT substr(h.body,1,512) FROM qq_history h JOIN qq_history_meta m USING(n)
+        WHERE h.bot=? AND h.peer=? AND h.room=? AND h.sender=? AND h.n>?
+        AND m.kind IN ('ambient','message') AND m.hidden=0 ORDER BY h.n DESC""",
+        (t.peer.bot, t.peer.key, room(t.peer), t.peer.user, t.cause),
+    )
+    count = 0
+    for (text,) in rows:
+        count += 1
+        if _closed(text, focus):
+            return "closed"
+    return "waiting" if count > 64 else "pending"
+
+
 def save(
     db: sqlite3.Connection,
     t: store.Turn,
@@ -112,29 +149,26 @@ def save(
     prior: depth.Prior | None,
     signal: str,
     now: int,
-) -> bool:
+    *,
+    replay: bool = False,
+) -> str:
     if (
         not t.cause
         or not t.direct
         or not depth.span(draft.seed, t.heard)
         or indirect(t.heard)
         or indirect(t.said)
-        or not safe(draft.thought)
         or intents.stopping(t.heard)
         or relationships.choices(t.heard)
-        or (signal == "adjust" and draft.kind != "improve")
-        or (draft.kind == "improve" and not signal)
     ):
-        return False
+        return "source"
+    if not safe(draft.thought):
+        return "content"
+    if (signal == "adjust" and draft.kind != "improve") or (draft.kind == "improve" and not signal):
+        return "feedback"
     limits = relationships.boundaries(db, t.peer)
-    expires = min(now + 14 * intents.DAY, t.stamp + 30 * intents.DAY)
-    if (
-        limits.blocks("topic", "follow", "contact", "advice")
-        or limits.cutoff >= t.cause
-        or expires <= now
-        or intents.superseded(db, t.peer, t.cause, decline=_DISMISS)
-    ):
-        return False
+    if limits.blocks("topic") or limits.cutoff >= t.cause:
+        return "closed"
     focus = depth.anchors(topic)
     source = depth.anchors(draft.seed) | depth.anchors(excerpt)
     if prior:
@@ -146,15 +180,22 @@ def save(
         and (focus & source or focus & thought)
         and thought - source - focus
     ):
-        return False
+        return "source"
     originals = (t.heard, t.said, prior.me if prior else "", prior.heard if prior else "")
     if any(normalized(draft.thought) in normalized(line) for line in originals):
-        return False
+        return "duplicate"
     # Never reopen an answered idea by processing older messages out of order.
     if db.execute(
-        "SELECT 1 FROM companion_findings WHERE reply=? AND current=0", (t.reply,)
+        """SELECT 1 FROM companion_findings WHERE reply=? AND current=0
+        UNION ALL SELECT 1 FROM companion_ideas WHERE reply=?""",
+        (t.reply, t.reply),
     ).fetchone():
-        return False
+        return "duplicate"
+    disposition = _subsequent(db, t, focus)
+    if disposition == "closed":
+        return "closed"
+    if replay or t.stamp <= now - 7 * intents.DAY or limits.blocks("follow", "contact", "advice"):
+        disposition = "waiting"
     retire = []
     for n, other, line, state in db.execute(
         """SELECT reply,topic,thought,state FROM companion_ideas
@@ -162,15 +203,15 @@ def save(
         (t.peer.key, now),
     ):
         if normalized(line) == normalized(draft.thought):
-            return False
+            return "duplicate"
         if focus & depth.anchors(other):
-            if n >= t.reply or state != "pending":
-                return False
+            if n >= t.reply or state not in OPEN:
+                return "duplicate"
             retire.append((n,))
     db.executemany("UPDATE companion_ideas SET state='retired' WHERE reply=?", retire)
     db.execute(
-        """INSERT INTO companion_ideas(reply,prior,signal,peer,kind,topic,seed,thought,expires)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
+        """INSERT INTO companion_ideas(reply,prior,signal,peer,kind,topic,seed,thought,expires,state)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (
             t.reply,
             prior.reply if prior else None,
@@ -180,10 +221,11 @@ def save(
             topic,
             draft.seed,
             draft.thought,
-            expires,
+            now + 14 * intents.DAY,
+            disposition,
         ),
     )
-    return True
+    return disposition
 
 
 def pending(
@@ -209,19 +251,35 @@ def pending(
         ).fetchone()
     ):
         return []
+    # A fresh draft may have gone quiet since insertion. Use the author index,
+    # not the distance in global sequence numbers (other speakers do not count).
     rows = db.execute(
-        """SELECT i.reply,i.kind,i.topic,i.thought FROM companion_ideas i
+        """SELECT i.reply,i.kind,i.topic,i.thought,
+        i.state='waiting' OR h.stamp<=? OR t.cause<coalesce((
+            SELECT q.n FROM qq_history q JOIN qq_history_meta m ON m.n=q.n
+            WHERE q.bot=? AND q.peer=? AND q.room=? AND q.sender=? AND q.n<?
+            AND m.kind IN ('ambient','message') AND m.hidden=0 ORDER BY q.n DESC LIMIT 1 OFFSET 64
+        ),0) FROM companion_ideas i
         CROSS JOIN companion_turns t ON t.reply=i.reply
+        JOIN qq_history h ON h.n=t.reply
         LEFT JOIN companion_turns older ON older.reply=i.prior
         LEFT JOIN companion_signals s ON s.reply=i.signal
-        WHERE i.peer=? AND t.peer=i.peer AND t.bot=? AND t.room=? AND i.state='pending'
+        WHERE i.peer=? AND t.peer=i.peer AND t.bot=? AND t.room=? AND i.state IN ('pending','waiting')
+        AND (? OR (t.historical=0 AND ifnull(older.historical,0)=0))
         AND i.expires>? AND t.cause>? AND i.reply<? AND ifnull(s.support,0)<?
         AND (i.prior IS NULL OR (older.peer=t.peer AND older.cause>? AND older.reply<t.cause))
-        AND (? OR i.last_at<=?) ORDER BY i.reply DESC LIMIT 24""",
+        AND (? OR i.last_at<=?) ORDER BY i.reply DESC LIMIT 64""",
         (
+            now - 7 * intents.DAY,
+            peer.bot,
+            peer.key,
+            room(peer),
+            peer.user,
+            before,
             peer.key,
             peer.bot,
             room(peer),
+            cfg.companion.backfill_days,
             now,
             limits.cutoff,
             before,
@@ -259,6 +317,12 @@ def choose(
         if proactive and candidate.kind == "improve":
             continue
         score = len(focus & depth.anchors(candidate.topic))
+        if candidate.waiting and (
+            invitation
+            or not score
+            or (normalized(candidate.topic) not in normalized(query) and score < 2)
+        ):
+            continue
         if score or invitation:
             matches.append((score, candidate.reply, candidate))
     return max(matches)[2] if matches else None
@@ -267,16 +331,20 @@ def choose(
 def observe(db: sqlite3.Connection, peer: Peer, n: int, text: str):
     if indirect(text) or not (intents.stopping(text) or _DISMISS.search(text)):
         return
-    db.execute(
-        """UPDATE companion_ideas SET state='retired'
-        WHERE peer=? AND state='pending' AND reply<?""",
+    rows = db.execute(
+        """SELECT reply,topic FROM companion_ideas
+        WHERE peer=? AND state IN ('pending','waiting') AND reply<?""",
         (peer.key, n),
+    ).fetchall()
+    db.executemany(
+        "UPDATE companion_ideas SET state='retired' WHERE reply=?",
+        [(reply,) for reply, topic in rows if _closed(text, depth.anchors(topic))],
     )
 
 
 def delivered(db: sqlite3.Connection, cfg: Settings, t: store.Turn):
     """An ignored prompt or an unsent answer cannot count as an idea shared."""
-    if not t.cause or t.historical:
+    if not t.cause or t.historical or intents.choose(db, cfg, t.peer, t.cause, t.heard, t.stamp):
         return
     candidate = choose(db, cfg, t.peer, t.cause, t.heard, t.stamp, proactive=not t.direct)
     if not candidate:
@@ -289,9 +357,9 @@ def delivered(db: sqlite3.Connection, cfg: Settings, t: store.Turn):
             "UPDATE companion_ideas SET state='shared',last_at=? WHERE reply=?",
             (t.stamp, candidate.reply),
         )
-    elif not intents.choose(db, cfg, t.peer, t.cause, t.heard, t.stamp):
+    else:
         db.execute(
             """UPDATE companion_ideas SET last_at=?,misses=misses+1,
-            state=CASE WHEN misses>=1 THEN 'retired' ELSE 'pending' END WHERE reply=? AND last_at<?""",
+            state=CASE WHEN misses>=1 THEN 'retired' ELSE state END WHERE reply=? AND last_at<?""",
             (t.stamp, candidate.reply, t.stamp),
         )
