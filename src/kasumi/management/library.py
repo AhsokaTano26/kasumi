@@ -101,7 +101,7 @@ def _entry(v: Version, today: str, label: str) -> str:
     )
     if v.replaced:
         body = body.rstrip("。") + "。后来这件事还有下文"
-    elif v.until and v.until < today:
+    elif not v.occasion and v.until and v.until < today:
         body = body.rstrip("。") + f"。当时说的是到 {v.until} 为止"
     if not body.endswith(("。", "？", "！", "?", "!")):
         body += "。"

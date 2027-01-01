@@ -20,7 +20,7 @@ from kasumi.config import Settings, load
 from kasumi.core.budget import BEIJING
 from kasumi.core.conversation import Peer
 from kasumi.management import attribution, chronicle, memory_files, narrative, observations
-from kasumi.management.authorship import indirect, outer_text, personal_text
+from kasumi.management.authorship import TENTATIVE, indirect, outer_text, personal_text
 from kasumi.management.evidence import safe_text
 from kasumi.management.portraits import Portraits
 from kasumi.management.records import valid
@@ -94,6 +94,7 @@ def _evidence(db, cfg, target, review):
         )
     }
     flags = {}
+    tentative = set()
     directory = Portraits(db, cfg.history, cfg.access, bot, reader=True)
     profiles = []
     for uid, body in db.execute(
@@ -148,6 +149,8 @@ def _evidence(db, cfg, target, review):
                 flags[n] = reason
         else:
             c["eligible"] += 1
+            if n in support and TENTATIVE.search(text):
+                tentative.add(n)
     for peer, facts in profiles:
         c["portraits"] += 1
         person = directory._get(peer)
@@ -156,7 +159,8 @@ def _evidence(db, cfg, target, review):
             c["facts"] += 1
             if k not in person.facts:
                 c["excluded_facts"] += 1
-                review.changes.append(("自述排除", flags.get(n, "原文或归属无法核实"), (n,)))
+                why = "原话仍有保留，不当作确定的自述" if n in tentative else "原文或归属无法核实"
+                review.changes.append(("自述排除", flags.get(n, why), (n,)))
     return flags
 
 
@@ -169,11 +173,18 @@ def _notes(db, cfg, target, review, flags):
         LEFT JOIN memory_support s ON s.note=v.id WHERE v.bot=? AND v.room=? GROUP BY v.id""",
         (bot, target),
     ).fetchall()
+    exclusions = {}
     kept = (
         {
             v.id: v
             for v in observations.versions(
-                db, peer, attribution.END, frozenset(ignored), history=True, limit=len(rows)
+                db,
+                peer,
+                attribution.END,
+                frozenset(ignored),
+                history=True,
+                limit=len(rows),
+                exclusions=exclusions,
             )
         }
         if rows
@@ -185,7 +196,10 @@ def _notes(db, cfg, target, review, flags):
         c["sources"] += len(refs)
         if key not in kept:
             c["excluded_notes"] += 1
-            reason = next((flags[n] for n in refs if n in flags), "来源、归属或语义条件不满足")
+            reason = next(
+                (flags[n] for n in refs if n in flags),
+                exclusions.get(key, "来源为空或不在可用范围内"),
+            )
             review.changes.append((f"整理 {key} 排除", reason, refs))
         else:
             c["retained_notes"] += 1

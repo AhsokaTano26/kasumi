@@ -1,6 +1,7 @@
 """Concrete memories for people, separate provenance for the program."""
 
 import re
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -29,6 +30,10 @@ def day(d):
         ("我不喜欢甜豆浆", "偏爱甜豆浆"),
         ("这回只点了一次沙拉", "比较偏好沙拉"),
         ("我昨天去了一次剧社", "似乎对表演很有兴趣"),
+        ("我喜欢吉他大概吧", "吉他是最喜欢的乐器"),
+        ("我最喜欢早八了（", "偏爱清早上课"),
+        ("我不讨厌苦瓜", "讨厌苦瓜"),
+        ("我不是不喜欢豆浆", "不喜欢豆浆"),
     ],
 )
 async def test_weak_or_reversed_preference_becomes_only_a_dated_quote(tmp_path, raw, mistake):
@@ -47,8 +52,63 @@ async def test_weak_or_reversed_preference_becomes_only_a_dated_quote(tmp_path, 
         page = (path_for(app.config, admin, MEMBER) / "CURRENT.md").read_text()
         [v] = versions(a.db, MEMBER, n + 1, frozenset())
         for text in (page, v.render(MEMBER, "2025-12-12")):
-            assert raw in text and mistake not in text and "本人自述" not in text
+            assert raw in text and mistake not in text.replace(raw, "") and "本人自述" not in text
         assert v.detail == mistake and v.sources == (n,)
+
+
+@pytest.mark.parametrize(
+    ("raw", "title", "summary", "state"),
+    [
+        ("我可能下周去成都", "成都行程已定", "已确定下周去成都", "decided"),
+        ("我好像把耳机落在琴房了", "耳机遗失", "耳机丢在琴房了", "event"),
+        ("这事还在考虑", "打算转行", "推断他打算转行", "open"),
+        ("没准会去乐展", "要去乐展", "计划去乐展", "proposed"),
+    ],
+)
+async def test_tentative_experience_does_not_become_a_decision(
+    tmp_path, raw, title, summary, state
+):
+    async with server(tmp_path, Management(), history=enabled(profiles=True)) as (
+        _,
+        _,
+        app,
+        _,
+        admin,
+    ):
+        enable(app.config)
+        n = record(admin.archive, raw, day(14))
+        save(admin, MEMBER, item(title, state, summary, n, subject=n))
+        [v] = versions(admin.archive.db, MEMBER, n + 1, frozenset())
+        refresh(app.config)
+        path = path_for(app.config, admin, MEMBER)
+        for text in ((path / "TIMELINE.md").read_text(), v.render(MEMBER, "2025-12-15")):
+            assert raw in text
+            assert title not in text and summary not in text
+            assert "〔已确认" not in text
+        assert v.state == state and v.detail == summary and v.occasion
+        assert "有效至" not in replace(v, until="2030-01-01").render(MEMBER, "2025-12-15")
+
+
+def test_tentative_clause_cannot_become_a_fixed_interest():
+    from kasumi.management.portraits import statements
+
+    assert not list(statements("我喜欢吉他大概吧"))
+    assert list(statements("我喜欢不可能的任务")) == [("interest:不可能的任务", "喜欢不可能的任务")]
+
+
+def test_one_complete_utterance_can_use_an_unused_second_excerpt():
+    from kasumi.management.evidence import Source
+    from kasumi.management.narrative import recount
+
+    raw = (
+        "我也许会去散步，顺路去公园看看树上的小鸟。上次看到有一窝小鸟刚刚长出羽毛，"
+        "不知道这周能不能飞了。还想带上那个刚买的长焦镜头试试，要是下午开始下雨的话，"
+        "我就待在家里整理上次旅行拍回来的照片。"
+    )
+    assert 86 < len(raw) <= 108
+    source = Source(1, "u", 1731800000, raw, 0)
+    wording, scene = recount("open", "确定出门", True, {1: source}, {})
+    assert not wording and raw in scene and len(scene) <= 128
 
 
 async def test_short_reply_can_recover_topic_but_not_borrow_the_other_speakers_story(tmp_path):

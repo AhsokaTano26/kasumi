@@ -14,7 +14,7 @@ from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
 from kasumi.management import attribution
-from kasumi.management.authorship import contextual, indirect, outer_text
+from kasumi.management.authorship import TENTATIVE, contextual, indirect, outer_text
 
 # Topic counts describe conversation, not a person's identity or opinions.
 TOPICS = {
@@ -56,7 +56,11 @@ def statements(text: str):
     ):
         return
     for sentence in re.split(r"[。！!\n]+", text):
-        if any(c in sentence for c in "？?：:()（）") or REJECT.search(sentence):
+        if (
+            any(c in sentence for c in "？?：:()（）")
+            or REJECT.search(sentence)
+            or TENTATIVE.search(sentence)
+        ):
             continue
         for part in re.split("[,，]", sentence):
             part = part.strip().rstrip(".")

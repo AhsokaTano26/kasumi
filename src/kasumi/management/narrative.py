@@ -5,6 +5,7 @@ import sqlite3
 from datetime import date
 from difflib import SequenceMatcher
 
+from kasumi.management.authorship import TENTATIVE
 from kasumi.management.evidence import REVIEW_EXCLUDE, Source, safe_text
 
 # Only for model-authored summaries. Never splice words out of someone's quotation.
@@ -27,6 +28,10 @@ _NEGATIVE = re.compile(
     r"(?:不|没)(?:是|太|再|怎么|那么|很|有|特别|算|大|能)*(?:喜欢|爱|偏好|喝|吃|碰|玩)|讨厌|反感|厌恶"
 )
 _POSITIVE = re.compile(r"喜欢|最爱|偏爱|偏好|喜爱|钟爱|热爱|爱好")
+_AMBIGUOUS = re.compile(
+    r"不(?:是|算|太|怎么|那么|很|再|会|至于)*(?:不喜欢|不爱|讨厌|厌恶|反感)|"
+    r"没(?:有)?不(?:喜欢|爱)|[（(][\s)）。，…~～]*$"
+)
 
 
 def _weak_preference(detail: str, sources: dict[int, Source]) -> bool:
@@ -95,10 +100,13 @@ def reply_topics(
 def moments(sources: dict[int, Source], topics: dict[int, str]) -> str:
     """Pick two complete, dated moments from a single speaker's verified material."""
     days = {}
+    # One utterance can take more space without losing the end of the
+    # sentence. Leave room for the date and quotation in the 128-char brief.
+    limit = 108 if len(sources) == 1 else 86
     for s in sorted(sources.values(), key=lambda s: (s.stamp, s.n)):
         # safe_text truncates at 360 characters. A short "真想吃…" really
         # ends in an ellipsis and must not lose its place in the story.
-        if 0 < len(s.text) <= 86:
+        if 0 < len(s.text) <= limit:
             if s.day not in days or len(s.text) > len(days[s.day].text):
                 days[s.day] = s
     if not days:
@@ -119,6 +127,18 @@ def recount(
     state: str, detail: str, own: bool, sources: dict[int, Source], topics: dict[int, str]
 ) -> tuple[str, str]:
     """Keep the original detail for audit. Only return words suitable for the reader."""
+    # A tentative plan or an ambiguous double negative can be remembered
+    # without inheriting a confident title, status or preference from a note.
+    if own and (
+        TENTATIVE.search(detail)
+        or re.search(r"推断|推测|可推知", detail)
+        or any(TENTATIVE.search(s.text) for s in sources.values())
+        or (
+            state in ("preference", "interest", "pattern")
+            and any(_AMBIGUOUS.search(s.text) for s in sources.values())
+        )
+    ):
+        return "", moments(sources, topics)
     reasoning = ANALYSIS.search(detail)
     prose = detail
     if reasoning:

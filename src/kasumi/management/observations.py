@@ -105,9 +105,7 @@ class Version:
 
     @property
     def occasion(self) -> bool:
-        return bool(
-            self.scene and not self.wording and self.state in ("interest", "pattern", "preference")
-        )
+        return bool(self.scene and not self.wording)
 
     def render(self, peer: Peer, today: str, *, audit: bool = False) -> str:
         def display(user, label):
@@ -132,7 +130,7 @@ class Version:
             flag += "，导入旧记录，仅作历史"
         if self.replaced:
             flag += "，已取代"
-        if self.until:
+        if self.until and not self.occasion:
             flag += "，已过期" if self.until < today else "，有效至" + self.until
         elif not self.replaced and stale(self.state, self.stamp, self.until, today):
             flag += "，历史记录，现状待核实"
@@ -385,6 +383,7 @@ def versions(
     window: tuple[int, int] | None = None,
     category: str = "",
     span: bool = False,
+    exclusions: dict[int, str] | None = None,
 ) -> list[Version]:
     """Read as of the first message of this turn, even for delayed tool calls."""
     filters = ["v.bot=?", "v.room=?", "v.through_n<?"]
@@ -515,12 +514,17 @@ def versions(
     for v in notes:
         available = imported if v.historical else original
         if not available.keys() >= set(v.sources):
+            if exclusions is not None:
+                exclusions[v.id] = "来源不完整或不宜用于整理"
             continue
         sources = {n: available[n] for n in v.sources}
         subject = v.sources[0] if v.author and v.state != "interaction" else 0
         try:
             parties = participants(v.state, v.topic, v.detail, subject, sources, bool(peer.group))
-        except ValueError:
+        except ValueError as exc:
+            if exclusions is not None:
+                # participants() uses fixed validation messages only.
+                exclusions[v.id] = str(exc)
             continue
         if parties == (v.author, v.other):
             topics = (
@@ -531,6 +535,10 @@ def versions(
             prose, scene = recount(v.state, v.detail, bool(subject), sources, topics)
             if prose or scene:
                 accepted.append(replace(v, prose=prose, scene=scene))
+            elif exclusions is not None:
+                exclusions[v.id] = "无法从可见原话还原具体经过"
+        elif exclusions is not None:
+            exclusions[v.id] = "记录的人物与来源不符"
     return accepted
 
 

@@ -25,6 +25,10 @@ _RELAY = re.compile(
     r"(?i:\b(?:she|he|they|someone)\s+(?:said|says|told)\b|\b(?:forwarded|quoted)\s+(?:from|message)\b)"
 )
 _QUESTION = re.compile(r"[?？]|(?:是吗|对吗|了吗|吗|么|嘛|呢)[。！!]*$")
+TENTATIVE = re.compile(
+    r"大概|貌似|或许|(?<![不尽])可能(?!性)|也许|好像|不一定|说不准|看起来|"
+    r"没准|说不定|大概率|似乎|还在考虑|尚未决定|没想好|没定下来|不确定"
+)
 _RELATIVE = re.compile(
     r"(?:喜欢|讨厌|爱吃|爱好是|在学|擅长|爱上|偏爱|爱着|最爱|我爱)\s*"
     r"(?:(?:你|您|他|她|它|咱|我)(?:们|俩|仨)?(?:[的这那]|发的|说的|推荐的|本人|自己)|"

@@ -91,3 +91,36 @@ async def test_review_never_runs_outside_authorized_groups_or_after_permissions_
             memory_review.publish(cfg, report)
         assert not list(cfg.home.glob("memory/people/*.md"))
         assert not memory_review.scan(cfg).counts["rooms"]
+
+
+async def test_review_explains_legacy_exclusions_without_copying_sensitive_sources(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        cfg = app.config
+        enable(cfg)
+        a = admin.archive
+        hidden = line(a, MEMBER, "我预约了医院的检查", 300)
+        okay = line(a, MEMBER, "我刚才看了你的分享", 200)
+        maybe = line(a, MEMBER, "我喜欢滑冰大概吧", 150)
+        with a.db:
+            a.db.execute(
+                """UPDATE qq_portraits SET body=json_set(body,'$.facts."interest:滑冰大概吧"',
+                    json_array((SELECT stamp FROM qq_history WHERE n=?),?,'喜欢滑冰大概吧'))
+                    WHERE peer=?""",
+                (maybe, maybe, MEMBER.key),
+            )
+            for key, n, kind, claim in [
+                (76, hidden, "event", "已预约检查"),
+                (77, okay, "preference", "喜欢你"),
+            ]:
+                a.db.execute(
+                    "INSERT INTO memory_versions VALUES(?,'123','g:g1',?,'旧记录',?,?,?,1,'',?)",
+                    (key, key, kind, claim, MEMBER.user, n),
+                )
+                a.db.execute("INSERT INTO memory_support VALUES(?,?)", (key, n))
+        review = memory_review.scan(cfg)
+        assert review.counts["excluded_notes"] == 2
+        text = review.document()
+        assert "来源不完整或不宜用于整理" in text
+        assert "称呼、指代或玩笑不能单独作为偏好依据" in text
+        assert "原话仍有保留" in text
+        assert all(w not in text for w in ("预约", "医院", "分享", "喜欢你", "旧记录", "滑冰"))
