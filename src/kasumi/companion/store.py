@@ -48,6 +48,9 @@ def install(db: sqlite3.Connection) -> None:
         ("hide", "AFTER UPDATE OF hidden,kind ON qq_history_meta"),
         ("meta", "BEFORE DELETE ON qq_history_meta"),
         ("edit", "AFTER UPDATE OF bot,room,peer,sender,body,stamp ON qq_history"),
+        ("media_change", "AFTER UPDATE OF media ON qq_history"),
+        ("reference_change", "AFTER UPDATE OF mid,idx,parent ON qq_history_refs"),
+        ("reference_delete", "BEFORE DELETE ON qq_history_refs"),
     ):
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS companion_{name} {event}
             BEGIN DELETE FROM companion_turns WHERE reply=old.n OR cause=old.n; END""")
@@ -203,8 +206,9 @@ def _insert(
 
         relationships.note(db, turn.peer, turn.cause, turn.heard)
     if changed.rowcount and not old:
-        from kasumi.companion import intents
+        from kasumi.companion import ideas, intents
 
+        ideas.delivered(db, cfg, turn)
         intents.delivered(db, cfg, turn)
     return turn if changed.rowcount else None
 

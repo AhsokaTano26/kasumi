@@ -51,7 +51,7 @@ def _insights(
     peer: Peer,
     before: int,
     query: str,
-    cutoff: int,
+    limits: relationships.Boundaries,
     now: int,
     proactive: bool,
 ):
@@ -60,9 +60,8 @@ def _insights(
     focus = intents.anchors(query)
     personal = not proactive and _SELF.search(query)
     ranked = []
-    cue, skip = feedback.guidance(
-        db, peer, before, query, now, relationships.boundaries(db, peer), proactive
-    )
+    cutoff = limits.cutoff
+    cue, skip = feedback.guidance(db, peer, before, query, now, limits, proactive)
     if cue:
         ranked.append((1000, before, cue))
     for (
@@ -137,7 +136,7 @@ def hints(
     if style := limits.guidance():
         lines.append("相处偏好，仅适用于当前发言者。" + style)
     if not limits.blocks("topic") and not any(relationships.choices(query).values()):
-        from kasumi.companion import contact, intents, reflection
+        from kasumi.companion import contact, ideas, intents, reflection
 
         if not proactive and not peer.group:
             if reminder := contact.guidance(db, cfg, peer, before, query):
@@ -151,7 +150,7 @@ def hints(
                 if idea := reflection.suggestion(db, cfg, peer, before, now):
                     lines.append(idea)
 
-        learned, skip = _insights(db, peer, before, query, limits.cutoff, now, proactive)
+        learned, skip = _insights(db, peer, before, query, limits, now, proactive)
         turns = [
             t
             for t in store.recent(db, cfg, peer, before)
@@ -165,6 +164,8 @@ def hints(
         lines.extend(self_lines(turns, query, proactive=proactive)[: 2 - len(learned)])
         if idea := intents.choose(db, cfg, peer, before, query, now):
             lines.append(idea.guide())
+        elif thought := ideas.choose(db, cfg, peer, before, query, now, proactive=proactive):
+            lines.append(thought.guide())
     if not lines:
         return ""
     return "\n".join(

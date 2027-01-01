@@ -54,6 +54,12 @@ _SELF = re.compile(r"我(?:刚才|上次|确实|刚刚|之前)?(?:说错|理解�
 _DIRECT = re.compile(
     r"上次|刚才|这次|刚刚|你|讲|说|回答|解释|回复|建议|别再|不用|只想|听我|问我|帮我"
 )
+_ADDRESS = re.compile(
+    r"你(?:上次|刚才|刚刚|这样|这么|方才|前面)(?:那句|那段|的回答|的回复|说|答|讲|解释|举|用)"
+)
+_REVIEW = re.compile(
+    r"你.{0,6}(?:想改进|反思|哪里没答好|有.{0,4}不足)|(?:我对你|给你).{0,6}(?:评价|反馈|意见)"
+)
 _STYLE = {"concise", "detail", "example", "gentle", "clarify", "listen", "attribution", "encourage"}
 
 
@@ -165,8 +171,10 @@ def validate(
     elif (
         evidence.source == "heard"
         and not replies
-        and _DIRECT.search(heard)
-        and re.search(_EXPLICIT[lesson], heard)
+        and (
+            _ADDRESS.search(heard)
+            or (_DIRECT.search(heard) and re.search(_EXPLICIT[lesson], heard))
+        )
     ):
         n, line = t.cause, heard
     else:
@@ -210,12 +218,12 @@ def guidance(
 ) -> tuple[str, set[int]]:
     """Only repeated independent feedback can generalize beyond its original topic."""
     rows = db.execute(
-        """SELECT s.reply,t.cause,s.topic,s.lesson,s.effect,h.stamp,s.support
+        """SELECT s.reply,t.cause,s.topic,s.lesson,s.effect,h.stamp,s.support,s.quote
         FROM companion_turns t CROSS JOIN companion_signals s USING(reply)
         CROSS JOIN qq_history h ON h.n=s.support CROSS JOIN qq_history_meta m ON m.n=h.n
         WHERE t.peer=? AND t.bot=? AND t.room=? AND t.cause>? AND t.reply<? AND s.support<?
         AND h.peer=t.peer AND h.room=t.room AND h.bot=t.bot AND h.sender=? AND m.hidden=0
-        AND h.stamp>=? ORDER BY s.support DESC LIMIT 96""",
+        ORDER BY s.support DESC LIMIT 240""",
         (
             peer.key,
             peer.bot,
@@ -224,7 +232,6 @@ def guidance(
             before,
             before,
             peer.user,
-            now - 30 * 86400,
         ),
     ).fetchall()
     skip = {
@@ -234,8 +241,11 @@ def guidance(
         and r[3] in ("verify", "attribution", "clarify", "gentle")
         and r[4] == "adjust"
     }
+    # Stop nudging after a month without reinstating a corrected answer as a memory.
+    rows = [r for r in rows if r[5] >= now - 30 * 86400]
     focus = depth.anchors(query)
-    for _, _, topic, lesson, effect, stamp, support in rows:
+    looking_back = not proactive and _REVIEW.search(query)
+    for _, cause, topic, lesson, effect, stamp, support, quote in rows:
         if lesson not in LESSONS:
             continue
         category = {"listen": "advice", "gentle": "tease"}.get(lesson)
@@ -246,13 +256,21 @@ def guidance(
         ):
             continue
         related = bool(focus & depth.anchors(topic))
-        repeats = {r[1] for r in rows if r[3] == lesson and r[4] == effect}
-        if not related and (
-            proactive or lesson not in _STYLE or len(repeats) < 2 or stamp < now - 7 * 86400
+        # A direct quote may be both feedback and the opening of the next exchange.
+        repeated = any(
+            r[1] != cause and r[6] != support and r[3] == lesson and r[4] == effect for r in rows
+        )
+        if not (related or looking_back) and (
+            proactive or lesson not in _STYLE or not repeated or stamp < now - 7 * 86400
         ):
             continue
         label = "上次这样的回应有帮助" if effect == "helped" else "上次值得调整的地方"
-        if len(repeats) >= 2:
+        if effect == "helped" and any(
+            r[1] != cause and r[6] < support and r[3] == lesson and r[4] == "adjust" for r in rows
+        ):
+            label = "此前需要调整，后来得到了肯定"
+        elif repeated:
             label = "多次反馈都提到的做法"
-        return f"{label}，{LESSONS[lesson]}。如果这次需求不同，以眼下的话为准。", skip
+        proof = f"谈到「{topic}」时，对方说过「{quote}」。" if looking_back else ""
+        return f"{proof}{label}，{LESSONS[lesson]}。如果这次需求不同，以眼下的话为准。", skip
     return "", skip

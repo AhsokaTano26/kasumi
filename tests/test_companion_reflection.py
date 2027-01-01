@@ -99,20 +99,33 @@ async def test_backfill_charges_memory_ledger_once_and_never_becomes_user_facts(
         exchange(admin, legacy=True)
         exchange(admin, "私人话题", "我投蓝色！", PRIVATE, legacy=True)
         exchange(admin, "隔壁群的歌", "我投红色！", OTHER, legacy=True)
-        exchange(admin, "测试", "我记得那条信息", B, legacy=True, linked=False)
+        exchange(admin, "测试", "我记得那条信息", A, legacy=True, linked=False)
+        exchange(admin, "同群另一个人的话", "另一份材料", B, legacy=True)
         exchange(admin, "我的密码是秘密", legacy=True)
         j = prime(app, admin)
         batch = reflect.batch(j.db, j.cfg, "g:g1", int(time.time()))
         assert len(batch) == 2
         assert await reflect.process(j, model, "g:g1", batch)
         assert not await reflect.process(j, model, "g:g1", batch)
-        assert not reflect.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        [other] = reflect.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        assert other.turn.peer == B and all(x.turn.peer == A for x in batch)
+        assert not await reflect.process(j, model, "g:g1", [*batch, other])
         [req] = requests
         assert req["model"] == "gpt-6-luna" and not req["store"] and "tools" not in req
         assert req["text"]["format"]["strict"]
         assert all(
             key not in req["input"]
-            for key in ["alice", "bob", "g1", "小江", "私人话题", "隔壁群", "密码"]
+            for key in [
+                "alice",
+                "bob",
+                "g1",
+                "小江",
+                "私人话题",
+                "隔壁群",
+                "密码",
+                "同群另一个人的话",
+                "另一份材料",
+            ]
         )
         assert [row["person"] for row in json.loads(req["input"])] == [1, 0]
         assert j.db.execute("SELECT amount FROM memory_spend").fetchall() == [
@@ -125,7 +138,7 @@ async def test_backfill_charges_memory_ledger_once_and_never_becomes_user_facts(
         assert "伙伴反思" in await send("/a memory status")
         # A persistent cursor and ledger survive reinstallation.
         store.install(j.db)
-        assert not reflect.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        assert reflect.batch(j.db, j.cfg, "g:g1", int(time.time())) == [other]
 
 
 async def test_daily_waits_until_three_and_limits_room_batch(tmp_path, monkeypatch):

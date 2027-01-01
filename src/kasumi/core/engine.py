@@ -611,7 +611,7 @@ class Engine:
                     from kasumi.companion import allowed, contact
 
                     if allowed(self.config, peer):
-                        reply += "\n/a memory companion ideas  查看根据重复反馈提出的改进建议"
+                        reply += "\n/a memory companion ideas  查看私聊中的新点子和改进建议"
                     if contact.owner(self.config) == peer:
                         reply += (
                             "\n/a memory companion status、pause、resume  查看、暂停或恢复主动私聊"
@@ -694,17 +694,17 @@ class Engine:
                     and self.admin
                     and peer.owner(self.config.access)
                 ):
-                    from kasumi.companion.reflection import suggestion
+                    from kasumi.companion.reflection import notebook
 
                     reply = (
-                        suggestion(
+                        notebook(
                             self.store.db,
                             self.config,
                             peer,
                             message.history_before,
                             int(time.time()),
                         )
-                        or "还没有足够的重复反馈，先不瞎猜啦。"
+                        or "还没有足够的线索让我想到新点子，先不瞎猜啦。"
                     )
                 elif (
                     name == "memory"

@@ -102,7 +102,10 @@ def stopping(text: str) -> bool:
 
 def observe(db: sqlite3.Connection, peer: Peer, n: int, text: str):
     """Even an update without an @ can close the author's own pending topic."""
+    from kasumi.companion import ideas
+
     text = text[:512]
+    ideas.observe(db, peer, n, outer_text(text))
     if not stopping(text) or indirect(outer_text(text)):
         return
     rows = db.execute(
@@ -155,7 +158,9 @@ def reminder(text: str) -> str:
     return match[1].strip()
 
 
-def superseded(db: sqlite3.Connection, peer: Peer, n: int) -> bool:
+def superseded(
+    db: sqlite3.Connection, peer: Peer, n: int, *, decline: re.Pattern | None = None
+) -> bool:
     """Do not revive a closed thread when importing, learning late, or racing a reply."""
     rows = db.execute(
         """SELECT substr(h.body,1,512) FROM qq_history h
@@ -163,7 +168,9 @@ def superseded(db: sqlite3.Connection, peer: Peer, n: int) -> bool:
         AND m.kind IN ('ambient','message') AND m.hidden=0 ORDER BY h.n DESC LIMIT 65""",
         (peer.bot, peer.key, peer.user, n),
     ).fetchall()
-    return len(rows) > 64 or any(stopping(body) for (body,) in rows)
+    return len(rows) > 64 or any(
+        stopping(body) or (decline and decline.search(outer_text(body))) for (body,) in rows
+    )
 
 
 def _add(

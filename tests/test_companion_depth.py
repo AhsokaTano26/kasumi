@@ -101,3 +101,34 @@ async def test_across_batches_with_topic_stop_and_no_model_ids(tmp_path):
         exchange(admin, "我们继续聊", "好呀。")
         latest = exchange(admin, "旧琴房改名了吗", "我想选云朵。")
         assert not depth.prior(j.db, j.cfg, latest)
+
+
+async def test_renaming_same_room_can_change_both_the_proposal_and_the_extracted_topic(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        exchange(
+            admin,
+            "旧琴房准备给乐队排练，你想给旧琴房起什么名字？",
+            "我投月光站台，因为排练时窗边能照进月亮。",
+            legacy=True,
+        )
+        exchange(
+            admin,
+            "旧琴房的名字再选一次吧，新装了会响的风铃。",
+            "我改主意了，想叫风铃站台，因为推门就有一声叮。",
+            legacy=True,
+        )
+        j = prime(app, admin)
+        batch = reflection.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        old = fact(topic="月光站台", excerpt="我投月光站台")
+        note = fact(
+            id=2,
+            kind="reflection",
+            topic="风铃站台",
+            excerpt="我改主意了，想叫风铃站台",
+            insight=dict(reason="因为推门就有一声叮", relation="revise", earlier="我投月光站台"),
+        )
+        assert await reflection.process(j, mock(old, note), "g:g1", batch)
+        latest = context.hints(j.db, j.cfg, A, store.END, "旧琴房叫什么？")
+        assert "风铃站台" in latest and "月光站台" not in latest
+        why = context.hints(j.db, j.cfg, A, store.END, "旧琴房的名字为什么改了？")
+        assert "月光站台" in why and "风铃站台" in why and "一声叮" in why

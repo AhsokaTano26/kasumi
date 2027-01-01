@@ -3,6 +3,7 @@
 import re
 import sqlite3
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -107,6 +108,23 @@ def span(value: str, original: str) -> bool:
     )
 
 
+def subject(topic: str, t: store.Turn, old: Prior | None) -> str:
+    """A renamed proposal can change entirely while the subject of both questions stays put."""
+    if not old or not (shared := anchors(old.heard) & anchors(t.heard)):
+        return ""
+    if shared & anchors(topic):
+        return topic
+    for match in SequenceMatcher(None, old.heard, t.heard, autojunk=False).get_matching_blocks():
+        line = t.heard[match.b : match.b + match.size].strip("，、！？。 ,.!?")
+        if (
+            3 <= len(normalized(line)) <= 28
+            and anchors(line) & shared
+            and line == store.clean(line)
+        ):
+            return line
+    return ""
+
+
 def validated(
     info: Insight | None, t: store.Turn, old: Prior | None, topic: str, excerpt: str
 ) -> tuple[str, str, int | None, str] | None:
@@ -124,7 +142,7 @@ def validated(
         old
         and info.relation in RELATION
         and span(info.earlier, old.me)
-        and anchors(topic) & anchors(old.heard) & anchors(t.heard)
+        and subject(topic, t, old)
         and (info.relation == "continue" or normalized(info.earlier) != normalized(excerpt))
     ):
         return reason, info.relation, old.reply, info.earlier

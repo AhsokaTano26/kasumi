@@ -150,6 +150,7 @@ def shared(turns: list[store.Turn], query: str, *, proactive: bool) -> list[str]
 
 
 def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
+    from kasumi.companion import ideas as thoughts
     from kasumi.companion.intents import LABELS
     from kasumi.management.library import _plain
 
@@ -180,8 +181,17 @@ def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
                 )
                 if not entries.blocks("follow", "topic", "contact") and kind in LABELS
             ]
+            drafts = [
+                f"- #{idea.reply} · {thoughts.LABELS[idea.kind]} · {_plain(idea.thought)}"
+                for idea in thoughts.pending(
+                    db, cfg, peer, store.END, int(time.time()), listing=True
+                )
+            ]
+            notes = "# 以后想接着聊的事\n\n" + "\n".join(ideas) + "\n"
+            if drafts:
+                notes += "\n## 还没说出口的设想\n\n" + "\n".join(drafts) + "\n"
             docs[store.room_id(peer.bot, peer.key)] = {
-                "INTENTIONS.md": "# 以后想接着聊的事\n\n" + "\n".join(ideas) + "\n",
+                "INTENTIONS.md": notes,
                 "TOGETHER.md": f"# 同一聊天的往来 · {scope}\n\n" + "\n".join(exchanges) + "\n",
                 "BOUNDARIES.md": "# 对方明确表达的相处偏好\n\n" + "\n".join(summary) + "\n",
             }

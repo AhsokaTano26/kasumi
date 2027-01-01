@@ -41,10 +41,9 @@ async def test_semantic_feedback_without_any_literal_trigger_and_same_author_onl
         n = reaction(admin, r, USEFUL, ambient=True)
         j = prime(app, admin)
         batch = reflection.batch(j.db, j.cfg, "g:g1", int(time.time()))
-        assert json.loads(reflection.options(batch)["input"])[0]["feedback"] == [
-            "我没听懂，再说一次",
-            USEFUL,
-        ]
+        submitted = json.loads(reflection.options(batch)["input"])[0]
+        assert submitted["earlier_reactions"] == ["我没听懂，再说一次"]
+        assert submitted["feedback"] == USEFUL
         assert await reflection.process(j, mock(proposal()), "g:g1", batch)
         assert j.db.execute("SELECT lesson,support,effect FROM companion_signals").fetchall() == [
             ("example", n, "helped")
@@ -108,6 +107,24 @@ async def test_most_recent_reaction_wins_and_repeating_independent_feedback_gene
         assert "多次反馈" not in context.hints(j.db, j.cfg, A, store.END, "说说露营")
 
 
+async def test_explains_improvement_only_when_asked_and_only_to_the_speaker(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        for words in ("能不能像讲故事一样，拿个具体东西打个比方", USEFUL):
+            _, r = exchange(admin, legacy=True)
+            reaction(admin, r, words)
+        j = prime(app, admin)
+        samples = reflection.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        assert await reflection.process(
+            j, mock(proposal(samples[0].feedback, effect="adjust"), proposal(id=2)), "g:g1", samples
+        )
+        q = "你最近有什么反思？"
+        reply = context.hints(j.db, j.cfg, A, store.END, q)
+        assert USEFUL in reply and "后来得到了肯定" in reply
+        assert USEFUL not in context.hints(j.db, j.cfg, A, store.END, q, proactive=True)
+        assert USEFUL not in context.hints(j.db, j.cfg, B, store.END, q)
+        assert USEFUL not in context.hints(j.db, j.cfg, A, store.END, "旧琴房叫什么")
+
+
 async def test_ambiguous_receipt_or_wrong_author_never_counts(tmp_path):
     async with server(tmp_path, history=history()) as (_, _, app, _, admin):
         _, r = exchange(admin, legacy=True)
@@ -117,6 +134,42 @@ async def test_ambiguous_receipt_or_wrong_author_never_counts(tmp_path):
         j = prime(app, admin)
         batch = reflection.batch(j.db, j.cfg, "g:g1", int(time.time()))
         assert all(not item.replies for item in batch)
+
+
+async def test_style_expires_without_resurrecting_a_corrected_statement(tmp_path, monkeypatch):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        _, r = exchange(admin, legacy=True)
+        reaction(admin, r, "琴房的名字根本不是那一个")
+        j = prime(app, admin)
+        now = int(time.time())
+        samples = reflection.batch(j.db, j.cfg, "g:g1", now)
+        finding = proposal(samples[0].feedback, lesson="verify", effect="adjust", kind="opinion")
+        assert await reflection.process(j, mock(finding), "g:g1", samples)
+        assert "先核实" in context.hints(j.db, j.cfg, A, store.END, "旧琴房叫什么")
+        monkeypatch.setattr(context, "time", SimpleNamespace(time=lambda: now + 31 * 86400))
+        answer = context.hints(j.db, j.cfg, A, store.END, "旧琴房叫什么")
+        assert "先核实" not in answer and "最后一拍" not in answer
+
+
+async def test_direct_preference_at_start_of_next_turn_does_not_count_same_quote_twice(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        for _ in range(2):
+            exchange(admin, legacy=True)
+        j = prime(app, admin)
+        now = int(time.time())
+        samples = reflection.batch(j.db, j.cfg, "g:g1", now)
+        assert await reflection.process(j, mock(), "g:g1", samples)
+        with j.db:
+            for sample in samples:
+                feedback.save(
+                    j.db,
+                    sample.turn.reply,
+                    samples[-1].turn.cause,
+                    "旧琴房",
+                    "concise",
+                    feedback.Evidence(source="heard", quote="旧琴房", effect="adjust"),
+                )
+        assert "多次反馈" not in context.hints(j.db, j.cfg, A, store.END, "去露营")
 
 
 async def test_new_quoted_feedback_after_first_review_gets_one_extra_pass(tmp_path, monkeypatch):
