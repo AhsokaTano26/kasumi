@@ -526,20 +526,23 @@ def _reserve(
                     key,
                     j.cfg.qq.app_id,
                     grant.purpose,
-                    start if grant.imports or grant.replies else 0,
+                    start
+                    if grant.imports or (grant.replies and grant.purpose != "companion-replay")
+                    else 0,
                 ),
             ).fetchone()
             if seen or count >= grant.calls or total + held > grant.limit:
                 return None
             if grant.replies:
-                if grant.purpose != "companion" or grant.material or grant.imports:
-                    return None
-                if db.execute(
-                    "SELECT 1 FROM companion_reviews WHERE reply IN ("
-                    + ",".join("?" for _ in grant.replies)
-                    + ") LIMIT 1",
-                    grant.replies,
-                ).fetchone():
+                from kasumi.companion import review_passes
+
+                if (
+                    grant.material
+                    or grant.imports
+                    or not review_passes.claimable(
+                        db, j.cfg, grant.purpose, grant.replies, now, grant.limit
+                    )
+                ):
                     return None
             if grant.imports:
                 if (
@@ -564,10 +567,7 @@ def _reserve(
                 (number, j.cfg.qq.app_id, grant.purpose, key),
             )
             if grant.replies:
-                db.executemany(
-                    "INSERT INTO companion_reviews(reply,charge) VALUES(?,?)",
-                    [(n, number) for n in grant.replies],
-                )
+                review_passes.reserve(db, number, grant.purpose, grant.replies)
             if grant.imports:
                 db.executemany(
                     "INSERT INTO memory_import_review VALUES(?,?)",

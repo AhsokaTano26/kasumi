@@ -54,7 +54,9 @@ def anchors(text: str) -> set[str]:
     return intents.anchors(text) - _GENERIC
 
 
-def prior(db: sqlite3.Connection, cfg: Settings, t: store.Turn) -> Prior | None:
+def prior(
+    db: sqlite3.Connection, cfg: Settings, t: store.Turn, candidates: list[store.Turn] | None = None
+) -> Prior | None:
     """At most one real, related, earlier exchange. Never link by proximity alone."""
     if not t.direct or not t.cause or not t.heard or indirect(t.heard):
         return None
@@ -66,9 +68,13 @@ def prior(db: sqlite3.Connection, cfg: Settings, t: store.Turn) -> Prior | None:
         return None
     best = None
     rank = (0, False, 0)
-    for old in store.recent(db, cfg, t.peer, t.cause, limit=32):
+    if candidates is None:
+        candidates = store.recent(db, cfg, t.peer, t.cause, limit=32)
+    for old in candidates:
         if (
-            not old.direct
+            old.peer != t.peer
+            or old.reply >= t.cause
+            or not old.direct
             or not old.cause
             or old.cause <= bounds.cutoff
             or (old.historical and not cfg.companion.backfill_days)

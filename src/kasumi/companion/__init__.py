@@ -27,6 +27,7 @@ def features(cfg: Settings) -> str:
     scope = rooms(cfg)
     return (
         f"伙伴记忆 {len(scope)} 个聊天 · 首次回看 {cfg.companion.backfill_days} 天"
+        f" · 旧版复盘{'开' if cfg.companion.replay_through and cfg.companion.backfill_days else '关'}"
         f" · 额外行动月预算 {cfg.companion.action_budget_usd:g} 美元"
         f" · 公开查证{'开' if cfg.companion.action_budget_usd and cfg.companion.public_search else '关'}"
         f" · 主动私聊{'已指定主人' if cfg.companion.contact_owner and 'u:' + cfg.companion.contact_owner in scope else '关'}"

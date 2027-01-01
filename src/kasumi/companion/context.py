@@ -55,12 +55,16 @@ def _insights(
     now: int,
     proactive: bool,
 ):
-    from kasumi.companion import depth, intents, reflection
+    from kasumi.companion import depth, feedback, intents, reflection
 
     focus = intents.anchors(query)
     personal = not proactive and _SELF.search(query)
     ranked = []
-    skip = set()
+    cue, skip = feedback.guidance(
+        db, peer, before, query, now, relationships.boundaries(db, peer), proactive
+    )
+    if cue:
+        ranked.append((1000, before, cue))
     for (
         n,
         stamp,
@@ -184,6 +188,14 @@ def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
         pages = {
             "IDENTITY.md": "# Kasumi 的聊天记录\n\n人格以人工设定的 SOUL 文件为准。以下各页仅记录实际发出的话，不能证明内容属实。\n"
         }
+        signals = {
+            n: (support, lesson, effect, quote)
+            for n, support, lesson, effect, quote in db.execute(
+                """SELECT s.reply,s.support,s.lesson,s.effect,s.quote FROM companion_turns t
+                JOIN companion_signals s USING(reply) WHERE t.bot=? AND t.room=? AND t.reply>=?""",
+                (cfg.qq.app_id, target, rows[-1].reply),
+            )
+        }
         reviewed = {
             n: (kind, lesson, active, support, reason, relation, prior)
             for n, kind, lesson, active, support, reason, relation, prior in db.execute(
@@ -200,6 +212,12 @@ def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
                 typ, lesson, active, support, reason, relation, prior = reviewed.get(
                     t.reply, (t.kind, "", True, None, "", "", None)
                 )
+                if kind == "reflection" and t.reply in signals:
+                    origin, change, effect, quote = signals[t.reply]
+                    label = "有帮助" if effect == "helped" else "可调整"
+                    lines.append(
+                        f"- {calendar_day(t.stamp)} #{t.reply} · 反馈 #{origin}「{_plain(quote)}」 · {label} · {LESSONS[change]}"
+                    )
                 if kind == "reflection" and (lesson in LESSONS or reason or prior):
                     suffix = f" · 反馈 #{support}" if support else ""
                     parts = [f"- {calendar_day(t.stamp)} #{t.reply}{suffix}"]

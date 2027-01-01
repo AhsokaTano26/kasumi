@@ -122,7 +122,7 @@ class Boundaries:
 def boundaries(db: sqlite3.Connection, peer: Peer, before: int = store.END) -> Boundaries:
     rows = db.execute(
         """SELECT c.category,c.n,c.declined FROM companion_choices c
-        JOIN qq_history h ON h.n=c.n JOIN qq_history_meta m ON m.n=c.n
+        CROSS JOIN qq_history h ON h.n=c.n CROSS JOIN qq_history_meta m ON m.n=c.n
         WHERE c.peer=? AND h.peer=c.peer AND h.bot=? AND h.room=? AND h.sender=?
         AND c.n<? AND m.hidden=0 AND m.kind='message'""",
         (peer.key, peer.bot, room(peer), peer.user, before),
