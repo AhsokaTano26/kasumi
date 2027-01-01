@@ -274,6 +274,14 @@ class Observer(Options):
         return self
 
 
+class Companion(Options):
+    """Opt in independently of archiving, retrieval and the observer."""
+
+    groups: list[OpenID] = []
+    owner_private: bool = False
+    backfill_days: int = Field(0, ge=0, le=30)
+
+
 class Memory(Options):
     enabled: bool = True
     recall_chars: int = Field(2000, ge=0, le=8000)
@@ -486,6 +494,7 @@ class Settings(Options):
     access: Access = Access()
     quota: Quota = Quota()
     memory: Memory = Memory()
+    companion: Companion = Companion()
     history: HistoryOptions = HistoryOptions()
     background: Background = Background()
     tools: Tools = Tools()
@@ -619,6 +628,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         "access": {"owner_name": "KASUMI_OWNER_NAME"},
         "chat": {},
         "history": {},
+        "companion": {},
         "service": {"log_level": "KASUMI_LOG_LEVEL", "dns_server": "KASUMI_DNS_SERVER"},
         "qq": {"app_id": "QQ_BOT_ID", "secret": "QQ_BOT_SECRET"},
         "openai": {
@@ -647,6 +657,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         ("service", "diagnostics", "KASUMI_DIAGNOSTICS"),
         ("history", "model_search_private", "KASUMI_HISTORY_SEARCH_PRIVATE"),
         ("history", "semantic_search", "KASUMI_SEMANTIC_SEARCH"),
+        ("companion", "owner_private", "KASUMI_COMPANION_OWNER_PRIVATE"),
         ("openai", "prompt_cache", "KASUMI_PROMPT_CACHE"),
     ):
         if switch := values.get(name):
@@ -669,6 +680,13 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
         raw["qq"]["group_file_groups"] = [group.strip() for group in groups.split(",")]
     if groups := values.get("KASUMI_PROACTIVE_GROUPS"):
         raw["chat"]["proactive_groups"] = [group.strip() for group in groups.split(",")]
+    if groups := values.get("KASUMI_COMPANION_GROUPS"):
+        raw["companion"]["groups"] = [group.strip() for group in groups.split(",")]
+    if days := values.get("KASUMI_COMPANION_BACKFILL_DAYS"):
+        try:
+            raw["companion"]["backfill_days"] = int(days)
+        except ValueError:
+            raise ConfigError("KASUMI_COMPANION_BACKFILL_DAYS 应为 0 至 30 的整数。") from None
     if amount := values.get("KASUMI_STICKER_BUDGET_USD"):
         try:
             raw["chat"]["sticker_budget_usd"] = float(amount)

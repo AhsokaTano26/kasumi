@@ -269,7 +269,7 @@ class Engine:
                     self.groups.add(message)
                 if self.admin:
                     self.admin.observe(message, False)
-                if context and self.chimes.offer(message):
+                if context and self.chimes.offer(replace(message, history_before=archived or 0)):
                     log.debug("低频接话 %s 等待本群对话停顿", message.log_id)
                 elif context:
                     log.info("不回复 %s 普通发言已加入本群上下文", message.log_id)
@@ -747,6 +747,13 @@ class Engine:
         if self.admin and not self.config.history.record_all:
             self.admin.archive.record(message, reply=body, receipt=receipt)
         self.groups.add(message, reply=body, index=receipt.index)
+        if self.admin and receipt.id and not message.bare_mention:
+            from kasumi.companion import store as companion
+
+            try:
+                companion.delivered(self.store.db, self.config, message, receipt)
+            except sqlite3.Error as exc:
+                log.warning("跳过本轮伙伴记忆 类型=%s", type(exc).__name__)
 
     def _dispatch(self, message: Message, *, route: bool = True) -> None:
         # A ping goes through admission and debounce but never interrupts a

@@ -103,6 +103,11 @@ reset_day = 11        # 北京时间，短月使用最后一天
 batch_messages = 96   # 每次查看的最大消息数
 idle_seconds = 600    # 不足一批时，安静多久开始整理
 
+[companion]
+groups = [] # 必须同时允许画像、归档、历史检索和后台整理
+owner_private = false
+backfill_days = 0 # 首次加入时回看已送达的回复，最多 30 天
+
 [history]
 record_all = false # 长期保存在访问范围内实际收到的 QQ 消息，包括全量推送中的普通群发言
 profiles = false # 基于上述记录在本地更新每位发言者的画像

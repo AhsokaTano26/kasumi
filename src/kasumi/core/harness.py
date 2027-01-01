@@ -277,6 +277,15 @@ class AgentHarness:
         annotations = (
             await channel.library.hints(peer) if channel and subject in (None, peer.user) else ""
         )
+        past = ""
+        if (
+            channel
+            and subject is None
+            and not (msg.quote or msg.archive_number or msg.bare_mention)
+        ):
+            from kasumi.companion.context import hints as companion_hints
+
+            past = companion_hints(self.store.db, cfg, peer, msg.history_before, msg.text)
         advance("生成回答")
         drawing = self._can_draw(turn)
         tools = (
@@ -389,6 +398,7 @@ class AgentHarness:
             room.tail,
             "" if sourced else facts,
             "" if partition else annotations,
+            past,
             selection,
         )
         body, ends, profile_end, evidence_end = _background(

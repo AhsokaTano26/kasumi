@@ -19,6 +19,14 @@ _ID = re.compile(r"[a-f0-9]{32}")
 _FIELDS = {
     "people": {"PROFILE.md", "CURRENT.md", "TIMELINE.md"},
     "groups": {"CULTURE.md", "EVENTS.md", "RELATIONS.md"},
+    "self": {
+        "IDENTITY.md",
+        "EXPERIENCES.md",
+        "OPINIONS.md",
+        "INTERESTS.md",
+        "COMMITMENTS.md",
+        "REFLECTIONS.md",
+    },
 }
 _TEMPLATE = """# 人工备注
 

@@ -140,6 +140,8 @@ def people(db: sqlite3.Connection, cfg: Settings) -> dict[str, Person]:
 
 def refresh(cfg: Settings) -> tuple[int, int]:
     """A separate short read-only snapshot. Files are never opened by a QQ command."""
+    from kasumi.companion import context
+
     with closing(
         sqlite3.connect(cfg.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
     ) as db:
@@ -147,6 +149,7 @@ def refresh(cfg: Settings) -> tuple[int, int]:
         # A large import can cover hundreds of people. Release the read lock
         # between statements on installations using SQLite's rollback journal.
         cards = people(db, cfg)
+        experiences = context.pages(db, cfg)
         groups = {
             memory_files.group_id(cfg.qq.app_id, r[2:]): community.pages(db, cfg, r[2:])
             for r in chronicle.targets(cfg)
@@ -160,6 +163,7 @@ def refresh(cfg: Settings) -> tuple[int, int]:
     for section, documents in (
         ("people", {k: v.pages() for k, v in cards.items()}),
         ("groups", groups),
+        ("self", experiences),
     ):
         for ident, pages in documents.items():
             try:

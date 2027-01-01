@@ -31,6 +31,7 @@ def display_path(path: Path) -> str:
 
 
 def qq_features(settings: Settings) -> str:
+    from kasumi import companion
     from kasumi.core.chime import CHECK_INTERVAL, DAILY_CHECKS, MODEL, active_groups
     from kasumi.management.chronicle import targets
     from kasumi.management.observer import features
@@ -73,6 +74,7 @@ def qq_features(settings: Settings) -> str:
         f" · 模型历史检索 私聊{flag(search_private)} · 群授权 {len(search_groups)} 个"
         f" · 本地近义检索 {flag(history.semantic_search and bool(targets(settings)))}"
         f" · {features(settings)}"
+        f" · {companion.features(settings)}"
         f" · 群上下文 {len(groups)} 个 · 纳入普通发言 {len(ambient)} 个"
         f" · {chime}"
         f" · 表情收藏 标注预算每月 ${settings.chat.sticker_budget_usd:g} · 标注主模型 {settings.openai.model}"

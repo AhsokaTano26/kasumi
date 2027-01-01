@@ -79,6 +79,10 @@ class Console:
             self.opts, store.db, self.bot, history=cfg.history, access=cfg.access
         )
         self.journal = Journal(cfg, self.archive)
+        from kasumi.companion import store as companion
+
+        companion.install(store.db)
+        companion.initialize(store.db, cfg, int(time.time()))
         self.library = Library(cfg, self.archive.portraits)
         from kasumi.management.materials import profile
 
@@ -101,6 +105,15 @@ class Console:
             self.cleanup()
 
     def start(self):
+        from kasumi.companion import rooms
+        from kasumi.companion import store as companion
+
+        if self.cfg.companion.backfill_days and rooms(self.cfg):
+            task = asyncio.create_task(
+                companion.index(self.archive.db, self.cfg), name="kasumi-experiences"
+            )
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
         self.library.start()
         if self.reviews.enabled and self.monitor is None:
             self.monitor = asyncio.create_task(self.reviews.run())
