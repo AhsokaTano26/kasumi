@@ -17,7 +17,7 @@ from kasumi.management.portraits import statements
 
 _ID = re.compile(r"[a-f0-9]{32}")
 _FIELDS = {
-    "relationships": {"TOGETHER.md", "BOUNDARIES.md"},
+    "relationships": {"TOGETHER.md", "BOUNDARIES.md", "INTENTIONS.md"},
     "people": {"PROFILE.md", "CURRENT.md", "TIMELINE.md"},
     "groups": {"CULTURE.md", "EVENTS.md", "RELATIONS.md"},
     "self": {

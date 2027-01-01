@@ -731,6 +731,10 @@ class ObserverWorker:
                     return True
                 kinds = accept(j, batch, entries)
                 kept = kinds.total()
+                if kept and j.archive is not None:
+                    from kasumi.companion.intents import plans
+
+                    plans(j.db, cfg, target, now)
             log.info(
                 "记忆整理 %s 发言=%d 写入=%d 跳过=%d 独立预算估算美元=%.6f "
                 "旧原文=%d 候选=%d 偏好=%d 兴趣=%d 群用语=%d 互动=%d",

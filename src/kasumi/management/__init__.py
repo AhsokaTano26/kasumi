@@ -108,7 +108,7 @@ class Console:
         from kasumi.companion import rooms
         from kasumi.companion import store as companion
 
-        if self.cfg.companion.backfill_days and rooms(self.cfg):
+        if rooms(self.cfg):
             task = asyncio.create_task(
                 companion.index(self.archive.db, self.cfg), name="kasumi-experiences"
             )

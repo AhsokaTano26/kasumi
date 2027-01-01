@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -149,6 +150,7 @@ def shared(turns: list[store.Turn], query: str, *, proactive: bool) -> list[str]
 
 
 def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
+    from kasumi.companion.intents import LABELS
     from kasumi.management.library import _plain
 
     docs = {}
@@ -170,7 +172,16 @@ def pages(db: sqlite3.Connection, cfg: Settings) -> dict[str, dict[str, str]]:
                 for t in pairs[:60]
                 if t.reply > entries.cutoff
             ]
+            ideas = [
+                f"- #{n} · {calendar_day(due)} 至 {calendar_day(end - 1)} · {LABELS[kind]} · {_plain(topic)}"
+                for n, due, end, kind, topic in db.execute(
+                    "SELECT n,due,expires,kind,topic FROM companion_intents WHERE peer=? AND state='pending' AND expires>? AND n>? ORDER BY due LIMIT 12",
+                    (peer.key, int(time.time()), entries.cutoff),
+                )
+                if not entries.blocks("follow", "topic", "contact") and kind in LABELS
+            ]
             docs[store.room_id(peer.bot, peer.key)] = {
+                "INTENTIONS.md": "# 以后想接着聊的事\n\n" + "\n".join(ideas) + "\n",
                 "TOGETHER.md": f"# 同一聊天的往来 · {scope}\n\n" + "\n".join(exchanges) + "\n",
                 "BOUNDARIES.md": "# 对方明确表达的相处偏好\n\n" + "\n".join(summary) + "\n",
             }

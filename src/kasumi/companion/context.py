@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+import time
 
 from kasumi.companion import allowed, relationships, rooms, store
 from kasumi.config import Settings
@@ -56,17 +57,31 @@ def hints(
     if not before or not allowed(cfg, peer):
         return ""
     limits = relationships.boundaries(db, peer)
+    now = int(time.time())
+    archived = {
+        n
+        for (n,) in db.execute(
+            "SELECT n FROM companion_intents WHERE peer=? AND (state<>'pending' OR expires<=?) ORDER BY n DESC LIMIT 60",
+            (peer.key, now),
+        )
+    }
     turns = [
         t
         for t in store.recent(db, cfg, peer, before)
-        if (t.cause or t.reply) > limits.cutoff and not relationships.choices(t.heard)
+        if (t.cause or t.reply) > limits.cutoff
+        and t.cause not in archived
+        and not relationships.choices(t.heard)
     ]
     lines = []
     if style := limits.guidance():
         lines.append("相处偏好，仅适用于当前发言者。" + style)
     if not limits.blocks("topic") and not any(relationships.choices(query).values()):
+        from kasumi.companion import intents
+
         lines.extend(relationships.shared(turns, query, proactive=proactive))
         lines.extend(self_lines(turns, query, proactive=proactive))
+        if idea := intents.choose(db, cfg, peer, before, query, now):
+            lines.append(idea.guide())
     if not lines:
         return ""
     return "\n".join(

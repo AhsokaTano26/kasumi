@@ -5,6 +5,7 @@ import hashlib
 import logging
 import re
 import sqlite3
+import time
 from dataclasses import dataclass
 
 from kasumi.companion import allowed, rooms
@@ -20,7 +21,7 @@ END = 2**63 - 1
 
 
 def install(db: sqlite3.Connection) -> None:
-    from kasumi.companion import relationships
+    from kasumi.companion import intents, relationships
 
     relationships.install(db)
     db.executescript("""
@@ -39,6 +40,7 @@ def install(db: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS companion_receipts ON qq_history_meta(n) WHERE kind='reply';
     """)
+    intents.install(db)
     for name, event in (
         ("hide", "AFTER UPDATE OF hidden,kind ON qq_history_meta"),
         ("meta", "BEFORE DELETE ON qq_history_meta"),
@@ -195,6 +197,10 @@ def _insert(
         from kasumi.companion import relationships
 
         relationships.note(db, turn.peer, turn.cause, turn.heard)
+    if changed.rowcount and not old:
+        from kasumi.companion import intents
+
+        intents.delivered(db, cfg, turn)
     return turn if changed.rowcount else None
 
 
@@ -210,8 +216,17 @@ def delivered(db: sqlite3.Connection, cfg: Settings, msg: Message, receipt: Rece
     ).fetchall()
     if len(matches) != 1:
         return None
+    # Debounced messages use the earliest ID for history isolation, while
+    # the reply is actually addressed to the envelope carrying msg.id.
+    sources = db.execute(
+        """SELECT h.n FROM qq_history_refs r CROSS JOIN qq_history h USING(n)
+        WHERE r.mid=? AND h.bot=? AND h.room=? AND h.peer=? AND h.sender=? LIMIT 2""",
+        (digest(msg.id), cfg.qq.app_id, target, msg.peer.key, msg.peer.user),
+    ).fetchall()
+    if len(sources) != 1 or sources[0][0] < msg.history_before:
+        return None
     with db:
-        return _insert(db, cfg, target, matches[0][0], msg.history_before, old=False)
+        return _insert(db, cfg, target, matches[0][0], sources[0][0], old=False)
 
 
 def initialize(db: sqlite3.Connection, cfg: Settings, now: int) -> None:
@@ -276,6 +291,12 @@ def backfill(db: sqlite3.Connection, cfg: Settings, size: int = 96) -> tuple[int
 
 
 async def index(db: sqlite3.Connection, cfg: Settings):
+    from kasumi.companion.intents import plans
+
+    for target in sorted(rooms(cfg)):
+        with db:
+            plans(db, cfg, target, int(time.time()))
+        await asyncio.sleep(0)
     scanned = kept = 0
     while True:
         try:
