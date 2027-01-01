@@ -24,6 +24,10 @@ def install(db: sqlite3.Connection):
             PRIMARY KEY(reply,mode)
         );
         CREATE INDEX IF NOT EXISTS companion_pass_charge ON companion_passes(charge);
+        CREATE TABLE IF NOT EXISTS companion_idea_counts(
+            charge INTEGER PRIMARY KEY REFERENCES memory_extra(charge) ON DELETE CASCADE,
+            proposed INTEGER NOT NULL, stored INTEGER NOT NULL, waiting INTEGER NOT NULL
+        );
     """)
 
 

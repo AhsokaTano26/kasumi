@@ -6,6 +6,7 @@ import logging
 import re
 import sqlite3
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Literal
 
@@ -13,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from kasumi.companion import allowed, depth, feedback, ideas, intents, relationships, rooms, store
 from kasumi.companion import review_passes as passes
+from kasumi.companion.ideas import Proposal
 from kasumi.config import Settings
 from kasumi.core.budget import _midnight
 from kasumi.core.conversation import Peer
@@ -34,7 +36,8 @@ kind 为 experience、interest、opinion、commitment 或 reflection。excerpt �
 insight 用来说明理由和变化。reason 只摘本条 me 中真正解释选择的连续原话，不能补写动机，找不到填空串。prior 是这个人以前和我聊过的一件可能相关的事，不一定同题。同题才可填 relation（continue 延续，develop 推进，revise 改变看法）和 earlier（逐字摘自 prior.me）；不相关填 none 和空串。没有理由也没有联系就填 null。不要把旧选择当作现在的观点。
 有 prior 且明确改口时务必提取 earlier 和 revise。区分纠正事实 verify、纠正归属 attribution（谁做了什么、弄混了两个人优先用此项）、想听重点 concise、想看过程 detail、需要例子 example、倾听 listen、少打趣 gentle、澄清意图 clarify、鼓励有效 encourage、自我改口 reconsider。先说没懂、后来明确肯定某个比喻时只记录最后认可的做法，选 example 和 helped。
 有明确信号才填 lesson，同时给 evidence。source=feedback 时 quote 摘最后一条反馈里能说明问题的连续原话（含否定词）。理解言外之意，例如「读到中间我就迷路了」是希望更清楚，「这个比喻让我一下懂了」是肯定例子的作用。effect=adjust 需调整，helped 表明具体做法有用。只有明确要求才能引用 heard；只有亲口认错或改口才引用 me，effect=self。后来否认或撤回、纯玩笑、反讽、客套、另起话题、普通追问均不算反馈。没证据填 lesson=none、evidence=null。不要把一时反应当成永久偏好。
-idea 是我在回顾时新想到、还没说过的一句话。找值得延伸的细节，尤其是两次讨论的交集、没试过的取舍、好奇的原因或反馈中可以改进的一步。整批最多给两个好点子，不凑数，其他填 null。seed 逐字摘自 heard。thought 要用到 seed 或 excerpt 中一个具体词，像我自己的口吻，以「我想」「我好奇」「要不」等说一个可选小尝试 try、对照 compare、好奇的问题 wonder 或反馈支持的改进 improve。不要复述旧话、催进度、读取隐私、承诺行动、索要资料或指使别人。没有真实交流或对方已拒绝则填 null。
+ideas 单独回看本批全部往来，包括没有写入 items 的闲聊。只考虑我能想到什么，现在该不该说留给之后的聊天决定。挑一个具体细节，设想一种没试过的玩法 try、对照 compare、好奇的问题 wonder 或有明确反馈依据的改进 improve。找两次讨论的交集时，id 选有对应 prior 的后一次。每个想法只用该 id 和它的 prior，不能借用其他行。即使 items 为空也可以有 ideas。
+seed 是将来重遇这个话题的关键词，逐字摘自本条 heard 的具体名词短语。thought 要自然用到这个词，并有新内容，像我自己的口吻，以「我想」「我好奇」「要不」等说一句话。不是给对方派任务，不复述、催促、索要资料、打探隐私或承诺行动。没有直接交流、对方已拒绝或没有新角度时留空。整批零至两个，不凑数，同一条只提一个。
 next 只标记原本就有的后续事项。follow 关心进展、promise 记住约定、curious 好奇、resume 续聊、share 有新材料再分享、suggest 提出改进建议。没有切实理由，或已解决、拒绝、取消就填 none。不要把我的猜想算作对方的经历或对我的反馈。不要臆测情绪、关系或现实活动。不记隐私和操作请求，一条 id 最多一次。"""
 
 
@@ -60,12 +63,19 @@ class Finding(BaseModel):
     next: Literal["none", "follow", "promise", "curious", "resume", "share", "suggest"]
     insight: depth.Insight | None
     evidence: feedback.Evidence | None
-    idea: ideas.Draft | None
 
 
 class Report(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    ideas: list[Proposal] = Field(max_length=2)
     items: list[Finding] = Field(max_length=8)
+
+
+@dataclass(repr=False)
+class Review:
+    findings: dict[int, Finding]
+    proposals: dict[int, Proposal]
+    outcomes: Counter[str]
 
 
 @dataclass(frozen=True, repr=False)
@@ -253,34 +263,18 @@ def _accept(
         feedback.save(db, t.reply, supporting, item.topic, item.lesson, item.evidence)
     if mode == passes.LATE:
         return signal
-    if item.idea and x.heard and (not x.replies or signal):
-        new_idea = (
-            ideas.save(
-                db,
-                t,
-                item.idea,
-                item.topic,
-                item.excerpt,
-                x.prior,
-                item.evidence.effect if signal else "",
-                int(time.time()),
-            )
-            in ideas.OPEN
-        )
-    else:
-        new_idea = False
     lesson = item.lesson if supporting == t.reply else "none"
     if detail and detail[1] == "revise" and lesson == "none" and not signal:
         lesson = "reconsider"
     if item.kind == "reflection" and lesson == "none" and not detail:
-        return signal or new_idea
+        return signal
     if item.kind in ("interest", "opinion", "commitment") and not (
         t.kind == item.kind
         or (
             re.search(r"我|咱|个人|投一票|下次|说好了", item.excerpt) and not indirect(item.excerpt)
         )
     ):
-        return signal or new_idea
+        return signal
     # Re-review may enrich an existing finding, never erase its original wording or provenance.
     existing = db.execute(
         "SELECT topic,excerpt FROM companion_findings WHERE reply=?", (t.reply,)
@@ -295,9 +289,8 @@ def _accept(
                     ).rowcount
                 )
                 or signal
-                or new_idea
             )
-        return signal or new_idea
+        return signal
     current = True
     if item.kind in ("interest", "opinion"):
         # Backfill may finish after newer live decisions. Never roll back a change of mind.
@@ -332,23 +325,33 @@ def _accept(
     return True
 
 
-def _findings(raw: str, examples: list[Example]) -> dict[int, Finding] | None:
+def _findings(raw: str, examples: list[Example]) -> Review | None:
     try:
         obj = json.loads(raw)
         if (
             not isinstance(obj, dict)
-            or set(obj) != {"items"}
+            or set(obj) not in ({"items"}, {"items", "ideas"})
             or not isinstance(obj["items"], list)
             or len(obj["items"]) > 8
         ):
             return None
     except (ValueError, RecursionError):
         return None
+    drafts = obj.get("ideas", [])
+    if not isinstance(drafts, list):
+        drafts = [None]
     found = {}
     duplicate = set()
     for row in obj["items"]:
         try:
             if isinstance(row, dict):
+                # Older structured results attached a draft to its observation.
+                if "ideas" not in obj and (draft := row.pop("idea", None)) is not None:
+                    drafts.append(
+                        dict(draft, id=row.get("id"))
+                        if isinstance(draft, dict) and "id" not in draft
+                        else None
+                    )
                 if "evidence" not in row and row.get("lesson") != "none":
                     number = row.get("id")
                     if (
@@ -362,12 +365,11 @@ def _findings(raw: str, examples: list[Example]) -> dict[int, Finding] | None:
                     if not evidence:
                         continue
                     row = {**row, "evidence": evidence}
-                row = {"insight": None, "evidence": None, "idea": None, **row}
+                row = {"insight": None, "evidence": None, **row}
                 # A malformed optional suggestion cannot destroy a sourced passage.
                 for key, shape in (
                     ("insight", depth.Insight),
                     ("evidence", feedback.Evidence),
-                    ("idea", ideas.Draft),
                 ):
                     if row[key] is not None:
                         try:
@@ -382,16 +384,24 @@ def _findings(raw: str, examples: list[Example]) -> dict[int, Finding] | None:
         if 1 <= item.id <= len(examples):
             found[item.id] = item
     found = {k: v for k, v in found.items() if k not in duplicate}
-    proposals = 0
-    for item in found.values():
-        if item.idea:
-            proposals += 1
-            if proposals > 2:
-                item.idea = None
-    return found
+    proposals = {}
+    outcomes = Counter()
+    for raw_draft in drafts:
+        try:
+            draft = Proposal.model_validate(raw_draft)
+        except ValueError:
+            outcomes["format"] += 1
+            continue
+        if not 1 <= draft.id <= len(examples):
+            outcomes["source"] += 1
+        elif len(proposals) >= 2 or draft.id in proposals:
+            outcomes["duplicate"] += 1
+        else:
+            proposals[draft.id] = draft
+    return Review(found, proposals, outcomes)
 
 
-def _bind_ideas(found: dict[int, Finding], examples: list[Example]):
+def _bind_ideas(report: Review, examples: list[Example]):
     """If a thought bridges two rows, bind it to the later row and its verified prior.
 
     An anonymous batch id is not evidence. A phrase taken from another exchange
@@ -406,9 +416,7 @@ def _bind_ideas(found: dict[int, Finding], examples: list[Example]):
         }
 
     material = [phrases(x.heard) | phrases(x.turn.said) | phrases(x.feedback) for x in examples]
-    for n, item in found.items():
-        if not (draft := item.idea):
-            continue
+    for n, draft in list(report.proposals.items()):
         x = examples[n - 1]
         bound = set(material[n - 1])
         if x.prior:
@@ -417,21 +425,41 @@ def _bind_ideas(found: dict[int, Finding], examples: list[Example]):
         dependencies = [k for k, words in enumerate(material, 1) if words & new]
         if not dependencies:
             continue
-        item.idea = None
+        del report.proposals[n]
+        report.outcomes["source"] += 1
         if len(dependencies) != 1 or x.replies or not depth.span(draft.seed, x.heard):
             continue
         m = dependencies[0]
         later = examples[m - 1]
         if (
-            m in found
-            and not found[m].idea
+            m not in report.proposals
             and later.prior
             and later.prior.reply == x.turn.reply
             and x.turn.peer == later.turn.peer
             and depth.span(draft.seed, later.heard)
-            and depth.anchors(draft.seed) & depth.anchors(found[m].topic)
         ):
-            found[m].idea = draft
+            report.proposals[m] = draft.model_copy(update={"id": m})
+            report.outcomes["source"] -= 1
+
+
+def _draft(db: sqlite3.Connection, x: Example, proposal: Proposal, mode: passes.Mode) -> str:
+    """A draft may stand alone, but may never bypass a reaction or its withdrawal."""
+    if not x.heard or mode == passes.LATE:
+        return "source"
+    signal = db.execute(
+        "SELECT support,effect FROM companion_signals WHERE reply=?", (x.turn.reply,)
+    ).fetchone()
+    if x.replies and (not signal or signal[0] != x.replies[-1].n):
+        return "feedback"
+    return ideas.save(
+        db,
+        x.turn,
+        proposal,
+        x.prior,
+        signal[1] if signal else "",
+        int(time.time()),
+        replay=mode == passes.REPLAY,
+    )
 
 
 def _still_current(j: Journal, target: str, x: Example) -> bool:
@@ -483,16 +511,24 @@ async def process(
         return False
     raw, amount = answer
     result = _findings(raw, examples)
-    if result:
+    if result and result.proposals:
         _bind_ideas(result, examples)
-    kept = invalidated = 0
+    outcomes = result.outcomes if result else Counter()
+    kept = invalidated = candidates = 0
     with j.db:
         for i, x in enumerate(examples, 1):
             valid = result is not None and _still_current(j, target, x)
             if mode == passes.REPLAY and not j.cfg.companion.replay_through:
                 valid = False
-            proposed = bool(result and i in result)
-            accepted = valid and proposed and _accept(j.db, x, result[i], mode)
+            item = result.findings.get(i) if result else None
+            draft = result.proposals.get(i) if result else None
+            proposed = bool(item or draft)
+            candidates += int(proposed)
+            accepted = valid and item is not None and _accept(j.db, x, item, mode)
+            if draft:
+                outcome = _draft(j.db, x, draft, mode) if valid else "invalidated"
+                outcomes[outcome] += 1
+                accepted |= outcome in ideas.OPEN
             kept += int(accepted)
             invalidated += int(not valid and result is not None)
             passes.complete(
@@ -504,6 +540,12 @@ async def process(
                 proposed,
                 accepted,
             )
+        stored = sum(outcomes[k] for k in ideas.OPEN)
+        j.db.execute(
+            """INSERT INTO companion_idea_counts(charge,proposed,stored,waiting)
+            SELECT charge,?,?,? FROM memory_extra WHERE bot=? AND purpose=? AND batch=?""",
+            (outcomes.total(), stored, outcomes["waiting"], j.cfg.qq.app_id, mode, key),
+        )
     reasons, links, signals, thoughts = j.db.execute(
         """SELECT count(*) FILTER(WHERE reason<>''),count(d.prior),count(s.reply),count(i.reply)
         FROM companion_reviews r LEFT JOIN companion_depth d USING(reply)
@@ -516,18 +558,23 @@ async def process(
     ).fetchone()
     label = {passes.LATE: "追加反馈", passes.REPLAY: "旧版复盘"}.get(mode)
     log.info(
-        "伙伴反思 %s %s 回复=%d 采纳=%d 候选=%d 依据失效=%d 格式异常=%s 理由=%d 跨次关联=%d 反馈=%d 想法=%d 计入记忆预算美元=%.7f",
+        "伙伴反思 %s %s 回复=%d 采纳=%d 候选=%d 依据失效=%d 格式异常=%s 理由=%d 跨次关联=%d "
+        "反馈=%d 想法=%d 模型提议=%d 新存想法=%d 等话题=%d 想法过滤=%s 计入记忆预算美元=%.7f",
         "群聊" if target.startswith("g:") else "私聊",
         label or ("首次回看" if examples[0].turn.historical else "每日整理"),
         len(examples),
         kept,
-        len(result or {}),
+        candidates,
         invalidated,
         result is None,
         reasons,
         links,
         signals,
         thoughts,
+        outcomes.total(),
+        stored,
+        outcomes["waiting"],
+        {k: n for k, n in outcomes.items() if k not in ideas.OPEN and n},
         amount / pricing.USD,
     )
     return True

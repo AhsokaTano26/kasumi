@@ -46,10 +46,11 @@ _END = re.compile(
 OPEN = ("pending", "waiting")
 
 
-class Draft(BaseModel):
+class Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    id: int
     kind: Literal["wonder", "try", "compare", "improve"]
-    seed: str = Field(min_length=2, max_length=40)
+    seed: str = Field(min_length=2, max_length=28)
     thought: str = Field(min_length=7, max_length=58)
 
 
@@ -143,15 +144,14 @@ def _subsequent(db: sqlite3.Connection, t: store.Turn, focus: set[str]) -> str:
 def save(
     db: sqlite3.Connection,
     t: store.Turn,
-    draft: Draft,
-    topic: str,
-    excerpt: str,
+    draft: Proposal,
     prior: depth.Prior | None,
     signal: str,
     now: int,
     *,
     replay: bool = False,
 ) -> str:
+    topic = draft.seed
     if (
         not t.cause
         or not t.direct
@@ -170,16 +170,17 @@ def save(
     if limits.blocks("topic") or limits.cutoff >= t.cause:
         return "closed"
     focus = depth.anchors(topic)
-    source = depth.anchors(draft.seed) | depth.anchors(excerpt)
-    if prior:
-        source.update(depth.anchors(prior.me) | depth.anchors(prior.heard))
+    source = focus | depth.anchors(t.heard) | depth.anchors(t.said)
+    earlier = (depth.anchors(prior.me) | depth.anchors(prior.heard)) if prior else set()
     thought = depth.anchors(draft.thought)
-    if not (
-        focus
-        and source & thought
-        and (focus & source or focus & thought)
-        and thought - source - focus
-    ):
+    # A comparison can name two details ("半透明的纸" and "透明胶片")
+    # without repeating the shared subject ("星座地图") in the sentence.
+    links_both = (
+        focus & earlier
+        and len(thought & (source - earlier)) >= 2
+        and len(thought & (earlier - source)) >= 2
+    )
+    if not ((focus & thought or links_both) and thought - source - earlier):
         return "source"
     originals = (t.heard, t.said, prior.me if prior else "", prior.heard if prior else "")
     if any(normalized(draft.thought) in normalized(line) for line in originals):

@@ -1,5 +1,6 @@
 import json
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -171,7 +172,10 @@ def test_strict_schema_and_at_most_two_new_thoughts_per_batch():
     assert "tools" not in options and not options["store"]
     payload = json.dumps({"items": [fact(id=i, idea=draft()) for i in (1, 2, 3)]})
     parsed = reflection._findings(payload, [None, None, None])
-    assert len(parsed) == 3 and sum(bool(item.idea) for item in parsed.values()) == 2
+    assert len(parsed.findings) == 3 and len(parsed.proposals) == 2
+    assert parsed.outcomes == {"duplicate": 1}
+    assert set(shape["required"]) == {"items", "ideas"}
+    assert "idea" not in shape["$defs"]["Finding"]["properties"]
 
 
 @pytest.mark.parametrize("hide", [0, 1])
@@ -283,3 +287,83 @@ async def test_explicit_advice_preference_gates_sharing_independently(tmp_path):
         assert j.db.execute("SELECT count(*) FROM companion_ideas").fetchone() == (1,)
         assert not ideas.choose(j.db, j.cfg, A, store.END, "旧琴房", now)
         assert not ideas.pending(j.db, j.cfg, A, store.END, now, listing=True)
+
+
+def review(*proposals, items=()):
+    async def observe(options):
+        return json.dumps(dict(items=items, ideas=proposals)), {
+            "input_tokens": 1900,
+            "output_tokens": 150,
+        }
+
+    return SimpleNamespace(observe=observe)
+
+
+@pytest.mark.parametrize("items", [[], [fact(excerpt="这里根本没说过")]])
+async def test_can_have_an_idea_without_a_retained_finding(tmp_path, items, caplog):
+    async with server(tmp_path, history=history()) as (_, calls, app, _, admin):
+        exchange(admin, legacy=True)
+        j = prime(app, admin)
+        now = int(time.time())
+        rows = reflection.batch(j.db, j.cfg, "g:g1", now)
+        with caplog.at_level("INFO", logger="kasumi.companion.reflection"):
+            assert await reflection.process(j, review(draft(id=1), items=items), "g:g1", rows)
+        assert not j.db.execute("SELECT * FROM companion_findings").fetchall()
+        assert j.db.execute("SELECT proposed,accepted FROM companion_passes").fetchall() == [(1, 1)]
+        assert j.db.execute(
+            "SELECT proposed,stored,waiting FROM companion_idea_counts"
+        ).fetchall() == [(1, 1, 0)]
+        assert LINE in context.hints(j.db, j.cfg, A, store.END, "说说旧琴房")
+        assert "模型提议=1 新存想法=1" in caplog.text and "旧琴房" not in caplog.text
+        assert not calls and not app.edits
+
+
+@pytest.mark.parametrize(
+    ("bad", "reason"),
+    [
+        (draft(id=0), "source"),
+        (draft(id=1, seed="新的名字"), "source"),
+        (draft(id=1, kind="improve"), "feedback"),
+        (draft(id=1, thought="我想把旧琴房的名字发给我自己"), "content"),
+        (draft(id=1, kind="danger"), "format"),
+    ],
+)
+async def test_rejected_drafts_are_counted_without_losing_findings(tmp_path, caplog, bad, reason):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        exchange(admin, legacy=True)
+        j = prime(app, admin)
+        rows = reflection.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        with caplog.at_level("INFO", logger="kasumi.companion.reflection"):
+            assert await reflection.process(j, review(bad, items=[fact()]), "g:g1", rows)
+        assert j.db.execute("SELECT count(*) FROM companion_findings").fetchone() == (1,)
+        assert not j.db.execute("SELECT * FROM companion_ideas").fetchall()
+        assert j.db.execute(
+            "SELECT proposed,stored,waiting FROM companion_idea_counts"
+        ).fetchall() == [(1, 0, 0)]
+        assert "模型提议=1 新存想法=0" in caplog.text and reason in caplog.text
+        assert "旧琴房" not in caplog.text
+
+
+async def test_unverified_reaction_is_not_permission_to_revisit(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        _, receipt = exchange(admin, legacy=True)
+        reaction(admin, receipt, "其实不是这个意思，收回前面的话")
+        j = prime(app, admin)
+        rows = reflection.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        assert await reflection.process(j, review(draft(id=1)), "g:g1", rows)
+        assert not j.db.execute("SELECT * FROM companion_ideas").fetchall()
+
+
+async def test_idea_cannot_borrow_an_unlinked_exchange_in_the_same_batch(tmp_path):
+    async with server(tmp_path, history=history()) as (_, _, app, _, admin):
+        exchange(admin, legacy=True)
+        exchange(admin, "你听说过玉兰花吗", "玉兰花很漂亮", legacy=True)
+        j = prime(app, admin)
+        rows = reflection.batch(j.db, j.cfg, "g:g1", int(time.time()))
+        line = "要不试试把玉兰花放在旧琴房窗口？"
+        assert await reflection.process(j, review(draft(id=1, thought=line)), "g:g1", rows)
+        assert j.db.execute("SELECT proposed,stored FROM companion_idea_counts").fetchone() == (
+            1,
+            0,
+        )
+        assert not j.db.execute("SELECT * FROM companion_ideas").fetchall()
