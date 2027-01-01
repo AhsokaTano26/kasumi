@@ -13,7 +13,8 @@ from kasumi.config import Access, HistoryOptions
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
-from kasumi.management.authorship import indirect, outer_text
+from kasumi.management import attribution
+from kasumi.management.authorship import contextual, indirect, outer_text
 
 # Topic counts describe conversation, not a person's identity or opinions.
 TOPICS = {
@@ -85,6 +86,15 @@ class Portrait:
     display: str = ""
     topics: dict[str, int] = field(default_factory=dict)
     facts: dict[str, tuple[int, int, str]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        # Old deployments cached e.g. "interest:你". Ignore it immediately,
+        # including legacy stores without an archive, and drop on the next save.
+        self.facts = {
+            key: fact
+            for key, fact in self.facts.items()
+            if not (key.startswith("interest:") and contextual(fact[2]))
+        }
 
     def update(self, msg: Message, n: int, stamp: int):
         self.messages += 1
@@ -220,7 +230,27 @@ class Portraits:
         if not self.enabled(peer):
             return
         person = self._get(peer) or Portrait(first=stamp, last=stamp)
+        previous = person.facts.copy()
         person.update(msg, n, stamp)
+        if (
+            peer.group
+            and person.facts != previous
+            and self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='qq_history_refs'"
+            ).fetchone()
+            and attribution.check(
+                self.db,
+                peer.bot,
+                "g:" + peer.group,
+                n,
+                peer.user,
+                stamp,
+                msg.text,
+                ignored=frozenset(self.access.ignored_users),
+                thorough=True,
+            )
+        ):
+            person.facts = previous
         self._save(peer, person, msg.union_key if self.opts.share_profiles else None)
 
     def _save(self, peer: Peer, person: Portrait, union_key: bytes | None = None):
@@ -307,7 +337,7 @@ class Portraits:
         for source, body in direct:
             yield source, Portrait(**json.loads(body))
 
-    def _verify(self, peer: Peer, person: Portrait) -> None:
+    def _verify(self, peer: Peer, person: Portrait, before: int | None = None) -> None:
         """Recheck stored statements against their own visible source, including old imports."""
         if (
             not person.facts
@@ -335,6 +365,19 @@ class Portraits:
         valid = {
             (n, stamp, key, label)
             for n, stamp, body in rows
+            if not peer.group
+            or not attribution.check(
+                self.db,
+                peer.bot,
+                "g:" + peer.group,
+                n,
+                peer.user,
+                stamp,
+                body,
+                before if before is not None else attribution.END,
+                frozenset(self.access.ignored_users),
+                thorough=True,
+            )
             for key, label in statements(unicodedata.normalize("NFKC", outer_text(body)))
         }
         person.facts = {
@@ -344,7 +387,7 @@ class Portraits:
         }
 
     def _current(self, peer: Peer, person: Portrait, before: int | None):
-        self._verify(peer, person)
+        self._verify(peer, person, before)
         if (
             not person.facts
             or not self.db.execute(

@@ -25,6 +25,24 @@ _RELAY = re.compile(
     r"(?i:\b(?:she|he|they|someone)\s+(?:said|says|told)\b|\b(?:forwarded|quoted)\s+(?:from|message)\b)"
 )
 _QUESTION = re.compile(r"[?？]|(?:是吗|对吗|了吗|吗|么|嘛|呢)[。！!]*$")
+_RELATIVE = re.compile(
+    r"(?:喜欢|讨厌|爱吃|爱好是|在学|擅长|爱上|偏爱|爱着|最爱|我爱)\s*"
+    r"(?:(?:你|您|他|她|它|咱|我)(?:们|俩|仨)?(?:[的这那]|发的|说的|推荐的|本人|自己)|"
+    r"(?:(?:你|您|他|她|它|咱|我)们?[俩仨]?|大伙儿?|大家|自己|对方|"
+    r"[这那](?:个|些|样|种|一?张图|一?首歌|一?句(?:话)?|一?位|一?款|个表情包?)?)"
+    r"(?:了|呀|啊|哦|啦|哟|呢|嘛|吧|哈|耶|的|哎|嘿)*(?!\w))"
+)
+_JOKE = re.compile(
+    r"开(?:个|了个)?玩笑|反话|反讽|玩梗|接梗|复读|复制粘贴|才怪|骗你[的呢]|别当真|狗头|阴阳怪气|"
+    r"被[这那](?:样|么)(?:叫|称呼)|(?:才|可|真)太?喜欢.{1,24}[（(]|"
+    r"[说讲]笑|逗你玩|开涮|口嗨|整活|我(?:只?是|在)?模仿(?!秀)|(?:这句|这是|原)台词|"
+    r"我[是就]学.{1,10}说"
+)
+
+
+def contextual(text: str) -> bool:
+    """A reaction to the interlocutor or an unnamed object is not a stable preference."""
+    return bool(_RELATIVE.search(text) or _JOKE.search(text))
 
 
 def outer_text(text: str) -> str:
@@ -32,7 +50,7 @@ def outer_text(text: str) -> str:
 
 
 def indirect(text: str) -> bool:
-    return bool(_RELAY.search(text))
+    return bool(_RELAY.search(text) or contextual(text))
 
 
 def personal_text(text: str) -> str:

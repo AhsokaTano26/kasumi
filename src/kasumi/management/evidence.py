@@ -11,7 +11,8 @@ from kasumi.config import Access, Settings
 from kasumi.core.budget import BEIJING
 from kasumi.core.commands import material_subject, parse
 from kasumi.core.conversation import Peer
-from kasumi.management.authorship import outer_text, personal_text
+from kasumi.management import attribution
+from kasumi.management.authorship import contextual, outer_text, personal_text
 from kasumi.management.recall_query import MENTION
 from kasumi.management.records import valid
 
@@ -116,6 +117,8 @@ def _sources(
     access: Access | None = None,
     *,
     imported: bool = False,
+    check_before: int | None = None,
+    ignored: frozenset[str] = frozenset(),
 ) -> Iterator[Source]:
     group = target[2:] if target.startswith("g:") else None
     origin = "m.kind='import'" if imported else "m.kind IN ('ambient','message')"
@@ -131,7 +134,23 @@ def _sources(
                 and not REVIEW_EXCLUDE.search(unicodedata.normalize("NFKC", outer_text(body)))
             ):
                 text = safe_text(body)
-        yield Source(n, uid, stamp, text, parent or 0, not personal_text(body))
+        reported = not personal_text(body)
+        if text and not reported and check_before is not None:
+            reported = bool(
+                attribution.check(
+                    db,
+                    bot,
+                    target,
+                    n,
+                    uid,
+                    stamp,
+                    body,
+                    check_before,
+                    ignored,
+                    thorough=True,
+                )
+            )
+        yield Source(n, uid, stamp, text, parent or 0, reported)
 
 
 def visible_sources(
@@ -150,7 +169,16 @@ def visible_sources(
     clause = "h.n<? AND h.n IN (" + ",".join("?" for _ in ids) + ")"
     return {
         s.n: s
-        for s in _sources(db, bot, target, clause, (before, *ids), imported=imported)
+        for s in _sources(
+            db,
+            bot,
+            target,
+            clause,
+            (before, *ids),
+            imported=imported,
+            check_before=before,
+            ignored=ignored,
+        )
         if s.text and s.user not in ignored
     }
 
@@ -171,6 +199,8 @@ def by_id(
             tuple(ids),
             cfg.access,
             imported=imported,
+            check_before=attribution.END,
+            ignored=frozenset(cfg.access.ignored_users),
         )
         if s.text
     }
@@ -192,6 +222,8 @@ def participants(
     people = {s.user for s in refs.values()}
     days = {s.day for s in refs.values()}
     if state in ("preference", "interest", "pattern"):
+        if contextual(detail) or contextual("喜欢" + topic):
+            raise ValueError("称呼、指代或玩笑不能单独作为偏好依据")
         if not author or len(people) != 1 or any(INDIRECT.search(s.text) for s in refs.values()):
             raise ValueError("个人信息仅接受本人直接发言")
         if state != "preference" and len(days) < 2:

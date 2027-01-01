@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from kasumi.core.conversation import Peer
+from kasumi.management import attribution
 from kasumi.management.archive import room
 from kasumi.management.recall_query import Plan, Query
 from kasumi.management.signals import MAX_BODY, Signal, clean, signal
@@ -159,16 +160,34 @@ def render(db: sqlite3.Connection, q: Query, request: Plan, budget: int) -> str:
     # busy one. Keep a whole statement or skip it, including any negation.
     candidates = [list(months[k].evidence()) for k in keys]
     seen = set()
+    rejected = set()
     for turn in range(4):
         for pos, i in enumerate(spread(len(keys))):
             allowance = left
             if not turn:
                 allowance = max(64, left // min(3, len(keys) - pos))
             for (day, n, text), tag in candidates[i]:
-                if text in seen or (day, n) in samples[i]:
+                if n in rejected or text in seen or (day, n) in samples[i]:
                     continue
                 line = f" · {(_EPOCH + timedelta(days=day)).day}日#{n} {tag}{text}"
                 if len(line) > min(left, allowance):
+                    continue
+                # Only inspect the small final sample, not every archived
+                # message contributing to a month's activity counters.
+                stamp = db.execute("SELECT stamp FROM qq_history WHERE n=?", (n,)).fetchone()[0]
+                if attribution.check(
+                    db,
+                    author.bot,
+                    room(author),
+                    n,
+                    sender,
+                    stamp,
+                    text,
+                    q.before,
+                    q.ignored,
+                    thorough=True,
+                ):
+                    rejected.add(n)
                     continue
                 samples[i][day, n] = line
                 seen.add(text)

@@ -17,7 +17,7 @@ from kasumi.config import Settings
 from kasumi.core.commands import parse
 from kasumi.core.conversation import Message, Peer
 from kasumi.core.groups import plain
-from kasumi.management import community, digests, observations, periods, semantic
+from kasumi.management import attribution, community, digests, observations, periods, semantic
 from kasumi.management.archive import Archive, room
 from kasumi.management.authorship import personal_text
 from kasumi.management.history_query import positive
@@ -271,6 +271,10 @@ def _hit(
     matches = [(normalized.find(k), k) for k in keys if k in normalized]
     score = sum(min(6, len(k)) for _, k in matches)
     if score < floor:
+        return None
+    if q.bound and attribution.check(
+        db, q.peer.bot, room(q.peer), n, user, stamp, raw, q.before, q.ignored
+    ):
         return None
     pos = max(matches, key=lambda pair: (len(pair[1]), -pair[0]), default=(0, ""))[0]
     offset = max(0, pos - 35)

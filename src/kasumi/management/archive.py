@@ -11,6 +11,7 @@ from kasumi.config import Access, HistoryOptions, Management
 from kasumi.core.commands import parse_incoming
 from kasumi.core.conversation import Attachment, Message, Peer, Receipt
 from kasumi.core.groups import plain
+from kasumi.management import attribution
 from kasumi.management.authorship import personal_text
 from kasumi.management.history_assets import (
     descriptions,
@@ -572,6 +573,18 @@ class Archive:
                 if not personal:
                     yield row
                 elif (text := personal_text(row[3])) and term.casefold() in text.casefold():
+                    if attribution.check(
+                        self.db,
+                        peer.bot,
+                        room(peer),
+                        row[0],
+                        subject,
+                        row[1],
+                        row[3],
+                        before or attribution.END,
+                        frozenset(self.access.ignored_users),
+                    ):
+                        continue
                     yield (*row[:3], text)
 
         select = f"SELECT n,stamp,{label},body " + where

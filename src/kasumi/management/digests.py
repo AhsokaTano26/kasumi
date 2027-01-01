@@ -9,6 +9,7 @@ from datetime import date, timedelta
 
 from kasumi.core.budget import _midnight
 from kasumi.core.conversation import Peer
+from kasumi.management import attribution
 from kasumi.management.archive import room
 from kasumi.management.authorship import personal_text
 from kasumi.management.evidence import PRIVATE_TIES, safe_text
@@ -188,6 +189,10 @@ def _sample(db, q, request, n):
         return ""
     text = safe_text(personal_text(raw))
     if not text or len(text) > 110 or PRIVATE_TIES.search(text):
+        return ""
+    if request.sender and attribution.check(
+        db, q.peer.bot, room(q.peer), n, uid, stamp, raw, q.before, q.ignored
+    ):
         return ""
     return f"{calendar_day(stamp)} #{n} {text}"
 
