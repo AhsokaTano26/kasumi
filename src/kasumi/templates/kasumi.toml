@@ -14,6 +14,7 @@ pdf = "off"
 pdf_mode = "model"
 max_pdf_bytes = 4000000
 motion = "off"
+gif_as_image = false # true 时 GIF 跟随 images，motion 仅控制 MP4
 voice = "off" # QQ 未附转写时读取直接发送的 WAV，需要配置 transcription_model
 max_voice_bytes = 4000000
 documents = "off"

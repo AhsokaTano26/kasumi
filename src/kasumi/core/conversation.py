@@ -165,6 +165,8 @@ class Message:
     file_issue: str = ""
     # An ambient mention may be stripped from the rendered QQ text.
     mentions_present: bool = field(default=False, compare=False, repr=False)
+    # Other recipients of a shared greeting/reaction are not history subjects.
+    joint_call: bool = field(default=False, compare=False, repr=False)
     # Local-only final liveness check for a short-lived automatic response.
     delivery_guard: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 

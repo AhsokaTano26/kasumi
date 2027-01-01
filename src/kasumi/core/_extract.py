@@ -52,9 +52,13 @@ def animation(data):
         frames = []
         for i in range(count):
             source.seek(round((source.n_frames - 1) * i / max(1, count - 1)))
-            frame = source.convert("RGB")
+            # Transparent stickers often use black outlines and black as the
+            # transparent palette colour. Dropping alpha erases the outlines.
+            frame = source.convert("RGBA")
             frame.thumbnail(CELL)
-            frames.append(frame)
+            matte = Image.new("RGB", frame.size, "white")
+            matte.paste(frame, mask=frame.getchannel("A"))
+            frames.append(matte)
         return board(frames)
 
 

@@ -9,7 +9,7 @@ from itertools import count
 from typing import Any
 from urllib.parse import urlsplit
 
-from kasumi.channels.inline import addressed_users, mentions, render
+from kasumi.channels.inline import addressed_users, joint_call, mentions, render
 from kasumi.core.attachments import DOCUMENTS, attachment_labels
 from kasumi.core.conversation import Attachment, Embedded, Message, Peer
 
@@ -419,6 +419,7 @@ def decode(
         pdf,
         sender=_label(author),
         mentions_present=bool(data.get("mentions")),
+        joint_call=group and addressed and not auxiliary and joint_call(content, names),
         mentioned_users=addressed_users(content, _items(data.get("mentions")))
         if group and addressed and body_kind != "other"
         else (),

@@ -53,6 +53,7 @@ def qq_features(settings: Settings) -> str:
         search_groups.update(settings.management.history_tool_groups)
         search_private |= settings.management.history_tool_private
     opts = settings.openai
+    scope = {"off": "关", "owner": "主人私聊", "all": "开"}
     images = (
         f"看图 每轮 {settings.qq.max_images} 张 · 单张上限 {settings.qq.max_image_bytes:,} 字节"
         if settings.qq.images
@@ -84,6 +85,7 @@ def qq_features(settings: Settings) -> str:
         f" · 升级后自动清理 {flag(settings.service.auto_cleanup)}"
         f" · 只读排查 {flag(settings.service.diagnostics and bool(settings.access.owners))}"
         f" · {images}"
+        f" · GIF {scope[settings.qq.motion_scope('gif')]} · MP4 {scope[settings.qq.motion]}"
         f" · {drawing}"
     )
 

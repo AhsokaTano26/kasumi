@@ -28,6 +28,32 @@ FACES = dict(
 )
 
 TOKEN = re.compile(r"<(?:@([A-Za-z0-9_-]{1,128})|emoji:([0-9]{1,10}))>")
+_STICKER = re.compile(r'<faceType=6,faceId="\d{1,10}",ext="[A-Za-z0-9+/=_-]{0,4096}">')
+_INVITATION = re.compile(
+    r"(?:你们|大家|都)?(?:来)?(?:看(?:看|一下)?|瞧瞧|猜猜|接梗)(?:这(?:个|张)?(?:表情包?|图|梗)?)?[吧呀啊吗]?"
+    r"|(?:你们|大家)(?:怎么看|觉得呢|好呀?|在吗)"
+)
+
+
+def joint_call(text: str, names: dict[str, str]) -> bool:
+    """Only examine the outer caption after QQ has independently addressed Kasumi."""
+    if len(text) > 2048:
+        return False
+    other = False
+
+    def strip_token(match: re.Match[str]) -> str:
+        nonlocal other
+        ident = match[1]
+        if ident in names:
+            other |= bool(names[ident])
+            return " "
+        return " " if match[2] else match[0]
+
+    caption = TOKEN.sub(strip_token, text).strip(" \t\r\n\u200b\ufeff，。！？、,!?~～")
+    # Some deliveries contain only the visible handles. These are never IDs.
+    if re.fullmatch(r"(?:@[A-Za-z0-9_.-]{1,40}\s*){2,32}", caption):
+        return True
+    return other and (not caption or bool(_INVITATION.fullmatch(caption)))
 
 
 def mentions(items: Iterable[dict]) -> dict[str, str]:
@@ -79,7 +105,7 @@ def render(text: str, names: dict[str, str], *, nested: bool = False) -> str:
             return "@Kasumi" if nested else " "
         return "@" + name
 
-    return TOKEN.sub(replace, text)
+    return TOKEN.sub(replace, _STICKER.sub("[表情包]", text))
 
 
 def plain_text(text: str) -> str:

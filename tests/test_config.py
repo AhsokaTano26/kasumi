@@ -12,6 +12,20 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
+def test_gif_can_follow_images_without_opening_mp4_or_changing_legacy_motion(tmp_path):
+    from kasumi.cli import qq_features
+
+    assert "GIF 关 · MP4 关" in qq_features(config.load(env={}))
+    (tmp_path / "kasumi.toml").write_text('[qq]\nmotion="owner"\n')
+    assert "GIF 主人私聊 · MP4 主人私聊" in qq_features(config.load(env={}))
+    (tmp_path / "kasumi.toml").write_text('[qq]\nmotion="off"\ngif_as_image=true\n')
+    assert "GIF 开 · MP4 关" in qq_features(config.load(env={}))
+    cfg = config.load(env={"KASUMI_GIF_AS_IMAGE": "false"})
+    assert "GIF 关 · MP4 关" in qq_features(cfg)
+    with pytest.raises(config.ConfigError, match="KASUMI_GIF_AS_IMAGE"):
+        config.load(env={"KASUMI_GIF_AS_IMAGE": "unknown"})
+
+
 def test_proactive_chat_requires_each_group_to_opt_in(tmp_path):
     from kasumi.cli import qq_features
 

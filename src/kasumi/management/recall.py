@@ -687,6 +687,7 @@ class Recall:
         if (
             msg.archive_number
             or msg.bare_mention
+            or msg.joint_call
             or msg.record_only
             or not msg.text.strip()
             or msg.body_kind == "other"

@@ -136,6 +136,9 @@ def merge(first: Message, last: Message) -> Message:
         last,
         history_before=first.history_before or last.history_before,
         mentioned_users=tuple(dict.fromkeys(first.mentioned_users + last.mentioned_users)),
+        joint_call=(first.joint_call or last.joint_call)
+        and (first.joint_call or not first.text.strip())
+        and (last.joint_call or not last.text.strip()),
         text="\n".join(filter(None, (first.text, last.text))),
         quote="\n".join(filter(None, (first.quote, last.quote))),
         ref=last.ref or first.ref,

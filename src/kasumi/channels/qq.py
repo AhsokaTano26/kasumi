@@ -638,6 +638,10 @@ class QQClient(AbstractAsyncContextManager):
                         or retry_source(url) != original
                     ):
                         raise _MediaError("同群原图校验失败")
+                # Forwarded image rows sometimes omit the original GIF type.
+                if self.config.gif_as_image and data.startswith((b"GIF87a", b"GIF89a")):
+                    data = await extract("gif", data)
+                    log.info("读取动图 %s 序号=%d 成功=%d", log_id, index, bool(data))
                 if not (mime := _image_type(data)):
                     raise _MediaError("格式不支持")
             except _MediaError as error:
@@ -728,15 +732,22 @@ class QQClient(AbstractAsyncContextManager):
         cfg = self.config
         if file.kind in MOTION:
             scope, limit = (
-                cfg.motion,
+                cfg.motion_scope(file.kind),
                 cfg.max_video_bytes if file.kind == "mp4" else cfg.max_image_bytes,
             )
         elif file.kind == "pdf":
             scope, limit = cfg.pdf, cfg.max_pdf_bytes
         else:
             scope, limit = cfg.documents, cfg.max_document_bytes
-        if scope == "off" or not (data := await self._download(file.url, limit)):
+        if (
+            scope == "off"
+            or file.size > limit
+            or not (data := await self._download(file.url, limit))
+        ):
             return None
+        # QQ may serve only a still preview for a sticker marked as GIF.
+        if file.kind == "gif" and cfg.gif_as_image and (mime := _image_type(data)):
+            return f"data:image/{mime};base64,{base64.b64encode(data).decode()}"
         result = await extract(file.kind, data)
         if not result:
             return None

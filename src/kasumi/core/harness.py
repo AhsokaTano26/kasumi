@@ -116,7 +116,13 @@ class AgentHarness:
             not turn.background
             and not turn.file_check
             and (not turn.can_deliver or turn.can_deliver())
-            and not (msg.ambient or msg.record_only or msg.bare_mention or msg.archive_number)
+            and not (
+                msg.ambient
+                or msg.record_only
+                or msg.bare_mention
+                or msg.joint_call
+                or msg.archive_number
+            )
             and not (msg.attachment_present and not msg.has_media)
             and msg.text.strip()
             and msg.peer.can_draw(self.cfg)
@@ -196,7 +202,17 @@ class AgentHarness:
             )
         elif msg.index or msg.ref:
             guide += "\n可用 [reply:original] 引用原文，[reply:current] 引用本条，[noquote] 取消可见引用。"
-        if not turn.images and msg.images and self.cfg.qq.images:
+        if msg.joint_call:
+            guide += (
+                "\n你和其他人一起被叫到。只以香澄自己的身份，顺着本轮可见的内容和群聊气氛简短回应。"
+                "不要替别人回答、调查被叫到的人或让对方重新选人。"
+            )
+        if not turn.images and any(f.kind in MOTION for f in msg.files):
+            guide += (
+                "\n本轮未能看到动图或视频，不猜画面。能接上文字就自然回应，"
+                "确实需要画面时按本轮提示说明原因，可以请对方发一张静态截图。"
+            )
+        elif not turn.images and msg.images and self.cfg.qq.images:
             guide += (
                 "\n本轮附图加载失败。能根据文字回答就直接回答，确需看图时优先说明本轮提供的失败原因。"
                 "文件过大时建议压缩后再发，不要让对方重发同一张原图。不要猜测原因或画面。"
@@ -304,7 +320,7 @@ class AgentHarness:
                     mentioned=msg.mentioned_users,
                     subject=subject,
                 )
-                if channel
+                if channel and not msg.joint_call
                 else None,
                 group_name=channel.profiles.group_name if channel else None,
                 allow_drawing=drawing,

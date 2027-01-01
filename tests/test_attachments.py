@@ -10,9 +10,9 @@ from PIL import Image
 from test_engine import ALICE, BOB, GROUP, running
 
 from kasumi.channels.qq import QQClient, decode
-from kasumi.config import Access
+from kasumi.config import QQ, Access
 from kasumi.core.attachments import extract
-from kasumi.core.conversation import Message
+from kasumi.core.conversation import Attachment, Message
 
 
 def archive(items):
@@ -49,6 +49,75 @@ async def test_gif_and_video_storyboards_through_worker(tmp_path):
     left = result.getpixel((result.width // 6, result.height // 2))
     right = result.getpixel((5 * result.width // 6, result.height // 2))
     assert left[0] > left[2] and right[0] < right[2]
+
+
+async def test_transparent_sticker_keeps_dark_linework_visible_on_a_light_background():
+    out = io.BytesIO()
+    sticker = Image.new("RGBA", (120, 90), (0, 0, 0, 0))
+    sticker.paste("black", (46, 32, 74, 58))
+    sticker.save(out, format="GIF")
+    with Image.open(io.BytesIO(await extract("gif", out.getvalue()))) as sheet:
+        x, y = sheet.width // 2, sheet.height // 2
+        assert max(sheet.getpixel((x, y))) < 20
+        assert min(sheet.getpixel((x - 30, y))) > 235
+
+
+async def test_gif_label_with_a_static_qq_preview_does_not_enable_other_file_types():
+    out = io.BytesIO()
+    Image.new("RGB", (100, 60), "blue").save(out, format="JPEG")
+
+    async def http(req):
+        return httpx.Response(
+            200, content=out.getvalue() if req.url.path == "/preview" else b"%PDF-"
+        )
+
+    async with QQClient(QQ(gif_as_image=True), transport=httpx.MockTransport(http)) as api:
+        preview = await api.load_attachment(Attachment("gif", "https://gchat.qpic.cn/preview"))
+        assert preview.startswith("data:image/jpeg;")
+        assert await api.load_attachment(Attachment("gif", "https://gchat.qpic.cn/file")) is None
+
+
+async def test_gif_as_image_obeys_image_limits_for_direct_and_mislabelled_attachments(tmp_path):
+    fetched = []
+
+    async def http(req):
+        fetched.append(req.url.path)
+        return httpx.Response(200, content=animation())
+
+    opts = QQ(gif_as_image=True, max_images=1, max_image_bytes=1024)
+    gif = Attachment("gif", "https://gchat.qpic.cn/gif")
+    async with running(tmp_path, qq=opts) as (_, app, model, chat, _):
+        async with QQClient(opts, transport=httpx.MockTransport(http)) as api:
+            chat.load_images = api.load_images
+            chat.load_attachment = api.load_attachment
+            opts.images = False
+            app.submit(Message(BOB, "off", "图", files=(gif,)))
+            await app.drain()
+            assert not fetched and not model.prompts[-1].images
+            opts.images = True
+            assert await api.load_attachment(Attachment("gif", gif.url, size=1025)) is None
+            assert not fetched
+            opts.max_image_bytes = 1_000_000
+            app.submit(Message(BOB, "on", "图", files=(gif,)))
+            await app.drain()
+            assert len(model.prompts[-1].images) == 1 and fetched == ["/gif"]
+            # Forwarded QQ text may list a GIF only as an ordinary image URL.
+            app.submit(Message(GROUP, "both", "图", ("https://gchat.qpic.cn/image",), files=(gif,)))
+            await app.drain()
+            [url] = model.prompts[-1].images
+            assert url.startswith("data:image/jpeg;") and fetched == ["/gif", "/image"]
+            assert "本轮附件额度" in model.prompts[-1].text
+            opts.gif_as_image = False
+            assert not await api.load_images(("https://gchat.qpic.cn/image",))
+
+
+async def test_gif_and_static_images_share_the_concurrent_download_budget(tmp_path):
+    opts = QQ(gif_as_image=True, max_image_bytes=10_000_000, max_images=3)
+    async with running(tmp_path, qq=opts) as (_, app, _, _, _):
+        msg = Message(BOB, "x", "图", ("a", "b"), files=(Attachment("gif", "c"),))
+        async with app._reserve_images(msg):
+            assert app.image_capacity.locked()
+        assert not app.image_capacity.locked()
 
 
 @pytest.mark.skipif(

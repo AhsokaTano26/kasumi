@@ -51,6 +51,7 @@ class QQ(Options):
     pdf_mode: Literal["model", "text"] = "model"
     max_pdf_bytes: int = Field(4_000_000, ge=1024, le=10_000_000)
     motion: Literal["off", "owner", "all"] = "off"
+    gif_as_image: bool = False
     voice: Literal["off", "owner", "all"] = "off"
     max_voice_bytes: int = Field(4_000_000, ge=1024, le=12_000_000)
     documents: Literal["off", "owner", "all"] = "off"
@@ -66,6 +67,11 @@ class QQ(Options):
         "gchat.qpic.cn",
         "c2cpicdw.qpic.cn",
     ]
+
+    def motion_scope(self, kind: str) -> str:
+        if kind == "gif" and self.gif_as_image:
+            return "all" if self.images else "off"
+        return self.motion
 
 
 class OpenAI(Options):
@@ -660,6 +666,7 @@ def load(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> S
             if values.get(var):
                 options[key] = values[var]
     for section, field, name in (
+        ("qq", "gif_as_image", "KASUMI_GIF_AS_IMAGE"),
         ("service", "auto_cleanup", "KASUMI_AUTO_CLEANUP"),
         ("service", "self_edit", "KASUMI_SELF_EDIT"),
         ("service", "diagnostics", "KASUMI_DIAGNOSTICS"),
